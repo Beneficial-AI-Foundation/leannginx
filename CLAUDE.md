@@ -44,14 +44,23 @@
   the new binary (exit 137, stale code signature).
 
 ## Specs, not tests
+- `LeanNginx/Requirements.lean` is the contract: a few pages of requirements (R1, R2, …), each a
+  plain sentence with its source (RFC section, nginx docs, CWE) and a Lean statement written out
+  in full, proved by a `Spec.lean` theorem. Its module docstring lists what is *outside* the
+  contract; keep that list honest. Requirement docstrings carry the word `primary-spec` when the
+  requirement is the main spec of the function it is about (VeriLib/probe-lean reads it): at most
+  one per function.
 - No runtime unit tests. `LeanNginx/Spec.lean` is the test suite; sections name the nginx
   feature and the nginx-tests script it corresponds to.
 - New or changed behaviour gets a spec (docstring saying what it guarantees). Then run
-  `./audit.sh`: it regenerates `LeanNginx/Audit.lean` and fails on any axiom other than
-  `propext`, `Classical.choice`, `Quot.sound`.
+  `./audit.sh`: it regenerates `LeanNginx/Audit.lean` (requirements and specs) and fails on any
+  axiom other than `propext`, `Classical.choice`, `Quot.sound`.
+- Decisions that pick a status, a header, a body length or a path belong in the pure layer with a
+  spec (e.g. `simpleWire` decides the bytes of an in-memory response). Anything still decided in
+  `Main.lean` is listed under "Outside this contract" in `Requirements.lean`.
 - State specs for all inputs where possible. Concrete vectors: `decide +kernel` (or `rfl`);
   never `native_decide`. Write byte literals as `b!"text"`.
-- Supporting lemmas go in `LeanNginx/Proofs/`.
+- Supporting lemmas go in `LeanNginx/Proofs/` (`Wire.lean`: request-target bytes and upstream targets).
 - The VeriLib page source is `pages/leannginx.md` (`OWNER` is replaced by the account name when posting).
 - Regex: `Regex.lean` (derivative matcher); `Proofs/Regex.lean` proves `matchB_iff` against the
   inductive `Matches`. New syntax must compile to the existing `Re` constructors, or extend `Re`

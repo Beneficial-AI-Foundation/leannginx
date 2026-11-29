@@ -170,6 +170,11 @@ inductive Action where
   | proxy (up : Upstream) (uri : Bytes)
   deriving Repr, Inhabited, DecidableEq
 
+/-- Does the action hand out content: a file, a directory listing, or an upstream's answer? -/
+def Action.isContent : Action → Bool
+  | .file .. | .autoindex _ | .proxy .. => true
+  | _ => false
+
 inductive Step where
   | done (a : Action)
   | stat (path : Bytes) (k : Option Kind → Step)

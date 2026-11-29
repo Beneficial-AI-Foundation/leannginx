@@ -7,12 +7,18 @@ import LeanNginx.Proofs.Wire
 /-!
 # leannginx specification
 
-This file is the test suite for the pure core. Most behaviour we rely on there is a theorem here, checked by
-`lake build`; there are no runtime unit tests. Section headers name the nginx feature and,
+The contract a reader should start with is `LeanNginx/Requirements.lean`: 26 requirements, each
+restated in full and proved by theorems of this file. This file is the specification behind it,
+and the test suite of the pure core: every behaviour we rely on there is a theorem here, checked
+by `lake build`; there are no runtime unit tests. Section headers name the nginx feature and,
 where there is one, the script in nginx's own Perl test suite (nginx-tests) that covers it.
+Concrete conformance vectors (`vector_*`) pin the behaviour on examples from RFCs, the nginx
+documentation and past attacks.
 
 Rules (see CLAUDE.md):
-* New behaviour ⇒ new spec in this file, in the matching section, with a docstring.
+* New behaviour ⇒ new spec in this file, in the matching section, with a docstring. If it is a
+  promise a user of the server relies on, restate it in `Requirements.lean` (keep that file
+  short) and update its "Outside this contract" list when a gap opens or closes.
 * Prefer statements over *all* inputs. Concrete vectors are kernel-checked
   (`decide +kernel` or `rfl`); never `native_decide`.
 * Every spec is covered by the axiom audit in `LeanNginx/Audit.lean` (`./audit.sh`); the build
@@ -1265,6 +1271,33 @@ theorem routeAuth_denied (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
       users authz = true) :
     routeAuth h sv req v np users authz = .done (.error 401) := by
   simp [routeAuth, hs, hl, hd]
+
+/-- **No content without access.** For every configuration, request, credentials and file system:
+if the answer hands out content (a file, a directory listing or a proxied response), the
+`auth_basic` check of the location that handled the request passed. A `return` may answer without
+credentials (as in nginx), but it never serves content. -/
+theorem routeAuth_content_authorized (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
+    (np : NPath) (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes)
+    (o : Bytes → Option Kind)
+    (hc : ((routeAuth h sv req v np users authz).run o).isContent = true) :
+    authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      users authz = false := by
+  have hret : ∀ r, (retAction v r).isContent = false := by
+    intro r; unfold retAction; split <;> (try split) <;> rfl
+  cases hd : authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      users authz with
+  | false => rfl
+  | true =>
+    exfalso
+    cases hs : sv.ret with
+    | some r =>
+      simp [routeAuth, hs, route, Step.run, hret] at hc
+    | none =>
+      cases hl : ((selectLocation sv.locations np.uri).getD defaultLocation).ret with
+      | some r =>
+        simp [routeAuth, hs, route, hl, Step.run, hret] at hc
+      | none =>
+        simp [routeAuth_denied h sv req v np users authz hs hl hd, Step.run, Action.isContent] at hc
 
 /-- When access is granted, routing is exactly `route`, so every routing spec above still holds. -/
 theorem routeAuth_allowed (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)

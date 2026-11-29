@@ -5,9 +5,9 @@ leannginx reads nginx configuration files and serves web pages over HTTP and HTT
 ```stats
 {
   "items": [
-    { "value": "65", "label": "Specs checked by lake build", "hint": "no sorry, no native_decide" },
+    { "value": "26", "label": "Requirements in the contract", "hint": "160 theorems checked by lake build; no sorry, no native_decide" },
     { "value": "~110", "label": "Lines of hand-written C", "hint": "one SO_REUSEPORT + socket-abort shim; the rest is Lean" },
-    { "value": "49", "label": "End-to-end checks", "hint": "HTTP, HTTPS, gzip, regex, hostile requests" },
+    { "value": "83", "label": "End-to-end checks", "hint": "HTTP, HTTPS, gzip, regex, hostile requests" },
     { "value": "~9.7k", "label": "Requests per second", "hint": "keep-alive, 50 clients, laptop" }
   ]
 }
@@ -56,6 +56,23 @@ And it is used like nginx: it reads the same configuration files, so the two can
 
 **Where it is not better than nginx:** it is slower (see Performance below), TLS is 1.3-only with one cipher suite, regex locations have no captures, and nobody has audited it. It is good for local development and demos. On the open internet, nginx is still the right choice for now. leannginx is not a replacement for nginx. It shows that the part of a web server that decides security questions can be proved correct, not just tested.
 
+## The contract
+
+The promises are collected in one short file, `LeanNginx/Requirements.lean`: 26 requirements that a person can read in an afternoon. Each is a plain sentence with its source (an RFC section, the nginx documentation, a CWE), followed by the exact Lean statement, written out in full and proved by the specification. On this page they are the top-level theorems `R1_request_head` … `R26_rfc_musts`. The file also says, just as plainly, what is **outside** the contract: the IO shell, the file-system model (symlinks are followed), headers chosen by the shell, and features that `nginx -t` refuses instead of implementing.
+
+| | Requirement |
+|---|---|
+| R1–R2 | A request is accepted only if well-formed and unambiguously framed; nothing a client sends can start a new line |
+| R3 | A path is decoded exactly once, into safe segments; `$uri` is stable and same-origin |
+| R4–R6 | The location is chosen in nginx's order; exact wins; the regex matcher is exact |
+| R7–R13 | No path traversal; files outside the tree cannot change the answer; `root`, `alias`, `autoindex`, `try_files` and internal redirects do what the nginx docs say |
+| R14–R16 | A file is served only by the location whose `auth_basic` passed; no content without access; credentials checked with bounded work |
+| R17 | The upstream gets the routed path, and no CR, LF or space can reach its request line |
+| R18–R23 | No response splitting; every response says where it ends; ranges inside the file; 304 rules; gzip lossless; listings inert |
+| R24–R26 | Server blocks chosen as nginx does; `$server_name` from the configuration; small RFC MUSTs |
+
+Writing the contract down was itself a review, and it found five real bugs, now fixed and each covered by a new theorem: a CR/LF injection into proxied request lines through a `try_files` fallback query; regex anchors applied to a whole alternation (`^/private|\.bak` missed `/x/file.bak`, so a `deny` location written that way served the file); `$server_name` taken from the client's `Host` (an open redirect through the usual `return 301 https://$server_name$request_uri`); `return 204 "x"` sending a body and a 416 without `Content-Length` (keep-alive clients read the next response from the wrong place); and the first instead of the longest wildcard `server_name` winning.
+
 ## What is proven
 
 **For all inputs:**
@@ -88,10 +105,10 @@ It reads `nginx.conf` with `include`, `server`, `listen` (with `ssl`), `server_n
   "series": [ { "key": "lines", "label": "Lines", "color": "#217ef0" } ],
   "source": { "kind": "inline" },
   "data": [
-    { "part": "Program (pure)", "lines": 1666 },
-    { "part": "IO shell", "lines": 652 },
-    { "part": "Specs", "lines": 636 },
-    { "part": "Proofs", "lines": 701 }
+    { "part": "Program (pure)", "lines": 2256 },
+    { "part": "IO shell", "lines": 899 },
+    { "part": "Requirements and specs", "lines": 2094 },
+    { "part": "Proofs", "lines": 1952 }
   ]
 }
 ```
