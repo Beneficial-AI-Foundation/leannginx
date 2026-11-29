@@ -98,7 +98,7 @@ def maxTarget : Nat := 8192
 /-- Origin-form `/p?q`, or absolute-form `http://host/p?q` (its host overrides `Host`). -/
 def parseTarget (t : Bytes) : Except Nat (Option Bytes × Bytes × Option Bytes) :=
   if t.length > maxTarget then .error 414
-  else if !t.all (fun c => 33 ≤ c && c != 127) then .error 400
+  else if !t.all targetByteOk then .error 400
   else match t with
     | 47 :: _ => let (p, q) := splitTarget t; .ok (none, p, q)
     | _ =>

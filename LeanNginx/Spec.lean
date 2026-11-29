@@ -3,6 +3,7 @@ import LeanNginx.Proofs.Regex
 import Zip.Spec.GzipCorrect
 import LeanNginx.Auth
 import LeanNginx.Proofs.Serve
+import LeanNginx.Proofs.Wire
 /-!
 # leannginx specification
 
@@ -714,7 +715,10 @@ theorem vector_internal_redirects :
       some (.internal ⟨[b!"app", b!"index.html"], false⟩ (some b!"p=/app/%61")) ∧
     internalTarget b!"/50x.html" = some (⟨[b!"50x.html"], false⟩, none) ∧
     internalTarget b!"/e/%2e%2e/x?a=1" = some (⟨[b!"e", b!"%2e%2e", b!"x"], false⟩, some b!"a=1") ∧
-    internalTarget b!"@named" = none := by
+    internalTarget b!"@named" = none ∧
+    -- a decoded CR LF in `$uri` is re-encoded in the fallback's query
+    tGuardRoute b!"/app/a%0d%0aX:%201" =
+      some (.internal ⟨[b!"app", b!"index.html"], false⟩ (some b!"p=/app/a%0D%0AX:%201")) := by
   decide +kernel
 
 /-! ## 5. Responses (nginx-tests: `http_headers_multi.t`, `range.t`, `not_modified.t`) -/
@@ -1291,6 +1295,75 @@ theorem route_proxy_target (h : HttpConf) (sv : Server) (req : Request) (v : Var
         cases hx : proxyAmbiguous s
         · rfl
         · simp_all
+    · split at hr
+      · simp [Step.run] at hr
+      · split at hr
+        · exact absurd hr (Proofs.noProxy_run o _ (Proofs.tryFiles_noProxy _ _ _ _ _ _ _) up target)
+        · exact absurd hr (Proofs.noProxy_run o _ (Proofs.serveStatic_noProxy _ _ _ _) up target)
+
+/-- **The query of a request is request-target bytes.** Every query an accepted request carries
+contains no control byte, space or DEL (so no CR, LF or NUL). -/
+theorem parseRequest_query_ok (head : Bytes) (r : Request) (q : Bytes)
+    (h : parseRequest head = .ok r) (hq : r.query = some q) : ∀ c ∈ q, targetByteOk c = true :=
+  parseRequest_query_ok' head r q h hq
+
+/-- **A query built by an internal redirect is request-target bytes too.** The query of a
+`try_files` fallback or an `error_page` target (`/app/?p=$uri`, where `$uri` is decoded and may
+hold CR or LF) is percent-encoded where needed, so it is as clean as a query a client can send. -/
+theorem internalTarget_query_ok (u : Bytes) (np : NPath) (q : Bytes)
+    (h : internalTarget u = some (np, some q)) : ∀ c ∈ q, targetByteOk c = true :=
+  internalTarget_query_ok' u np q h
+
+/-- **No request splitting towards the upstream.** For every configuration, request and file
+system, with or without a URI part in `proxy_pass`: if the request's query is made of
+request-target bytes (true for every accepted request, `parseRequest_query_ok`, and for every
+internal-redirect query, `internalTarget_query_ok`), then so is the whole target sent to the
+upstream. It contains no CR, LF, space or NUL, so it can neither end the upstream request line
+early nor start a header of its own. -/
+theorem route_proxy_target_clean (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
+    (np : NPath) (o : Bytes → Option Kind) (up : Upstream) (target : Bytes)
+    (hr : (route h sv req v np).run o = .proxy up target)
+    (hq : ∀ q, req.query = some q → ∀ c ∈ q, targetByteOk c = true) :
+    ∀ c ∈ target, targetByteOk c = true := by
+  have hpath : ∀ uri, (∀ c ∈ uri, targetByteOk c = true) → ∀ c ∈ withQuery uri req.query,
+      targetByteOk c = true := by
+    intro uri hu c hc
+    unfold withQuery at hc
+    split at hc
+    · rename_i q hreq
+      simp only [List.mem_append, List.mem_singleton] at hc
+      rcases hc with (hc | rfl) | hc
+      · exact hu c hc
+      · decide
+      · exact hq q hreq c hc
+    · exact hu c hc
+  have hstrict : ∀ b, ∀ c ∈ percentEncodeStrict b, targetByteOk c = true := fun b c hc =>
+    targetOk_of_encoded c (by
+      rcases percentEncodeStrict_bytes b c hc with h | h
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
+      · exact Or.inr (Or.inl h))
+  unfold route at hr
+  split at hr
+  · exact absurd hr (by unfold retAction; split <;> (try split) <;> simp [Step.run])
+  · simp only at hr
+    split at hr
+    · exact absurd hr (by unfold retAction; split <;> (try split) <;> simp [Step.run])
+    · split at hr
+      · simp [Step.run] at hr
+      · simp only [Step.run, Action.proxy.injEq] at hr
+        obtain ⟨rfl, rfl⟩ := hr
+        apply hpath
+        split
+        · intro c hc
+          rcases List.mem_append.mp hc with hc | hc
+          · exact targetOk_of_encoded c (by
+              rcases percentEncode_byte_ok _ c hc with h | h | h | h
+              · exact Or.inl h
+              · exact Or.inr (Or.inl h)
+              · exact Or.inr (Or.inr (Or.inl h))
+              · exact Or.inr (Or.inr (Or.inr (Or.inl h))))
+          · exact hstrict _ c hc
+        · exact hstrict _
     · split at hr
       · simp [Step.run] at hr
       · split at hr

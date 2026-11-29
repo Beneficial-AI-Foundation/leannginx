@@ -187,10 +187,13 @@ def withQuery (uri : Bytes) (q : Option Bytes) : Bytes :=
 
 /-- Target of an internal redirect that is written as a URI (the `try_files` fallback, an
 `error_page`): the query is split off at the first `?` and the path is normalised as it stands.
-It is not percent-decoded: like nginx, an internal redirect takes its path literally. -/
+It is not percent-decoded: like nginx, an internal redirect takes its path literally. Bytes a
+request target may not carry are percent-encoded in the query (`encodeTargetBytes`), so a query
+built from a decoded `$uri` cannot put CR, LF or a space into a proxied request line (nginx
+copies it as it is). -/
 def internalTarget (u : Bytes) : Option (NPath × Option Bytes) :=
   match splitTarget u with
-  | (p, q) => (normalizeDecoded p).map (·, q)
+  | (p, q) => (normalizeDecoded p).map (·, q.map encodeTargetBytes)
 
 /-- Directory request: first existing index file (internal redirect), else autoindex/403/404.
 The redirect goes to the directory's own segments plus the index name, so the file routed next
