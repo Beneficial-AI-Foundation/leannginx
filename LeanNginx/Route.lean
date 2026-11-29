@@ -36,6 +36,9 @@ def selectServer (servers : List Server) (port : Nat) (host : Option Bytes) : Op
     (cands.find? (·.names.any fun p => (p.head? == some 42 || p.head? == some 46) && nameMatches p h))
   byName <|> cands.find? (·.listens.any fun l => l.port == port && l.default) <|> cands.head?
 
+/-- nginx's `$server_name`: the first name in the server's `server_name`, or empty. -/
+def Server.primaryName (sv : Server) : Bytes := sv.names.headD []
+
 def matchesLoc (l : Location) (uri : Bytes) : Bool :=
   match l.kind with
   | .exact => l.uri == uri
@@ -84,6 +87,9 @@ structure Vars where
   remoteAddr : Bytes
   serverPort : Bytes
   scheme : Bytes := b!"http"
+  /-- `$server_name`: the primary (first) name of the server that took the request, from the
+  configuration, never from the request (see `Server.primaryName`). -/
+  serverName : Bytes := []
   deriving Repr, Inhabited
 
 def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
@@ -91,7 +97,8 @@ def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
   else if name == b!"request_uri" then some v.requestUri
   else if name == b!"args" || name == b!"query_string" then some v.args
   else if name == b!"is_args" then some (if v.args.isEmpty then [] else b!"?")
-  else if name == b!"host" || name == b!"server_name" then some v.host
+  else if name == b!"host" then some v.host
+  else if name == b!"server_name" then some v.serverName
   else if name == b!"request_method" then some v.method
   else if name == b!"remote_addr" then some v.remoteAddr
   else if name == b!"server_port" then some v.serverPort

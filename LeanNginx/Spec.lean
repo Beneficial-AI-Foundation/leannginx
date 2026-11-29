@@ -1042,6 +1042,22 @@ theorem vector_expand :
       b!"/a/ /a.html ?x=1 $nope" := by
   decide +kernel
 
+/-- **`$server_name` comes from the configuration, not from the request.** It is the variables'
+`serverName`, which the server sets to the primary name of the `server` block that took the
+request (`Server.primaryName`); `$host` is the client's. So `return 301
+https://$server_name$request_uri;` cannot be turned into a redirect to a host the client names. -/
+theorem lookup_server_name (v : Vars) : v.lookup b!"server_name" = some v.serverName := by
+  simp [Vars.lookup]
+
+/-- `$server_name` is the first configured name (or empty), whatever `Host` says. -/
+theorem vector_server_name :
+    let sv : Server := { names := [b!"example.com", b!"www.example.com"] }
+    expand { tVars with host := b!"evil.com", requestUri := b!"/x", serverName := sv.primaryName }
+        b!"https://$server_name$request_uri" = b!"https://example.com/x" ∧
+    expand { tVars with host := b!"evil.com" } b!"$host" = b!"evil.com" ∧
+    Server.primaryName {} = [] := by
+  decide +kernel
+
 /-! ## 7. Configuration syntax (nginx-tests: `config` tests, `nginx -t`) -/
 
 theorem vector_lex : lex b!"root \"/a b\"; # comment\nlocation = / { }" =

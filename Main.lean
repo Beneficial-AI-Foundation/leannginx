@@ -563,7 +563,7 @@ def handle (env : Env) (port : Nat) (peer : String) (c : Link) (req : Request)
     let eff := effective env.http sv l
     let vars : Vars := { uri := np.uri, requestUri := req.target, args := query.getD [],
                          host, method, remoteAddr := ofStr peer, serverPort := decDigits port,
-                         scheme := c.scheme }
+                         scheme := c.scheme, serverName := sv.primaryName }
     let addH (code : Nat) := if addHeaderCodes.contains code then eff.addHeaders.getD [] else []
     let a ← runStep env.caseless (routeAuth env.http sv { req with method, query } vars np
       (fun p => (env.users.lookup p).getD []) (header? req.headers b!"authorization"))
