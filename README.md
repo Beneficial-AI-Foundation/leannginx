@@ -21,6 +21,33 @@ The headline guarantee (`route_confined` in [`LeanNginx/Spec.lean`](LeanNginx/Sp
 That excludes path traversal, including nginx's well-known `alias` off-by-slash bug
 (`location /img { alias /data/img/; }` + `GET /img../secret`).
 
+## The contract
+
+[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 26
+requirements in a few pages. Each is a plain sentence with its source (RFC section, nginx
+documentation, CWE), followed by the exact Lean statement, written out in full and proved by
+the specification in `Spec.lean`. The file also lists, just as explicitly, what is **outside**
+the contract (the IO shell, the file-system model, features that are refused rather than
+implemented).
+
+| | Requirement |
+|---|---|
+| R1–R2 | A request is accepted only if well-formed and unambiguously framed; nothing a client sends can start a new line |
+| R3 | A path is decoded exactly once, into safe segments; `$uri` is stable and same-origin |
+| R4–R6 | The location is chosen in nginx's order; exact wins; the regex matcher is exact |
+| R7–R13 | No path traversal; files outside the tree cannot change the answer; `root`, `alias`, `autoindex`, `try_files` and internal redirects do what the nginx docs say |
+| R14–R16 | A file is served only by the location whose `auth_basic` passed; no content without access; credentials checked with bounded work |
+| R17 | The upstream gets the routed path, and no CR/LF/space can reach its request line |
+| R18–R23 | No response splitting; every response says where it ends (1xx/204/304 without a body, 416 with `Content-Length: 0`); ranges inside the file; 304 rules; gzip lossless; listings inert |
+| R24–R26 | Server blocks chosen as nginx does (exact, then longest wildcard); `$server_name` from the configuration; small RFC MUSTs |
+
+Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
+CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors
+applied to the whole alternation (`^/private|\.bak` missed `/x/file.bak`), `$server_name`
+taken from the client's `Host`, `return 204 "x"` sending a body (and a 416 without
+`Content-Length`) on keep-alive connections, and the first instead of the longest wildcard
+`server_name` winning.
+
 > ⚠ **Research code.** It is meant for local development and demos, not as an internet-facing
 > replacement for nginx. See [Not done yet](#not-done-yet).
 
@@ -116,8 +143,9 @@ LeanNginx/Config.lean    nginx.conf lexer, parser, elaborator   │
 LeanNginx/Route.lean     server/location selection, routing     │
 LeanNginx/Response.lean  headers, error pages, ranges, gzip    ─┘
 LeanNginx/Proofs/        supporting lemmas
+LeanNginx/Requirements.lean  the contract: 26 requirements, read this first
 LeanNginx/Spec.lean      the specification (the test suite)
-LeanNginx/Audit.lean     generated axiom audit of every spec
+LeanNginx/Audit.lean     generated axiom audit of every requirement and spec
 Main.lean                IO shell: sockets, TLS, files, clock, logs (not specified)
 ```
 
@@ -136,7 +164,8 @@ toolchain, which lean-zip does not build with yet.
 
 ## What's proved
 
-All in [`LeanNginx/Spec.lean`](LeanNginx/Spec.lean): 108 theorems, each pinned by the axiom audit.
+In [`LeanNginx/Spec.lean`](LeanNginx/Spec.lean): 134 theorems, restated as the 26 requirements of
+[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 160 are pinned by the axiom audit.
 They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`),
 except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compiled checker that
 `bv_decide` uses.
@@ -218,7 +247,7 @@ ETags, server names, variables, config lexing/parsing, `listen` and size/time ar
 
 **Not covered by specs:** `Main.lean` (sockets, file reads, logs, the proxy's byte relay) and the
 TLS connection loop in `LeanTLS/Server.lean`. `scripts/smoke.sh` checks them end to end
-(60 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
+(83 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
 client being refused, gzip and regex locations).
 
 The IO shell also has limits that the specs cannot state: the request head (and the TLS

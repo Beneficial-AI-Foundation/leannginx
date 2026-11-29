@@ -9,7 +9,9 @@ import LeanNginx.Proofs.Basic
 import LeanNginx.Proofs.Route
 import LeanNginx.Proofs.Serve
 import LeanNginx.Proofs.Misc
+import LeanNginx.Proofs.Wire
 import LeanNginx.Spec
+import LeanNginx.Requirements
 import LeanNginx.Proofs.Regex
 import LeanNginx.Regex
 import LeanNginx.Audit

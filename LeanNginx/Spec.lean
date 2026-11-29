@@ -3,15 +3,22 @@ import LeanNginx.Proofs.Regex
 import Zip.Spec.GzipCorrect
 import LeanNginx.Auth
 import LeanNginx.Proofs.Serve
+import LeanNginx.Proofs.Wire
 /-!
 # leannginx specification
 
-This file is the test suite for the pure core. Most behaviour we rely on there is a theorem here, checked by
-`lake build`; there are no runtime unit tests. Section headers name the nginx feature and,
+The contract a reader should start with is `LeanNginx/Requirements.lean`: 26 requirements, each
+restated in full and proved by theorems of this file. This file is the specification behind it,
+and the test suite of the pure core: every behaviour we rely on there is a theorem here, checked
+by `lake build`; there are no runtime unit tests. Section headers name the nginx feature and,
 where there is one, the script in nginx's own Perl test suite (nginx-tests) that covers it.
+Concrete conformance vectors (`vector_*`) pin the behaviour on examples from RFCs, the nginx
+documentation and past attacks.
 
 Rules (see CLAUDE.md):
-* New behaviour ⇒ new spec in this file, in the matching section, with a docstring.
+* New behaviour ⇒ new spec in this file, in the matching section, with a docstring. If it is a
+  promise a user of the server relies on, restate it in `Requirements.lean` (keep that file
+  short) and update its "Outside this contract" list when a gap opens or closes.
 * Prefer statements over *all* inputs. Concrete vectors are kernel-checked
   (`decide +kernel` or `rfl`); never `native_decide`.
 * Every spec is covered by the axiom audit in `LeanNginx/Audit.lean` (`./audit.sh`); the build
@@ -419,12 +426,35 @@ theorem vector_regex :
     (compileRegex false b!"[^/]+\\.css$").toOption.map (regexMatches · b!"/a/b.css") = some true := by
   decide +kernel
 
+/-- **Anchors belong to their own alternative, as in PCRE.** `^/private|\.bak` matches what starts
+with `/private` *or* contains `.bak`; `\.bak|\.old$` matches `.bak` anywhere. Anchoring the whole
+alternation instead would make a `deny` location written this way silently miss files. `|` inside
+a group, a class or after `\` does not split. -/
+theorem vector_regex_alternation :
+    (compileRegex false b!"^/private|\\.bak").toOption.map (regexMatches · b!"/x/file.bak") = some true ∧
+    (compileRegex false b!"^/private|\\.bak").toOption.map (regexMatches · b!"/private/a") = some true ∧
+    (compileRegex false b!"^/private|\\.bak").toOption.map (regexMatches · b!"/x/private") = some false ∧
+    (compileRegex false b!"\\.bak|\\.old$").toOption.map (regexMatches · b!"/x/a.bak.txt") = some true ∧
+    (compileRegex false b!"\\.bak|\\.old$").toOption.map (regexMatches · b!"/x/a.old.txt") = some false ∧
+    (compileRegex false b!"^/(a|b)$").toOption.map (regexMatches · b!"/b") = some true ∧
+    (compileRegex false b!"^/(a|b)$").toOption.map (regexMatches · b!"/ab") = some false ∧
+    (compileRegex false b!"^/[|]x$").toOption.map (regexMatches · b!"/|x") = some true ∧
+    (compileRegex false b!"^/[]|]x$").toOption.map (regexMatches · b!"/]x") = some true ∧
+    (compileRegex false b!"^/a\\|b$").toOption.map (regexMatches · b!"/a|b") = some true := by
+  decide +kernel
+
 /-- Unsupported regex features are configuration errors, not silent mismatches. -/
 theorem vector_regex_errors :
     (compileRegex false b!"a(b").toOption.isNone = true ∧
     (compileRegex false b!"(\\w+)/\\1").toOption.isNone = true ∧
     (compileRegex false b!"/(?!x)").toOption.isNone = true ∧
-    (compileRegex false b!"*a").toOption.isNone = true := by
+    (compileRegex false b!"*a").toOption.isNone = true ∧
+    -- PCRE escapes we do not implement are refused, not read as plain letters
+    (compileRegex false b!"\\bfoo").toOption.isNone = true ∧
+    (compileRegex false b!"\\x2e").toOption.isNone = true ∧
+    (compileRegex false b!"[\\b]").toOption.isNone = true ∧
+    (compileRegex false b!"\\A/x").toOption.isNone = true ∧
+    (compileRegex false b!"\\.\\n\\-").toOption.isSome = true := by
   decide +kernel
 
 /-! ## 4. Serving files: confinement (nginx-tests: `http_alias.t`, `index.t`, `autoindex.t`) -/
@@ -714,7 +744,10 @@ theorem vector_internal_redirects :
       some (.internal ⟨[b!"app", b!"index.html"], false⟩ (some b!"p=/app/%61")) ∧
     internalTarget b!"/50x.html" = some (⟨[b!"50x.html"], false⟩, none) ∧
     internalTarget b!"/e/%2e%2e/x?a=1" = some (⟨[b!"e", b!"%2e%2e", b!"x"], false⟩, some b!"a=1") ∧
-    internalTarget b!"@named" = none := by
+    internalTarget b!"@named" = none ∧
+    -- a decoded CR LF in `$uri` is re-encoded in the fallback's query
+    tGuardRoute b!"/app/a%0d%0aX:%201" =
+      some (.internal ⟨[b!"app", b!"index.html"], false⟩ (some b!"p=/app/a%0D%0AX:%201")) := by
   decide +kernel
 
 /-! ## 5. Responses (nginx-tests: `http_headers_multi.t`, `range.t`, `not_modified.t`) -/
@@ -928,6 +961,63 @@ theorem vector_etag : etag 612 1700000000 = b!"\"6553f100-264\"" := by decide +k
 theorem vector_status : statusLine 404 = b!"HTTP/1.1 404 Not Found\r\n" ∧
     statusLine 299 = b!"HTTP/1.1 299 \r\n" := by decide +kernel
 
+/-! ### Response framing (RFC 9110 §6.4.1, §8.6; RFC 9112 §6.3)
+
+A keep-alive client finds the end of a response from its status and its `Content-Length`. If the
+two disagree with the bytes sent, the next response is read from the wrong place. -/
+
+/-- **No body after a bodyless status.** A `return`, error page or listing with status 1xx, 204 or
+304 is its head alone: no `Content-Type`, no `Content-Length`, no body bytes, whatever text the
+configuration gave it. (`return 204 "x";` used to send `x`, which a client then read as the start
+of the next response.) -/
+theorem simpleWire_bodyless (head : Bool) (code : Nat) (pre : List (Bytes × Bytes)) (ct body : Bytes)
+    (post : List (Bytes × Bytes)) (h : bodyless code = true) :
+    simpleWire head code pre ct body post = renderHead code (pre ++ post) := by
+  simp [simpleWire, h]
+
+/-- **Every other in-memory response says exactly how long it is.** Its `Content-Length` is the
+length of the body, and the body follows the head, unless the request was HEAD (then the head is
+the one a GET gets, and no body follows). -/
+theorem simpleWire_framed (head : Bool) (code : Nat) (pre : List (Bytes × Bytes)) (ct body : Bytes)
+    (post : List (Bytes × Bytes)) (h : bodyless code = false) :
+    simpleWire head code pre ct body post =
+      renderHead code (pre ++ [(b!"Content-Type", ct), (b!"Content-Length", decDigits body.length)] ++ post) ++
+        (if head then [] else body) := by
+  simp [simpleWire, h]
+
+/-- **Every file answer is framed.** For every range outcome (whole file, one range, or
+unsatisfiable) the head carries a `Content-Length` equal to the number of body bytes that go with
+it: the range length, or 0 for a 416 (which used to have none, so a keep-alive client waited for
+the connection to close). -/
+theorem rangeResponse_framed (mime : Bytes) (size : Nat) (tag lm : Bytes) (rr : RangeRes) :
+    (b!"Content-Length", decDigits (((rangeResponse mime size tag lm rr).body.map (·.2)).getD 0)) ∈
+      (rangeResponse mime size tag lm rr).headers := by
+  cases rr <;> simp [rangeResponse] <;> first | done | decide
+
+/-- `return` only produces final statuses (200–599) or nginx's 444; never 1xx, which a client
+reads as interim, and never a number that is not a status code. -/
+theorem parseReturn_code (args : List Bytes) (c : Nat) (t : Option Bytes)
+    (h : parseReturn args = .ok (c, t)) : (200 ≤ c ∧ c ≤ 599) ∨ c = 444 := by
+  have key : returnCodeOk c = true → (200 ≤ c ∧ c ≤ 599) ∨ c = 444 := by
+    simp [returnCodeOk]
+  apply key
+  unfold parseReturn at h
+  repeat' (first | split at h | (simp at h; done))
+  all_goals (first | (simp only [Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, _⟩ := h; assumption)
+                   | (simp only [Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, _⟩ := h; decide))
+
+/-- The configuration cannot add a framing header (`add_header Content-Length …`,
+`Transfer-Encoding`, `Connection`, in any letter case: `nginx -t` fails), and `error_page` cannot
+name 304. -/
+theorem vector_config_framing :
+    framingHeaders.contains (lowerB b!"Content-Length") = true ∧
+    framingHeaders.contains (lowerB b!"TRANSFER-ENCODING") = true ∧
+    framingHeaders.contains (lowerB b!"Connection") = true ∧
+    framingHeaders.contains (lowerB b!"X-Frame-Options") = false ∧
+    errorPageCodeOk 304 = false ∧ errorPageCodeOk 404 = true ∧
+    bodyless 204 = true ∧ bodyless 101 = true ∧ bodyless 200 = false := by
+  decide +kernel
+
 /-! ## 5b. gzip (nginx-tests: `gzip.t`) -/
 
 /-- **Compression never corrupts data** (lean-zip's theorem, restated here so that our build
@@ -994,10 +1084,56 @@ theorem selectServer_port (servers : List Server) (port : Nat) (host : Option By
           Option.or_eq_some_iff] at h
         rcases h with h | ⟨_, h⟩
         · exact List.mem_of_find?_eq_some h
-        · exact List.mem_of_find?_eq_some h
+        · exact (bestWildcard_mem hh _ s h).1
     · exact List.mem_of_find?_eq_some h
     · exact List.mem_of_mem_head? h
   simpa [serversOn, List.mem_filter] using key
+
+/-- **An exact name wins.** If some server on the request's port lists the requested host among
+its names, the selected server lists it too: no wildcard, `default_server` or configuration order
+can take an exactly named host away from its server. -/
+theorem selectServer_exact (servers : List Server) (port : Nat) (h : Bytes) (s : Server)
+    (hs : s ∈ serversOn servers port) (hn : h ∈ s.names) :
+    ∃ s', selectServer servers port (some h) = some s' ∧ h ∈ s'.names := by
+  have hsome : (List.find? (fun x => x.names.contains h) (serversOn servers port)).isSome := by
+    rw [List.find?_isSome]; exact ⟨s, hs, by simpa using hn⟩
+  obtain ⟨s', hf⟩ := Option.isSome_iff_exists.mp hsome
+  refine ⟨s', ?_, by simpa using List.find?_some hf⟩
+  unfold selectServer
+  simp only [Option.bind_some, hf]
+  rfl
+
+/-- **A wildcard only takes a host it matches.** If no server on the port names the host exactly
+and a wildcard server is chosen for it, then one of that server's `*.dom`/`.dom` names matches the
+host (`nameMatches`, with the dot boundary of `nameMatches_wildcard`). -/
+theorem selectServer_wildcard (servers : List Server) (port : Nat) (h : Bytes) (s : Server)
+    (hb : bestWildcard h (serversOn servers port) = some s) :
+    s ∈ serversOn servers port ∧
+      ∃ p ∈ s.names, (p.head? = some 42 ∨ p.head? = some 46) ∧ nameMatches p h = true := by
+  obtain ⟨hm, hk⟩ := bestWildcard_mem h _ s hb
+  refine ⟨hm, Classical.byContradiction fun hno => ?_⟩
+  have : wildScore h s = 0 := by
+    unfold wildScore
+    rw [List.filter_eq_nil_iff.mpr]
+    · rfl
+    · intro p hp hc
+      apply hno
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+      exact ⟨p, hp, hc.1, hc.2⟩
+  omega
+
+/-- The most specific wildcard wins, whatever the configuration order; exact beats wildcard. -/
+theorem vector_server_select :
+    let l80 : Listen := { addr := none, port := 80, default := false }
+    let a : Server := { names := [b!"*.example.com"], listens := [l80] }
+    let b : Server := { names := [b!"*.api.example.com"], listens := [l80] }
+    let c : Server := { names := [b!"x.api.example.com"], listens := [l80] }
+    (selectServer [a, b] 80 (some b!"x.api.example.com")).map (·.names) = some b.names ∧
+    (selectServer [b, a] 80 (some b!"y.example.com")).map (·.names) = some a.names ∧
+    (selectServer [a, b, c] 80 (some b!"x.api.example.com")).map (·.names) = some c.names ∧
+    serverNameOk b!"www.example.*" = false ∧ serverNameOk b!"*.example.com" = true ∧
+    serverNameOk b!".example.com" = true ∧ serverNameOk b!"a*b.com" = false := by
+  decide +kernel
 
 /-- Server names: exact, `*.suffix` (sub-domains only), `.suffix` (domain and sub-domains). -/
 theorem vector_server_names :
@@ -1013,6 +1149,22 @@ theorem vector_server_names :
 theorem vector_expand :
     expand { tVars with uri := b!"/a", args := b!"x=1" } b!"$uri/ ${uri}.html $is_args$args $nope" =
       b!"/a/ /a.html ?x=1 $nope" := by
+  decide +kernel
+
+/-- **`$server_name` comes from the configuration, not from the request.** It is the variables'
+`serverName`, which the server sets to the primary name of the `server` block that took the
+request (`Server.primaryName`); `$host` is the client's. So `return 301
+https://$server_name$request_uri;` cannot be turned into a redirect to a host the client names. -/
+theorem lookup_server_name (v : Vars) : v.lookup b!"server_name" = some v.serverName := by
+  simp [Vars.lookup]
+
+/-- `$server_name` is the first configured name (or empty), whatever `Host` says. -/
+theorem vector_server_name :
+    let sv : Server := { names := [b!"example.com", b!"www.example.com"] }
+    expand { tVars with host := b!"evil.com", requestUri := b!"/x", serverName := sv.primaryName }
+        b!"https://$server_name$request_uri" = b!"https://example.com/x" ∧
+    expand { tVars with host := b!"evil.com" } b!"$host" = b!"evil.com" ∧
+    Server.primaryName {} = [] := by
   decide +kernel
 
 /-! ## 7. Configuration syntax (nginx-tests: `config` tests, `nginx -t`) -/
@@ -1119,6 +1271,33 @@ theorem routeAuth_denied (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
       users authz = true) :
     routeAuth h sv req v np users authz = .done (.error 401) := by
   simp [routeAuth, hs, hl, hd]
+
+/-- **No content without access.** For every configuration, request, credentials and file system:
+if the answer hands out content (a file, a directory listing or a proxied response), the
+`auth_basic` check of the location that handled the request passed. A `return` may answer without
+credentials (as in nginx), but it never serves content. -/
+theorem routeAuth_content_authorized (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
+    (np : NPath) (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes)
+    (o : Bytes → Option Kind)
+    (hc : ((routeAuth h sv req v np users authz).run o).isContent = true) :
+    authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      users authz = false := by
+  have hret : ∀ r, (retAction v r).isContent = false := by
+    intro r; unfold retAction; split <;> (try split) <;> rfl
+  cases hd : authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      users authz with
+  | false => rfl
+  | true =>
+    exfalso
+    cases hs : sv.ret with
+    | some r =>
+      simp [routeAuth, hs, route, Step.run, hret] at hc
+    | none =>
+      cases hl : ((selectLocation sv.locations np.uri).getD defaultLocation).ret with
+      | some r =>
+        simp [routeAuth, hs, route, hl, Step.run, hret] at hc
+      | none =>
+        simp [routeAuth_denied h sv req v np users authz hs hl hd, Step.run, Action.isContent] at hc
 
 /-- When access is granted, routing is exactly `route`, so every routing spec above still holds. -/
 theorem routeAuth_allowed (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
@@ -1291,6 +1470,75 @@ theorem route_proxy_target (h : HttpConf) (sv : Server) (req : Request) (v : Var
         cases hx : proxyAmbiguous s
         · rfl
         · simp_all
+    · split at hr
+      · simp [Step.run] at hr
+      · split at hr
+        · exact absurd hr (Proofs.noProxy_run o _ (Proofs.tryFiles_noProxy _ _ _ _ _ _ _) up target)
+        · exact absurd hr (Proofs.noProxy_run o _ (Proofs.serveStatic_noProxy _ _ _ _) up target)
+
+/-- **The query of a request is request-target bytes.** Every query an accepted request carries
+contains no control byte, space or DEL (so no CR, LF or NUL). -/
+theorem parseRequest_query_ok (head : Bytes) (r : Request) (q : Bytes)
+    (h : parseRequest head = .ok r) (hq : r.query = some q) : ∀ c ∈ q, targetByteOk c = true :=
+  parseRequest_query_ok' head r q h hq
+
+/-- **A query built by an internal redirect is request-target bytes too.** The query of a
+`try_files` fallback or an `error_page` target (`/app/?p=$uri`, where `$uri` is decoded and may
+hold CR or LF) is percent-encoded where needed, so it is as clean as a query a client can send. -/
+theorem internalTarget_query_ok (u : Bytes) (np : NPath) (q : Bytes)
+    (h : internalTarget u = some (np, some q)) : ∀ c ∈ q, targetByteOk c = true :=
+  internalTarget_query_ok' u np q h
+
+/-- **No request splitting towards the upstream.** For every configuration, request and file
+system, with or without a URI part in `proxy_pass`: if the request's query is made of
+request-target bytes (true for every accepted request, `parseRequest_query_ok`, and for every
+internal-redirect query, `internalTarget_query_ok`), then so is the whole target sent to the
+upstream. It contains no CR, LF, space or NUL, so it can neither end the upstream request line
+early nor start a header of its own. -/
+theorem route_proxy_target_clean (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
+    (np : NPath) (o : Bytes → Option Kind) (up : Upstream) (target : Bytes)
+    (hr : (route h sv req v np).run o = .proxy up target)
+    (hq : ∀ q, req.query = some q → ∀ c ∈ q, targetByteOk c = true) :
+    ∀ c ∈ target, targetByteOk c = true := by
+  have hpath : ∀ uri, (∀ c ∈ uri, targetByteOk c = true) → ∀ c ∈ withQuery uri req.query,
+      targetByteOk c = true := by
+    intro uri hu c hc
+    unfold withQuery at hc
+    split at hc
+    · rename_i q hreq
+      simp only [List.mem_append, List.mem_singleton] at hc
+      rcases hc with (hc | rfl) | hc
+      · exact hu c hc
+      · decide
+      · exact hq q hreq c hc
+    · exact hu c hc
+  have hstrict : ∀ b, ∀ c ∈ percentEncodeStrict b, targetByteOk c = true := fun b c hc =>
+    targetOk_of_encoded c (by
+      rcases percentEncodeStrict_bytes b c hc with h | h
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
+      · exact Or.inr (Or.inl h))
+  unfold route at hr
+  split at hr
+  · exact absurd hr (by unfold retAction; split <;> (try split) <;> simp [Step.run])
+  · simp only at hr
+    split at hr
+    · exact absurd hr (by unfold retAction; split <;> (try split) <;> simp [Step.run])
+    · split at hr
+      · simp [Step.run] at hr
+      · simp only [Step.run, Action.proxy.injEq] at hr
+        obtain ⟨rfl, rfl⟩ := hr
+        apply hpath
+        split
+        · intro c hc
+          rcases List.mem_append.mp hc with hc | hc
+          · exact targetOk_of_encoded c (by
+              rcases percentEncode_byte_ok _ c hc with h | h | h | h
+              · exact Or.inl h
+              · exact Or.inr (Or.inl h)
+              · exact Or.inr (Or.inr (Or.inl h))
+              · exact Or.inr (Or.inr (Or.inr (Or.inl h))))
+          · exact hstrict _ c hc
+        · exact hstrict _
     · split at hr
       · simp [Step.run] at hr
       · split at hr

@@ -293,17 +293,33 @@ def parseUpstream (u : Bytes) : Except String Upstream := do
       | none => throw s!"invalid port in upstream \"{toStr u}\""
   pure { host := toStr h, port, uri := (fun p => 47 :: p) <$> path? }
 
+/-- Header names a configuration may not add: the server alone frames a response
+(`Content-Length`, `Transfer-Encoding`) and decides the connection's fate (`Connection`). -/
+def framingHeaders : List Bytes := [b!"content-length", b!"transfer-encoding", b!"connection"]
+
+/-- A `server_name` we can match: no `*` except as a leading `*.` (nginx also has trailing
+wildcards, `www.example.*`, which leannginx does not implement and therefore refuses). -/
+def serverNameOk (n : Bytes) : Bool :=
+  if n.take 2 == b!"*." then !(n.drop 2).contains 42 else !n.contains 42
+
+/-- `error_page` codes: nginx's 300..599, without 304 (a 304 has no body to show a page in). -/
+def errorPageCodeOk (k : Nat) : Bool := 300 ≤ k && k ≤ 599 && k != 304
+
+/-- `return` codes: a final status (200..599) or nginx's 444 (close without answering). 1xx would
+be read as an interim response and leave the client waiting; below 100 is not a status code. -/
+def returnCodeOk (c : Nat) : Bool := (200 ≤ c && c ≤ 599) || c == 444
+
 def parseReturn (args : List Bytes) : Except String (Nat × Option Bytes) :=
   match args with
   | [a] =>
     match parseNat? a with
-    | some c => if c ≤ 999 then .ok (c, none) else .error "invalid return code"
+    | some c => if returnCodeOk c then .ok (c, none) else .error "invalid return code"
     | none =>
       if isPrefixB b!"http://" a || isPrefixB b!"https://" a || isPrefixB b!"$scheme" a then .ok (302, some a)
       else .error s!"invalid return code \"{toStr a}\""
   | [a, t] =>
     match parseNat? a with
-    | some c => if c ≤ 999 then .ok (c, some t) else .error "invalid return code"
+    | some c => if returnCodeOk c then .ok (c, some t) else .error "invalid return code"
     | none => .error s!"invalid return code \"{toStr a}\""
   | _ => .error "invalid number of arguments in \"return\" directive"
 
@@ -359,6 +375,8 @@ def elabSetting (s : Settings) (d : Directive) : Elab (Option Settings) := do
       throw s!"the \"{toStr flag}\" parameter of \"add_header\" is not supported: leannginx applies add_header only to 2xx/3xx responses, so headers would be silently missing on error responses. Use the two-argument form."
     | k :: v :: _ =>
       unless isToken k && validValue v do throw "invalid header in \"add_header\" directive"
+      if framingHeaders.contains (lowerB k) then
+        throw s!"\"add_header {toStr k}\" is not allowed: the server frames every response itself, and a second framing header would let a client or a proxy read the response stream differently"
       return some { s with addHeaders := some (s.addHeaders.getD [] ++ [(k, v)]) }
     | _ => throw "invalid number of arguments in \"add_header\" directive"
   if n == b!"error_page" then
@@ -368,8 +386,8 @@ def elabSetting (s : Settings) (d : Directive) : Elab (Option Settings) := do
     let mut pages := s.errorPages.getD []
     for c in codes do
       match parseNat? c with
-      | some k => if 300 ≤ k && k ≤ 599 then pages := pages ++ [(k, uri)]
-                  else throw s!"value \"{toStr c}\" must be between 300 and 599"
+      | some k => if errorPageCodeOk k then pages := pages ++ [(k, uri)]
+                  else throw s!"value \"{toStr c}\" must be between 300 and 599 (and not 304, which has no body)"
       | none => throw s!"invalid value \"{toStr c}\" (\"=code\" responses are not supported)"
     return some { s with errorPages := some pages }
   if n == b!"default_type" then
@@ -487,6 +505,8 @@ def elabServer (d : Directive) : Elab Server := do
     else if n == b!"server_name" then
       needArgs c 1 64; noBlock c
       if c.args.any (·.head? == some 126) then throw "regex server names are not supported"
+      if c.args.any (fun a => !serverNameOk a) then
+        throw "only exact names, \"*.example.com\" and \".example.com\" are supported in \"server_name\" (a trailing wildcard such as \"www.example.*\" would never match)"
       sv := { sv with names := sv.names ++ c.args.map lowerB }
     else if n == b!"location" then
       let l ← elabLocation c; sv := { sv with locations := sv.locations ++ [l] }

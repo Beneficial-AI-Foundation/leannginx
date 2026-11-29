@@ -123,4 +123,18 @@ def proxyAmbiguous (s : Bytes) : Bool :=
 /-- Split a request target into path and query (`?`). -/
 def splitTarget (t : Bytes) : Bytes × Option Bytes := splitFirst 63 t
 
+/-- Bytes a request target may carry, as `parseTarget` accepts them: no control byte, no space,
+no DEL. In particular no CR, LF or NUL, so a target can never end a request line early or start
+a header line. -/
+def targetByteOk (c : UInt8) : Bool := 33 ≤ c && c != 127
+
+/-- Percent-encode the bytes a request target may not carry, keep all others as they are. Used
+for a query built by variable expansion (`try_files $uri /app/?p=$uri`): `$uri` is decoded, so
+it can hold CR, LF or a space, and the query ends up in the upstream request line. -/
+def encodeTargetBytes : Bytes → Bytes
+  | [] => []
+  | c :: rest =>
+    if targetByteOk c then c :: encodeTargetBytes rest
+    else 37 :: hexUpper (c.toNat / 16) :: hexUpper (c.toNat % 16) :: encodeTargetBytes rest
+
 end LeanNginx

@@ -28,13 +28,34 @@ def nameMatches (pat host : Bytes) : Bool :=
 def serversOn (servers : List Server) (port : Nat) : List Server :=
   servers.filter fun s => s.listens.any (·.port == port)
 
-/-- nginx order: exact name, then wildcard, then the `default_server`, then the first server. -/
+/-- How well a server's wildcard names (`*.dom`, `.dom`) match `h`: the length of the longest
+one that does, 0 if none. -/
+def wildScore (h : Bytes) (s : Server) : Nat :=
+  (s.names.filter fun p => (p.head? == some 42 || p.head? == some 46) && nameMatches p h).foldl
+    (fun m p => max m p.length) 0
+
+/-- The server whose wildcard name matches `h` most specifically (longest name; the first one on
+a tie), as nginx does: `*.api.example.com` beats `*.example.com` for `x.api.example.com`. -/
+def bestWildcard (h : Bytes) (cands : List Server) : Option Server :=
+  (cands.foldl (wildStep h) none).map (·.1)
+where
+  /-- Keep the better of the best so far and `s` (strictly longer wins). -/
+  wildStep (h : Bytes) (best : Option (Server × Nat)) (s : Server) : Option (Server × Nat) :=
+    let k := wildScore h s
+    if k == 0 then best
+    else match best with
+      | none => some (s, k)
+      | some (b, kb) => if kb < k then some (s, k) else some (b, kb)
+
+/-- nginx order: exact name, then the longest matching wildcard, then the `default_server`, then
+the first server. -/
 def selectServer (servers : List Server) (port : Nat) (host : Option Bytes) : Option Server :=
   let cands := serversOn servers port
-  let byName := host.bind fun h =>
-    (cands.find? (·.names.contains h)) <|>
-    (cands.find? (·.names.any fun p => (p.head? == some 42 || p.head? == some 46) && nameMatches p h))
+  let byName := host.bind fun h => (cands.find? (·.names.contains h)) <|> bestWildcard h cands
   byName <|> cands.find? (·.listens.any fun l => l.port == port && l.default) <|> cands.head?
+
+/-- nginx's `$server_name`: the first name in the server's `server_name`, or empty. -/
+def Server.primaryName (sv : Server) : Bytes := sv.names.headD []
 
 def matchesLoc (l : Location) (uri : Bytes) : Bool :=
   match l.kind with
@@ -84,6 +105,9 @@ structure Vars where
   remoteAddr : Bytes
   serverPort : Bytes
   scheme : Bytes := b!"http"
+  /-- `$server_name`: the primary (first) name of the server that took the request, from the
+  configuration, never from the request (see `Server.primaryName`). -/
+  serverName : Bytes := []
   deriving Repr, Inhabited
 
 def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
@@ -91,7 +115,8 @@ def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
   else if name == b!"request_uri" then some v.requestUri
   else if name == b!"args" || name == b!"query_string" then some v.args
   else if name == b!"is_args" then some (if v.args.isEmpty then [] else b!"?")
-  else if name == b!"host" || name == b!"server_name" then some v.host
+  else if name == b!"host" then some v.host
+  else if name == b!"server_name" then some v.serverName
   else if name == b!"request_method" then some v.method
   else if name == b!"remote_addr" then some v.remoteAddr
   else if name == b!"server_port" then some v.serverPort
@@ -145,6 +170,11 @@ inductive Action where
   | proxy (up : Upstream) (uri : Bytes)
   deriving Repr, Inhabited, DecidableEq
 
+/-- Does the action hand out content: a file, a directory listing, or an upstream's answer? -/
+def Action.isContent : Action → Bool
+  | .file .. | .autoindex _ | .proxy .. => true
+  | _ => false
+
 inductive Step where
   | done (a : Action)
   | stat (path : Bytes) (k : Option Kind → Step)
@@ -187,10 +217,13 @@ def withQuery (uri : Bytes) (q : Option Bytes) : Bytes :=
 
 /-- Target of an internal redirect that is written as a URI (the `try_files` fallback, an
 `error_page`): the query is split off at the first `?` and the path is normalised as it stands.
-It is not percent-decoded: like nginx, an internal redirect takes its path literally. -/
+It is not percent-decoded: like nginx, an internal redirect takes its path literally. Bytes a
+request target may not carry are percent-encoded in the query (`encodeTargetBytes`), so a query
+built from a decoded `$uri` cannot put CR, LF or a space into a proxied request line (nginx
+copies it as it is). -/
 def internalTarget (u : Bytes) : Option (NPath × Option Bytes) :=
   match splitTarget u with
-  | (p, q) => (normalizeDecoded p).map (·, q)
+  | (p, q) => (normalizeDecoded p).map (·, q.map encodeTargetBytes)
 
 /-- Directory request: first existing index file (internal redirect), else autoindex/403/404.
 The redirect goes to the directory's own segments plus the index name, so the file routed next

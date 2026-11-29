@@ -46,9 +46,13 @@ http {
     location /q/ { root $TMP/site; }
     location /secret/ { root $TMP/site; auth_basic "smoke"; auth_basic_user_file $TMP/users; }
     location /ls/ { alias $TMP/ls/; autoindex on; }
+    location = /nocontent { return 204 "must not be sent"; }
+    location = /sn { return 200 "\$server_name\n"; }
+    location ~ ^/zz|\.bak$ { return 200 "alt\n"; }
     error_page 404 /404.html;
   }
   server { listen 127.0.0.1:$PORT; server_name *.vhost.test; return 200 "vhost \$host\n"; }
+  server { listen 127.0.0.1:$PORT; server_name *.a.vhost.test; return 200 "deep\n"; }
   server {
     listen 127.0.0.1:$TLSPORT ssl; server_name localhost; root $(pwd)/html;
     ssl_certificate $TMP/ec.crt; ssl_certificate_key $TMP/ec.key;
@@ -159,4 +163,17 @@ check "HTTP/1.1 needs Host"    400 "$(raw 'GET http://a/ HTTP/1.1\r\n\r\n')"
 check "reject proxy URI in regex" 1 "$(printf 'http{server{listen 127.0.0.1:%d;location ~ /api {proxy_pass http://127.0.0.1:1/v2/;}}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?)"
 check "accept proxy URI in prefix" 0 "$(printf 'http{server{listen 127.0.0.1:%d;location /api/ {proxy_pass http://127.0.0.1:1/v2/;}}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?)"
 check "access log"         1 "$(grep -c '"GET /files/hello.txt HTTP/1.1" 200 21' "$TMP/access.log" | awk '{print ($1>0)}')"
+# spec-review fixes (2026-11-29)
+check "204 has no body"    "204 200" "$(printf 'GET /nocontent HTTP/1.1\r\nHost: localhost\r\n\r\nGET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | grep '^HTTP/1.1' | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//')"
+check "416 is framed"      "0" "$(curl -s --max-time 3 -D - -o /dev/null -r 99999999- $B/files/hello.txt | tr -d '\r' | grep -i '^content-length:' | cut -d' ' -f2)"
+check "server_name not Host" "localhost" "$(curl -s -H 'Host: evil.example' $B/sn)"
+check "regex alt anchors"  "alt" "$(curl -s $B/x/file.bak)"
+check "longest wildcard"   "deep" "$(curl -s -H 'Host: x.a.vhost.test' $B/)"
+printf 'http { server { listen 127.0.0.1:%s; return 204 x; add_header Content-Length 0; } }\n' $PORT > "$TMP/bad1.conf"
+check "reject framing add_header" "1" "$("$BIN" -t -c "$TMP/bad1.conf" >/dev/null 2>&1; echo $?)"
+printf 'http { server { listen 127.0.0.1:%s; server_name www.example.*; } }\n' $PORT > "$TMP/bad2.conf"
+check "reject trailing wildcard" "1" "$("$BIN" -t -c "$TMP/bad2.conf" >/dev/null 2>&1; echo $?)"
+printf 'http { server { listen 127.0.0.1:%s; location ~ \\bfoo { return 200; } } }\n' $PORT > "$TMP/bad3.conf"
+check "reject unknown regex escape" "1" "$("$BIN" -t -c "$TMP/bad3.conf" >/dev/null 2>&1; echo $?)"
+
 [ $fail = 0 ] && echo "all smoke checks passed" || { echo "some smoke checks FAILED"; exit 1; }

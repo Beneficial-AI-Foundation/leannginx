@@ -160,6 +160,13 @@ def escRanges (c : UInt8) : Option (Bool × List (UInt8 × UInt8)) :=
 def escLiteral (c : UInt8) : UInt8 :=
   if c == 110 then 10 else if c == 116 then 9 else if c == 114 then 13 else c
 
+/-- A letter or digit after `\` that PCRE gives a meaning we do not implement (`\b`, `\x2e`,
+`\A`, `\z`, `\Q`, `\p{..}`, `\0`, …). Taking it as the plain letter would silently match
+something else than nginx does, so it is a configuration error. `\n`, `\t`, `\r` and the class
+escapes (`escRanges`) are supported; any other escaped byte is that byte. -/
+def escUnsupported (c : UInt8) : Bool :=
+  (isAlpha c || isDigit c) && !(c == 110 || c == 116 || c == 114)
+
 /-- Body of `[...]` after `[` (and `^`): ranges and the rest after `]`. -/
 def parseClassBody : Nat → Bytes → List (UInt8 × UInt8) → Except String (List (UInt8 × UInt8) × Bytes)
   | 0, _, _ => .error "regex: character class too long"
@@ -169,7 +176,9 @@ def parseClassBody : Nat → Bytes → List (UInt8 × UInt8) → Except String (
     match escRanges c with
     | some (false, rs) => parseClassBody fuel rest (acc ++ rs)
     | some (true, _) => .error "regex: negated escapes inside [...] are not supported"
-    | none => parseClassBody fuel rest (acc ++ [rng (escLiteral c) (escLiteral c)])
+    | none =>
+      if escUnsupported c then .error "regex: unsupported escape"
+      else parseClassBody fuel rest (acc ++ [rng (escLiteral c) (escLiteral c)])
   | fuel + 1, a :: 45 :: b :: rest, acc =>
     if b == 93 then parseClassBody fuel (45 :: b :: rest) (acc ++ [rng a a])
     else if a ≤ b then parseClassBody fuel rest (acc ++ [rng a b])
@@ -275,14 +284,35 @@ def parseAtom (ci : Bool) : Nat → Bytes → Except String (Re × Bytes)
         if isDigit e && e != 48 then .error "regex: back-references are not supported"
         else match escRanges e with
           | some (neg, rs) => pure (mkCls ci neg rs, r)
-          | none => let l := escLiteral e; pure (mkCls ci false [rng l l], r)
+          | none =>
+            if escUnsupported e then .error "regex: unsupported escape"
+            else let l := escLiteral e; pure (mkCls ci false [rng l l], r)
     else if c == 94 || c == 36 then .error "regex: ^ and $ are only supported at the start and end"
     else if c == 42 || c == 43 || c == 63 then .error "regex: nothing to repeat"
     else pure (mkCls ci false [rng c c], rest)
 end
 
-/-- Compile an nginx regex to a whole-URI matcher: unanchored ends match anything. -/
-def compileRegex (ci : Bool) (pat : Bytes) : Except String Re := do
+/-- Split a pattern at its top-level `|`: those outside a group, a `[...]` class and an escape.
+`classStart` is true right after `[` or `[^`, where a `]` is a literal (`[]a]`). -/
+def splitTopAlts (p : Bytes) : List Bytes := go p 0 false false [] []
+where
+  /-- `go rest depth inClass classStart cur done`: `cur` is the current alternative, reversed;
+  `done` the finished ones, reversed. -/
+  go : Bytes → Nat → Bool → Bool → Bytes → List Bytes → List Bytes
+    | [], _, _, _, cur, done => (cur.reverse :: done).reverse
+    | 92 :: c :: rest, d, cls, _, cur, done => go rest d cls false (c :: 92 :: cur) done
+    | c :: rest, d, true, start, cur, done =>
+      if c == 94 && start && cur.head? == some 91 then go rest d true true (c :: cur) done
+      else go rest d (start || c != 93) false (c :: cur) done
+    | 91 :: rest, d, false, _, cur, done => go rest d true true (91 :: cur) done
+    | 40 :: rest, d, false, _, cur, done => go rest (d + 1) false false (40 :: cur) done
+    | 41 :: rest, d, false, _, cur, done => go rest (d - 1) false false (41 :: cur) done
+    | 124 :: rest, 0, false, _, cur, done => go rest 0 false false [] (cur.reverse :: done)
+    | c :: rest, d, false, _, cur, done => go rest d false false (c :: cur) done
+
+/-- One top-level alternative: a leading `^` and a trailing unescaped `$` anchor it; an
+unanchored end matches anything. -/
+def compileAlt (ci : Bool) (pat : Bytes) : Except String Re := do
   let (startAnchor, p) := match pat with
     | 94 :: r => (true, r)
     | r => (false, r)
@@ -292,6 +322,15 @@ def compileRegex (ci : Bool) (pat : Bytes) : Except String Re := do
   unless rest.isEmpty do throw "regex: unbalanced )"
   let r := if startAnchor then r else .seq (.star anyByte) r
   pure (if endAnchor then r else .seq r (.star anyByte))
+
+/-- Compile an nginx regex to a whole-URI matcher. Like PCRE, `^` and `$` belong to the
+top-level alternative they are written in: `^/private|\.bak` matches a URI that starts with
+`/private` *or* contains `.bak` anywhere (anchoring the whole alternation instead would make a
+`deny` location silently miss `/x/file.bak`). -/
+def compileRegex (ci : Bool) (pat : Bytes) : Except String Re := do
+  match splitTopAlts pat with
+  | [] => compileAlt ci pat
+  | a :: rest => rest.foldlM (fun acc b => do pure (Re.alt acc (← compileAlt ci b))) (← compileAlt ci a)
 
 /-- Does the URI match the compiled location regex? -/
 def regexMatches (r : Re) (uri : Bytes) : Bool := r.matchB uri
