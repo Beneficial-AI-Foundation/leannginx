@@ -371,4 +371,47 @@ theorem isSuffixB_sound (s b : Bytes) (h : isSuffixB s b = true) : ∃ p, b = p 
   simp only [List.reverse_append, List.reverse_reverse] at hh
   exact hh.symm
 
+/-! ## Server selection -/
+
+theorem wildFold_mem (h : Bytes) : ∀ (l : List Server) (acc : Option (Server × Nat)) (b : Server)
+    (k : Nat), l.foldl (bestWildcard.wildStep h) acc = some (b, k) →
+      acc = some (b, k) ∨ (b ∈ l ∧ 0 < wildScore h b)
+  | [], acc, b, k, hf => Or.inl hf
+  | s :: rest, acc, b, k, hf => by
+    simp only [List.foldl_cons] at hf
+    rcases wildFold_mem h rest _ b k hf with h1 | ⟨hm, hk⟩
+    · unfold bestWildcard.wildStep at h1
+      simp only at h1
+      split at h1
+      · exact Or.inl h1
+      · rename_i hz
+        cases acc with
+        | none =>
+          simp only [Option.some.injEq, Prod.mk.injEq] at h1
+          obtain ⟨rfl, _⟩ := h1
+          exact Or.inr ⟨List.mem_cons_self, by simp at hz; omega⟩
+        | some p =>
+          obtain ⟨b0, kb⟩ := p
+          simp only at h1
+          split at h1
+          · simp only [Option.some.injEq, Prod.mk.injEq] at h1
+            obtain ⟨rfl, _⟩ := h1
+            exact Or.inr ⟨List.mem_cons_self, by simp at hz; omega⟩
+          · exact Or.inl h1
+    · exact Or.inr ⟨List.mem_cons_of_mem _ hm, hk⟩
+
+/-- The server `bestWildcard` picks is a candidate, and one of its wildcard names matches. -/
+theorem bestWildcard_mem (h : Bytes) (cands : List Server) (s : Server)
+    (hb : bestWildcard h cands = some s) : s ∈ cands ∧ 0 < wildScore h s := by
+  unfold bestWildcard at hb
+  cases hf : cands.foldl (bestWildcard.wildStep h) none with
+  | none => simp [hf] at hb
+  | some p =>
+    obtain ⟨b, k⟩ := p
+    simp only [hf, Option.map_some, Option.some.injEq] at hb
+    subst hb
+    rcases wildFold_mem h cands none b k hf with h1 | h1
+    · simp at h1
+    · exact h1
+
 end LeanNginx.Proofs

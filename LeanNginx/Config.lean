@@ -297,6 +297,11 @@ def parseUpstream (u : Bytes) : Except String Upstream := do
 (`Content-Length`, `Transfer-Encoding`) and decides the connection's fate (`Connection`). -/
 def framingHeaders : List Bytes := [b!"content-length", b!"transfer-encoding", b!"connection"]
 
+/-- A `server_name` we can match: no `*` except as a leading `*.` (nginx also has trailing
+wildcards, `www.example.*`, which leannginx does not implement and therefore refuses). -/
+def serverNameOk (n : Bytes) : Bool :=
+  if n.take 2 == b!"*." then !(n.drop 2).contains 42 else !n.contains 42
+
 /-- `error_page` codes: nginx's 300..599, without 304 (a 304 has no body to show a page in). -/
 def errorPageCodeOk (k : Nat) : Bool := 300 ≤ k && k ≤ 599 && k != 304
 
@@ -500,6 +505,8 @@ def elabServer (d : Directive) : Elab Server := do
     else if n == b!"server_name" then
       needArgs c 1 64; noBlock c
       if c.args.any (·.head? == some 126) then throw "regex server names are not supported"
+      if c.args.any (fun a => !serverNameOk a) then
+        throw "only exact names, \"*.example.com\" and \".example.com\" are supported in \"server_name\" (a trailing wildcard such as \"www.example.*\" would never match)"
       sv := { sv with names := sv.names ++ c.args.map lowerB }
     else if n == b!"location" then
       let l ← elabLocation c; sv := { sv with locations := sv.locations ++ [l] }

@@ -1078,10 +1078,56 @@ theorem selectServer_port (servers : List Server) (port : Nat) (host : Option By
           Option.or_eq_some_iff] at h
         rcases h with h | ⟨_, h⟩
         · exact List.mem_of_find?_eq_some h
-        · exact List.mem_of_find?_eq_some h
+        · exact (bestWildcard_mem hh _ s h).1
     · exact List.mem_of_find?_eq_some h
     · exact List.mem_of_mem_head? h
   simpa [serversOn, List.mem_filter] using key
+
+/-- **An exact name wins.** If some server on the request's port lists the requested host among
+its names, the selected server lists it too: no wildcard, `default_server` or configuration order
+can take an exactly named host away from its server. -/
+theorem selectServer_exact (servers : List Server) (port : Nat) (h : Bytes) (s : Server)
+    (hs : s ∈ serversOn servers port) (hn : h ∈ s.names) :
+    ∃ s', selectServer servers port (some h) = some s' ∧ h ∈ s'.names := by
+  have hsome : (List.find? (fun x => x.names.contains h) (serversOn servers port)).isSome := by
+    rw [List.find?_isSome]; exact ⟨s, hs, by simpa using hn⟩
+  obtain ⟨s', hf⟩ := Option.isSome_iff_exists.mp hsome
+  refine ⟨s', ?_, by simpa using List.find?_some hf⟩
+  unfold selectServer
+  simp only [Option.bind_some, hf]
+  rfl
+
+/-- **A wildcard only takes a host it matches.** If no server on the port names the host exactly
+and a wildcard server is chosen for it, then one of that server's `*.dom`/`.dom` names matches the
+host (`nameMatches`, with the dot boundary of `nameMatches_wildcard`). -/
+theorem selectServer_wildcard (servers : List Server) (port : Nat) (h : Bytes) (s : Server)
+    (hb : bestWildcard h (serversOn servers port) = some s) :
+    s ∈ serversOn servers port ∧
+      ∃ p ∈ s.names, (p.head? = some 42 ∨ p.head? = some 46) ∧ nameMatches p h = true := by
+  obtain ⟨hm, hk⟩ := bestWildcard_mem h _ s hb
+  refine ⟨hm, Classical.byContradiction fun hno => ?_⟩
+  have : wildScore h s = 0 := by
+    unfold wildScore
+    rw [List.filter_eq_nil_iff.mpr]
+    · rfl
+    · intro p hp hc
+      apply hno
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+      exact ⟨p, hp, hc.1, hc.2⟩
+  omega
+
+/-- The most specific wildcard wins, whatever the configuration order; exact beats wildcard. -/
+theorem vector_server_select :
+    let l80 : Listen := { addr := none, port := 80, default := false }
+    let a : Server := { names := [b!"*.example.com"], listens := [l80] }
+    let b : Server := { names := [b!"*.api.example.com"], listens := [l80] }
+    let c : Server := { names := [b!"x.api.example.com"], listens := [l80] }
+    (selectServer [a, b] 80 (some b!"x.api.example.com")).map (·.names) = some b.names ∧
+    (selectServer [b, a] 80 (some b!"y.example.com")).map (·.names) = some a.names ∧
+    (selectServer [a, b, c] 80 (some b!"x.api.example.com")).map (·.names) = some c.names ∧
+    serverNameOk b!"www.example.*" = false ∧ serverNameOk b!"*.example.com" = true ∧
+    serverNameOk b!".example.com" = true ∧ serverNameOk b!"a*b.com" = false := by
+  decide +kernel
 
 /-- Server names: exact, `*.suffix` (sub-domains only), `.suffix` (domain and sub-domains). -/
 theorem vector_server_names :

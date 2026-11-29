@@ -28,12 +28,30 @@ def nameMatches (pat host : Bytes) : Bool :=
 def serversOn (servers : List Server) (port : Nat) : List Server :=
   servers.filter fun s => s.listens.any (·.port == port)
 
-/-- nginx order: exact name, then wildcard, then the `default_server`, then the first server. -/
+/-- How well a server's wildcard names (`*.dom`, `.dom`) match `h`: the length of the longest
+one that does, 0 if none. -/
+def wildScore (h : Bytes) (s : Server) : Nat :=
+  (s.names.filter fun p => (p.head? == some 42 || p.head? == some 46) && nameMatches p h).foldl
+    (fun m p => max m p.length) 0
+
+/-- The server whose wildcard name matches `h` most specifically (longest name; the first one on
+a tie), as nginx does: `*.api.example.com` beats `*.example.com` for `x.api.example.com`. -/
+def bestWildcard (h : Bytes) (cands : List Server) : Option Server :=
+  (cands.foldl (wildStep h) none).map (·.1)
+where
+  /-- Keep the better of the best so far and `s` (strictly longer wins). -/
+  wildStep (h : Bytes) (best : Option (Server × Nat)) (s : Server) : Option (Server × Nat) :=
+    let k := wildScore h s
+    if k == 0 then best
+    else match best with
+      | none => some (s, k)
+      | some (b, kb) => if kb < k then some (s, k) else some (b, kb)
+
+/-- nginx order: exact name, then the longest matching wildcard, then the `default_server`, then
+the first server. -/
 def selectServer (servers : List Server) (port : Nat) (host : Option Bytes) : Option Server :=
   let cands := serversOn servers port
-  let byName := host.bind fun h =>
-    (cands.find? (·.names.contains h)) <|>
-    (cands.find? (·.names.any fun p => (p.head? == some 42 || p.head? == some 46) && nameMatches p h))
+  let byName := host.bind fun h => (cands.find? (·.names.contains h)) <|> bestWildcard h cands
   byName <|> cands.find? (·.listens.any fun l => l.port == port && l.default) <|> cands.head?
 
 /-- nginx's `$server_name`: the first name in the server's `server_name`, or empty. -/
