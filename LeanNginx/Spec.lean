@@ -420,12 +420,35 @@ theorem vector_regex :
     (compileRegex false b!"[^/]+\\.css$").toOption.map (regexMatches · b!"/a/b.css") = some true := by
   decide +kernel
 
+/-- **Anchors belong to their own alternative, as in PCRE.** `^/private|\.bak` matches what starts
+with `/private` *or* contains `.bak`; `\.bak|\.old$` matches `.bak` anywhere. Anchoring the whole
+alternation instead would make a `deny` location written this way silently miss files. `|` inside
+a group, a class or after `\` does not split. -/
+theorem vector_regex_alternation :
+    (compileRegex false b!"^/private|\\.bak").toOption.map (regexMatches · b!"/x/file.bak") = some true ∧
+    (compileRegex false b!"^/private|\\.bak").toOption.map (regexMatches · b!"/private/a") = some true ∧
+    (compileRegex false b!"^/private|\\.bak").toOption.map (regexMatches · b!"/x/private") = some false ∧
+    (compileRegex false b!"\\.bak|\\.old$").toOption.map (regexMatches · b!"/x/a.bak.txt") = some true ∧
+    (compileRegex false b!"\\.bak|\\.old$").toOption.map (regexMatches · b!"/x/a.old.txt") = some false ∧
+    (compileRegex false b!"^/(a|b)$").toOption.map (regexMatches · b!"/b") = some true ∧
+    (compileRegex false b!"^/(a|b)$").toOption.map (regexMatches · b!"/ab") = some false ∧
+    (compileRegex false b!"^/[|]x$").toOption.map (regexMatches · b!"/|x") = some true ∧
+    (compileRegex false b!"^/[]|]x$").toOption.map (regexMatches · b!"/]x") = some true ∧
+    (compileRegex false b!"^/a\\|b$").toOption.map (regexMatches · b!"/a|b") = some true := by
+  decide +kernel
+
 /-- Unsupported regex features are configuration errors, not silent mismatches. -/
 theorem vector_regex_errors :
     (compileRegex false b!"a(b").toOption.isNone = true ∧
     (compileRegex false b!"(\\w+)/\\1").toOption.isNone = true ∧
     (compileRegex false b!"/(?!x)").toOption.isNone = true ∧
-    (compileRegex false b!"*a").toOption.isNone = true := by
+    (compileRegex false b!"*a").toOption.isNone = true ∧
+    -- PCRE escapes we do not implement are refused, not read as plain letters
+    (compileRegex false b!"\\bfoo").toOption.isNone = true ∧
+    (compileRegex false b!"\\x2e").toOption.isNone = true ∧
+    (compileRegex false b!"[\\b]").toOption.isNone = true ∧
+    (compileRegex false b!"\\A/x").toOption.isNone = true ∧
+    (compileRegex false b!"\\.\\n\\-").toOption.isSome = true := by
   decide +kernel
 
 /-! ## 4. Serving files: confinement (nginx-tests: `http_alias.t`, `index.t`, `autoindex.t`) -/
