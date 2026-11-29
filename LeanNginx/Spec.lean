@@ -955,6 +955,63 @@ theorem vector_etag : etag 612 1700000000 = b!"\"6553f100-264\"" := by decide +k
 theorem vector_status : statusLine 404 = b!"HTTP/1.1 404 Not Found\r\n" ∧
     statusLine 299 = b!"HTTP/1.1 299 \r\n" := by decide +kernel
 
+/-! ### Response framing (RFC 9110 §6.4.1, §8.6; RFC 9112 §6.3)
+
+A keep-alive client finds the end of a response from its status and its `Content-Length`. If the
+two disagree with the bytes sent, the next response is read from the wrong place. -/
+
+/-- **No body after a bodyless status.** A `return`, error page or listing with status 1xx, 204 or
+304 is its head alone: no `Content-Type`, no `Content-Length`, no body bytes, whatever text the
+configuration gave it. (`return 204 "x";` used to send `x`, which a client then read as the start
+of the next response.) -/
+theorem simpleWire_bodyless (head : Bool) (code : Nat) (pre : List (Bytes × Bytes)) (ct body : Bytes)
+    (post : List (Bytes × Bytes)) (h : bodyless code = true) :
+    simpleWire head code pre ct body post = renderHead code (pre ++ post) := by
+  simp [simpleWire, h]
+
+/-- **Every other in-memory response says exactly how long it is.** Its `Content-Length` is the
+length of the body, and the body follows the head, unless the request was HEAD (then the head is
+the one a GET gets, and no body follows). -/
+theorem simpleWire_framed (head : Bool) (code : Nat) (pre : List (Bytes × Bytes)) (ct body : Bytes)
+    (post : List (Bytes × Bytes)) (h : bodyless code = false) :
+    simpleWire head code pre ct body post =
+      renderHead code (pre ++ [(b!"Content-Type", ct), (b!"Content-Length", decDigits body.length)] ++ post) ++
+        (if head then [] else body) := by
+  simp [simpleWire, h]
+
+/-- **Every file answer is framed.** For every range outcome (whole file, one range, or
+unsatisfiable) the head carries a `Content-Length` equal to the number of body bytes that go with
+it: the range length, or 0 for a 416 (which used to have none, so a keep-alive client waited for
+the connection to close). -/
+theorem rangeResponse_framed (mime : Bytes) (size : Nat) (tag lm : Bytes) (rr : RangeRes) :
+    (b!"Content-Length", decDigits (((rangeResponse mime size tag lm rr).body.map (·.2)).getD 0)) ∈
+      (rangeResponse mime size tag lm rr).headers := by
+  cases rr <;> simp [rangeResponse] <;> first | done | decide
+
+/-- `return` only produces final statuses (200–599) or nginx's 444; never 1xx, which a client
+reads as interim, and never a number that is not a status code. -/
+theorem parseReturn_code (args : List Bytes) (c : Nat) (t : Option Bytes)
+    (h : parseReturn args = .ok (c, t)) : (200 ≤ c ∧ c ≤ 599) ∨ c = 444 := by
+  have key : returnCodeOk c = true → (200 ≤ c ∧ c ≤ 599) ∨ c = 444 := by
+    simp [returnCodeOk]
+  apply key
+  unfold parseReturn at h
+  repeat' (first | split at h | (simp at h; done))
+  all_goals (first | (simp only [Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, _⟩ := h; assumption)
+                   | (simp only [Except.ok.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, _⟩ := h; decide))
+
+/-- The configuration cannot add a framing header (`add_header Content-Length …`,
+`Transfer-Encoding`, `Connection`, in any letter case: `nginx -t` fails), and `error_page` cannot
+name 304. -/
+theorem vector_config_framing :
+    framingHeaders.contains (lowerB b!"Content-Length") = true ∧
+    framingHeaders.contains (lowerB b!"TRANSFER-ENCODING") = true ∧
+    framingHeaders.contains (lowerB b!"Connection") = true ∧
+    framingHeaders.contains (lowerB b!"X-Frame-Options") = false ∧
+    errorPageCodeOk 304 = false ∧ errorPageCodeOk 404 = true ∧
+    bodyless 204 = true ∧ bodyless 101 = true ∧ bodyless 200 = false := by
+  decide +kernel
+
 /-! ## 5b. gzip (nginx-tests: `gzip.t`) -/
 
 /-- **Compression never corrupts data** (lean-zip's theorem, restated here so that our build

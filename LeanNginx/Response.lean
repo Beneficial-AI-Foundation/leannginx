@@ -42,6 +42,22 @@ def renderField (f : Bytes × Bytes) : Bytes := cleanName f.1 ++ b!": " ++ clean
 def renderHead (code : Nat) (hs : List (Bytes × Bytes)) : Bytes :=
   statusLine code ++ hs.flatMap renderField ++ crlf
 
+/-- Status codes whose responses never carry content (RFC 9110 §6.4.1): 1xx, 204, 304. A body
+after such a head would be read by the client as the start of the next response. -/
+def bodyless (code : Nat) : Bool := code / 100 == 1 || code == 204 || code == 304
+
+/-- The bytes of a response whose body is in memory (`return`, error pages, directory listings).
+`pre` and `post` are the headers around the content headers (`Server`/`Date`, and
+`add_header`/`Connection`). A bodyless status gets no `Content-Type`, no `Content-Length` and no
+body (RFC 9110 §8.6, §15.3.5); a HEAD request gets the head a GET would get, without the body
+(§9.3.2). -/
+def simpleWire (head : Bool) (code : Nat) (pre : List (Bytes × Bytes)) (ctype body : Bytes)
+    (post : List (Bytes × Bytes)) : Bytes :=
+  if bodyless code then renderHead code (pre ++ post)
+  else
+    renderHead code (pre ++ [(b!"Content-Type", ctype), (b!"Content-Length", decDigits body.length)] ++ post) ++
+      (if head then [] else body)
+
 /-! ## HTML -/
 
 def htmlEscape : Bytes → Bytes
@@ -209,7 +225,8 @@ def rangeResponse (mime : Bytes) (size : Nat) (tag lm : Bytes) : RangeRes → Fi
                   (b!"Content-Length", decDigits (b + 1 - a)),
                   (b!"Content-Range", b!"bytes " ++ decDigits a ++ [45] ++ decDigits b ++ [47] ++ decDigits size)] }
   | .unsat =>
-    { status := 416, body := none, headers := [(b!"Content-Range", b!"bytes */" ++ decDigits size)] }
+    { status := 416, body := none,
+      headers := [(b!"Content-Range", b!"bytes */" ++ decDigits size), (b!"Content-Length", b!"0")] }
 
 /-- Status, headers and byte range for serving a file. -/
 def fileResponse (req : Request) (mime : Bytes) (size : Nat) (mtime : Int) : FileResp :=

@@ -408,20 +408,13 @@ def addHeaderCodes : List Nat := [200, 201, 204, 206, 301, 302, 303, 304, 307, 3
 
 def sendSimple (env : Env) (c : Link) (head : Bool) (keep : Bool) (code : Nat)
     (ctype : Bytes) (body : Bytes) (extra : List (Bytes × Bytes)) : Async Out := do
-  let now ← nowSecs
-  let hs := (← baseHeadersIO env) ++ [(b!"Content-Type", ctype),
-    (b!"Content-Length", decDigits body.length)] ++ extra ++ [connHeader keep]
-  sendB c (renderHead code hs ++ (if head then [] else body))
-  return { status := code, sent := if head then 0 else body.length, keep }
+  sendB c (simpleWire head code (← baseHeadersIO env) ctype body (extra ++ [connHeader keep]))
+  return { status := code, sent := if head || bodyless code then 0 else body.length, keep }
 
 def sendErrorPage (env : Env) (c : Link) (head keep : Bool) (code : Nat)
     (extra : List (Bytes × Bytes) := []) : Async Out := do
   -- Errors that leave the request stream in doubt close the connection, as nginx does.
   let keep := keep && !([400, 408, 413, 414, 431, 500, 501, 505].contains code)
-  if code == 204 || code == 304 then
-    let now ← nowSecs
-    sendB c (renderHead code ((← baseHeadersIO env) ++ extra ++ [connHeader keep]))
-    return { status := code, sent := 0, keep }
   sendSimple env c head keep code b!"text/html" (errorPage code env.http.serverTokens) extra
 
 /-- Send `len` bytes of a file starting at `off`. Returns the number of bytes sent. -/
