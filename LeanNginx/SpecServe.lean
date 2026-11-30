@@ -229,13 +229,14 @@ theorem filePlan_plain (types : List (Bytes × Bytes)) (req : Request) (path : B
     exact ⟨_, h.1.symm, h.2.1.symm, h.2.2.symm⟩
 
 /-- **gzip only where it may be, with honest headers.** A gzip plan is chosen only for a 200
-`fileResponse` (no range, no 304) where `gzipApplies` holds, and its headers for `z` compressed
-bytes are `gzipHeaders … z` followed by the 200 `add_header` fields. -/
+`fileResponse` (no range, no 304) where `gzipApplies` holds, its headers for `z` compressed
+bytes are `gzipHeaders … z` followed by the 200 `add_header` fields, and the compressed bytes are
+sent unless the request is HEAD. -/
 theorem filePlan_gzip (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat)
     (mtime : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) (level : Nat)
-    (hdrs : Nat → List (Bytes × Bytes))
-    (h : filePlan types req path size mtime eff err = .gzip level hdrs) :
-    err = none ∧ ∃ mime, (fileResponse req mime size mtime).status = 200 ∧
+    (hdrs : Nat → List (Bytes × Bytes)) (sendBody : Bool)
+    (h : filePlan types req path size mtime eff err = .gzip level hdrs sendBody) :
+    err = none ∧ sendBody = !(req.method == b!"HEAD") ∧ ∃ mime, (fileResponse req mime size mtime).status = 200 ∧
       gzipApplies eff req mime size = true ∧
       ∀ z, hdrs z = gzipHeaders mime size mtime z (eff.gzipVary.getD false) ++
         addFor (eff.addHeaders.getD []) 200 := by
@@ -246,8 +247,8 @@ theorem filePlan_gzip (types : List (Bytes × Bytes)) (req : Request) (path : By
     · rename_i hc
       simp only [Bool.and_eq_true, beq_iff_eq] at hc
       simp only [FilePlan.gzip.injEq] at h
-      refine ⟨rfl, _, hc.1, hc.2, fun z => ?_⟩
-      rw [← h.2]
+      refine ⟨rfl, h.2.2.symm, _, hc.1, hc.2, fun z => ?_⟩
+      rw [← h.2.1]
     · simp at h
 
 /-- **gzip headers** (RFC 9110 §8.4, §8.6, §8.8.3, §12.5.5): `Content-Encoding: gzip`, a
@@ -384,6 +385,8 @@ theorem frame_needHead_append (buf d : ByteArray) (k mb k' : Nat) (hk : Proofs.N
         · simp at h
         · split at h <;> simp at h
 
+/-- The shell starts framing every request at position 0, where the incremental-scan invariant
+holds trivially. -/
 theorem noEndBefore_zero (buf : ByteArray) : Proofs.NoEndBefore buf 0 :=
   fun _ _ h => absurd h (Nat.not_lt_zero _)
 
@@ -809,5 +812,27 @@ theorem absLocation_spec (scheme host : Bytes) (port : Nat) (loc : Bytes) :
         | nil => simp at h2
         | cons a as => simp at h2 ⊢; exact h2.1
       simp [this] at hl
+
+/-! ## 6. Small wire decisions the shell makes through the pure layer -/
+
+/-- The interim `100 Continue` is exactly the status line and an empty line (RFC 9110 §15.2.1);
+the shell sends it only for `Request.wants100Continue` (HTTP/1.1, R26) while the body is pending
+(`Frame.needBody`). -/
+theorem continueWire_bytes : continueWire = b!"HTTP/1.1 100 Continue\r\n\r\n" := by decide
+
+/-- An upstream that fails before its head was relayed is answered 504 when it timed out and 502
+otherwise; once a head was relayed, nothing else is sent (the shell closes). -/
+theorem upstreamErrorCode_spec (e : UpFailure) :
+    upstreamErrorCode e = (if e = .timeout then 504 else 502) := by
+  cases e <;> rfl
+
+/-- Plain HTTP on a TLS port is answered 400, with nginx's page. -/
+theorem plainOnTls_400 (h : HttpConf) :
+    plainOnTlsFinal h = .simple 400 b!"text/html" (plainOnTlsPage h.serverTokens) [] := rfl
+
+/-- `Server` and `Date` are the base fields of every response; the date is the shell's clock,
+formatted by `httpDate`. -/
+theorem baseHeaders_spec (tokens : Bool) (date : Bytes) :
+    baseHeaders tokens date = [(b!"Server", serverName tokens), (b!"Date", date)] := rfl
 
 end LeanNginx.Spec

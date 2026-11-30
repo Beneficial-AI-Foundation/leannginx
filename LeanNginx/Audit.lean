@@ -630,3 +630,15 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Spec.absLocation_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.absLocation_spec
+
+/-- info: 'LeanNginx.Spec.continueWire_bytes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.continueWire_bytes
+
+/-- info: 'LeanNginx.Spec.upstreamErrorCode_spec' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.upstreamErrorCode_spec
+
+/-- info: 'LeanNginx.Spec.plainOnTls_400' does not depend on any axioms -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.plainOnTls_400
+
+/-- info: 'LeanNginx.Spec.baseHeaders_spec' does not depend on any axioms -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.baseHeaders_spec

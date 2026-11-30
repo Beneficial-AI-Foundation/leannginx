@@ -32,21 +32,27 @@ Vocabulary used below (all defined in the code):
 
 What these requirements do **not** cover, so that nobody reads more into them than is there:
 
-1. **The IO shell (`Main.lean`).** It is not verified. In particular the loop that follows
-   internal redirects and `error_page` (at most 10 hops) is in `Main.lean`: R13–R15 hold for each
-   hop, and the shell routes every hop again through `routeAuth`, but no theorem states the
-   end-to-end "the finally served file was authorized" property over the loop.
+1. **The IO shell (`Main.lean`).** It is not verified; it moves bytes and asks the pure layer
+   for every decision. Those decisions are specified in `LeanNginx/SpecServe.lean` (not yet
+   restated here): the loop over internal redirects and `error_page` (`serveRequest`, at most 10
+   hops; R14, R15 and R7 end to end in `serveRequest_file_authorized`,
+   `serveRequest_content_authorized`, `serveRequest_confined`), request framing (`frame_ready`),
+   keep-alive (`keepAfter_spec`), file answers (`filePlan_*`), the proxy's request and response
+   heads and body framing (`upstreamFields_host`, `clientFields_cl`, `dechunk_exact`, …) and log
+   lines. Left to the shell: socket and file I/O, timeouts (read deadlines, `send_timeout` per
+   write call, proxy connect and read timeouts of 60 s), the small-file cache, and reading the
+   planned byte range of a file (whose bounds are R20).
 2. **The file system is modelled as a function of path bytes.** Symlinks inside a served
    directory are followed; a file can change between the `stat` and the read. On a
    case-insensitive file system the shell enforces exact names below configured `root`/`alias`
    directories only, not below the implicit default root `html`.
-3. **Some response headers are chosen in the shell:** `Date`, `Server`, `Connection`, the gzip
-   headers, and the headers of an `error_page` response (which therefore lacks `Allow` on 405 and
-   `WWW-Authenticate` on 401). A proxied response is relayed as the upstream sent it, except for
-   hop-by-hop and hidden headers.
+3. **Header values from outside the pure layer:** the `Date` value (the shell's clock) and the
+   values of relayed upstream fields. A proxied response carries the upstream's fields except
+   hop-by-hop, framing and hidden ones (`relayable_spec`); their values are only cleaned by
+   `renderHead` (R18), not checked against their meaning.
 4. **Not implemented, and not claimed:** `If-Match`/`If-Unmodified-Since` (412),
    `client_max_body_size` inside `server`/`location` (only the `http` value is enforced),
-   `proxy_pass` requests after an `error_page` hop still use the original method, trailing
+   trailing
    wildcard and regex server names (refused by `nginx -t`), listen-address based server
    selection (port only), regex captures.
 5. **Regex.** R6 proves the matcher exact for the compiled regex (`Re`). The translation from

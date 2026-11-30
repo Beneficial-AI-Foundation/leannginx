@@ -15,10 +15,15 @@
   http://127.0.0.1:8080/.
 
 ## Architecture
-- Pure, specified: `Bytes`, `Uri`, `Http`, `Config`, `Route`, `Response` (all on
-  `Bytes := List UInt8`). IO shell: `Main.lean` only (sockets via `Std.Async`, files, clock,
-  logs). Keep decisions out of `Main.lean`: anything that decides a status code, a header, or a
-  file path belongs in the pure layer with a spec.
+- Pure, specified: `Bytes`, `Uri`, `Http`, `Config`, `Route`, `Response`, `Serve` (the answer
+  with internal redirects and `error_page`, request framing, keep-alive, file plans, log lines),
+  `Proxy` (upstream request/response heads, chunked decoding) (all on `Bytes := List UInt8`).
+  Their specs: `Spec.lean`, `SpecServe.lean`. IO shell: `Main.lean` only (sockets via
+  `Std.Async`, files, clock, logs). Keep decisions out of `Main.lean`: anything that decides a
+  status code, a header, or a file path belongs in the pure layer with a spec.
+- `Main.handle` runs `serveRequest` once (`runServe` answers its `stat` questions) and sends the
+  `Final` it returns; `connLoop` asks `frame` where a request ends; the proxy builds its heads with
+  `upstreamHead`/`clientFields` and never writes a second response once a head was sent.
 - Routing is a stat program (`Step`): `route` asks `stat` questions and `Main.runStep` answers
   them. `try_files` serves a hit only if its path selects the current location; otherwise it is an
   internal redirect (`routeAuth_file_authorized`). Keep it that way: serving another location's

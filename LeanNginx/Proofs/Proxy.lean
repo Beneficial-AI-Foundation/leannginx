@@ -140,8 +140,11 @@ theorem dechunk_roundtrip : ∀ (cs : List (Bytes × Bytes)) (rest : Bytes), (�
 theorem relayCounted_take : ∀ (n : Nat) (cs : List Bytes), relayCounted n cs = cs.flatten.take n
   | n, [] => by simp [relayCounted]
   | n, c :: cs => by
-    simp only [relayCounted, List.flatten_cons, List.take_append, relayCounted_take _ cs]
-    congr 2
-    omega
+    simp only [relayCounted, relayTake, List.flatten_cons, List.take_append, relayCounted_take _ cs]
+    rcases Nat.le_total n c.length with h | h
+    · rw [Nat.min_eq_left h]
+      congr 2
+      omega
+    · rw [Nat.min_eq_right h, List.take_of_length_le (Nat.le_refl _), List.take_of_length_le h]
 
 end LeanNginx.Proofs

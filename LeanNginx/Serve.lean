@@ -294,8 +294,8 @@ def gzipHeaders (mime : Bytes) (size : Nat) (mtime : Int) (zsize : Nat) (vary : 
 /-- How to answer with a file. -/
 inductive FilePlan where
   /-- Compress the whole file at `level`; the headers are `headers zsize` for `zsize`
-  compressed bytes; status 200. -/
-  | gzip (level : Nat) (headers : Nat → List (Bytes × Bytes))
+  compressed bytes; status 200; the compressed bytes follow when `sendBody` (not HEAD). -/
+  | gzip (level : Nat) (headers : Nat → List (Bytes × Bytes)) (sendBody : Bool)
   /-- Status, headers, and the `(offset, length)` of the file to send (`none`: no body). -/
   | plain (status : Nat) (headers : List (Bytes × Bytes)) (body : Option (Nat × Nat))
 
@@ -314,8 +314,21 @@ def filePlan (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (siz
   | none =>
     let fr := fileResponse req mime size mtime
     if fr.status == 200 && gzipApplies eff req mime size then
-      .gzip (eff.gzipLevel.getD 1) fun z => gzipHeaders mime size mtime z (eff.gzipVary.getD false) ++ addFor adds 200
+      .gzip (eff.gzipLevel.getD 1)
+        (fun z => gzipHeaders mime size mtime z (eff.gzipVary.getD false) ++ addFor adds 200) !head
     else .plain fr.status (fr.headers ++ addFor adds fr.status) (if head then none else fr.body)
+
+/-- The interim response sent before reading a body the client is waiting to send
+(`Expect: 100-continue`, RFC 9110 §10.1.1): a status line and an empty line. -/
+def continueWire : Bytes := renderHead 100 []
+
+/-- nginx's answer to plain HTTP on a TLS port (status 400). -/
+def plainOnTlsPage (tokens : Bool) : Bytes :=
+  b!"<html>\r\n<head><title>400 The plain HTTP request was sent to HTTPS port</title></head>\r\n<body>\r\n<center><h1>400 Bad Request</h1></center>\r\n<center>The plain HTTP request was sent to HTTPS port</center>\r\n<hr><center>" ++
+    serverName tokens ++ b!"</center>\r\n</body>\r\n</html>\r\n"
+
+/-- The answer to plain HTTP on a TLS port: a 400 page, then close. -/
+def plainOnTlsFinal (h : HttpConf) : Final := .simple 400 b!"text/html" (plainOnTlsPage h.serverTokens) []
 
 /-! ## Logs -/
 

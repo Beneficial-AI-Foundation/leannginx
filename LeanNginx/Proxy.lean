@@ -124,6 +124,20 @@ def upstreamVerdict (head : Bytes) : UpVerdict :=
       | some fr => .final code hs fr
       | none => .bad
 
+/-- How reading the upstream's response head can fail. -/
+inductive UpFailure where
+  | timeout
+  | closed
+  | tooLarge
+  | bad
+  deriving Repr, DecidableEq
+
+/-- The status for an upstream that failed before its head was relayed: 504 when it timed out,
+502 otherwise (nginx). -/
+def upstreamErrorCode : UpFailure → Nat
+  | .timeout => 504
+  | _ => 502
+
 /-- At most this many interim (1xx) responses are skipped before the upstream counts as broken. -/
 def maxInterim : Nat := 8
 
@@ -172,10 +186,13 @@ def relayMode (head : Bool) : UpFrame → RelayMode
   | .chunked => if head then .nothing else .dechunk
   | .close => if head then .nothing else .untilClose
 
+/-- How many bytes of a `size`-byte read a counted relay with `left` bytes to go sends. -/
+def relayTake (left size : Nat) : Nat := min left size
+
 /-- What a counted relay sends of `chunks` as they arrive: at most `n` bytes in all. -/
 def relayCounted : Nat → List Bytes → Bytes
   | _, [] => []
-  | n, c :: cs => c.take n ++ relayCounted (n - min n c.length) cs
+  | n, c :: cs => c.take (relayTake n c.length) ++ relayCounted (n - relayTake n c.length) cs
 
 /-! ## `Transfer-Encoding: chunked` (RFC 9112 §7.1) -/
 
