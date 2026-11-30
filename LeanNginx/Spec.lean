@@ -1634,9 +1634,10 @@ theorem wants100_only_http11 (r : Request) (h : r.wants100Continue = true) : r.m
   simp only [Bool.and_eq_true, beq_iff_eq] at h
   exact h.1
 
-/-- **Every 405 carries `Allow`** (RFC 9110 §15.5.6): the shell adds `errorExtraHeaders` to each
-error response, and for 405 that list contains `Allow: GET, HEAD` (the methods a static location
-serves), whatever the configuration. -/
+/-- **Every 405 carries `Allow`** (RFC 9110 §15.5.6): `serveRequest` adds `errorExtraHeaders` to
+each error answer, also to an `error_page` answer for the error (`serveRequest_405_allow`,
+`serveRequest_errorPage_headers` in `SpecServe.lean`), and for 405 that list contains
+`Allow: GET, HEAD` (the methods a static location serves), whatever the configuration. -/
 theorem errorExtraHeaders_405 (eff : Settings) :
     (b!"Allow", b!"GET, HEAD") ∈ errorExtraHeaders eff 405 := by
   simp [errorExtraHeaders]
