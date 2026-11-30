@@ -31,7 +31,7 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Requirements.R5_exact_location_wins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R5_exact_location_wins
 
-/-- info: 'LeanNginx.Requirements.R6_regex_exact' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'LeanNginx.Requirements.R6_regex_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R6_regex_exact
 
 /-- info: 'LeanNginx.Requirements.R7_no_traversal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -93,6 +93,27 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Requirements.R26_rfc_musts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R26_rfc_musts
+
+/-- info: 'LeanNginx.Requirements.R27_config_faithful' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R27_config_faithful
+
+/-- info: 'LeanNginx.Requirements.R28_closed_world' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R28_closed_world
+
+/-- info: 'LeanNginx.Requirements.R29_end_to_end' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R29_end_to_end
+
+/-- info: 'LeanNginx.Requirements.R30_framing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R30_framing
+
+/-- info: 'LeanNginx.Requirements.R31_proxy_heads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R31_proxy_heads
+
+/-- info: 'LeanNginx.Requirements.R32_errors_and_logs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R32_errors_and_logs
+
+/-- info: 'LeanNginx.Requirements.R33_redirects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R33_redirects
 
 /-- info: 'LeanNginx.Spec.parseRequest_method_token' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseRequest_method_token

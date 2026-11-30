@@ -1,10 +1,13 @@
-import LeanNginx.Spec
+import LeanNginx.SpecConfig
+import LeanNginx.SpecCore
+import LeanNginx.SpecServe
+import LeanNginx.SpecAuthRegex
 /-!
 # leannginx: the requirements
 
 This file is the contract. It is short on purpose: a person should be able to read it in an
 afternoon and decide whether these are the right promises for a web server that faces the
-internet. Everything else in the repository (about 6,000 lines of implementation and proofs) does
+internet. Everything else in the repository (about 15,000 lines of implementation and proofs) does
 not need that reading, because Lean checks it against the statements below on every build.
 
 How to read a requirement:
@@ -13,80 +16,150 @@ How to read a requirement:
   section, the nginx documentation, or a known attack class (CWE).
 * **The Lean statement** says the same thing exactly. It is written out in full here, in terms of
   the pure functions the server runs (`parseRequest`, `normalizePath`, `selectLocation`, `route`,
-  `routeAuth`, `renderHead`, `simpleWire`, …), so it can be read without opening `Spec.lean`.
-* **The proof** is a theorem of `LeanNginx/Spec.lean` (the specification, with its conformance
-  vectors). If a definition changes so that a requirement no longer holds, the build fails here.
+  `routeAuth`, `serveRequest`, `frame`, `elabConfig`, `renderHead`, `simpleWire`, …), so it can be
+  read without opening the specification.
+* **The proof** cites theorems of the specification (`LeanNginx/Spec.lean`, `SpecConfig.lean`,
+  `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, all in namespace `LeanNginx.Spec`, with
+  their conformance vectors). If a definition changes so that a requirement no longer holds, the
+  build fails here.
 
 Requirements quantify over *every* configuration, request, credential and file-system state
 (`o : Bytes → Option Kind` answers each `stat` question; the theorems hold for every answer).
 
 Vocabulary used below (all defined in the code):
+
+*Requests and paths.*
+`targetByteOk c` – a byte a request target may carry: no control byte, space or DEL.
+`headerVals hs n` – the values of the fields named `n` (lower case), in order.
+`singletonFields` – `host`, `authorization`, `if-modified-since`, `if-unmodified-since`,
+`if-match`, `if-none-match`, `if-range`, `expect`: fields nginx refuses to see twice.
+`headLines`, `splitOnByte`, `parseVersion`, `parseTarget`, `parseField` – the head's lines, a split
+at every given byte, `HTTP/1.x`, origin or absolute form, and one `name: value` line.
+`r.originTarget` – nginx's `$request_uri`: the target as sent, without scheme and authority.
 `Safe s` – a path segment that is non-empty, not `.`/`..`, without `/` and NUL.
 `Under base p` – `p` is `base` followed by `/seg₁/…/segₙ` with every segment `Safe`.
 `baseOf l eff` – the directory a location serves from: its `alias`, else its effective `root`.
 `FileOf l eff np p` – `p` is the file that path `np` names inside location `l`.
-`targetByteOk c` – a byte a request target may carry: no control byte, space or DEL.
-`bodyless code` – 1xx, 204 or 304: statuses whose responses never carry content.
+`prog.Confined P` – every path the routing/serving program `prog` `stat`s, serves or lists
+satisfies `P`, whatever the file system answers.
+
+*Regexes.* `Matches re s` – the textbook inductive semantics of `Re`. `splitTopAlts p` – `p`'s
+top-level `|` alternatives. `startAnchored`/`endAnchored`/`altBody` – an alternative's leading
+`^`, trailing unescaped `$`, and what is between them; `parseAlt ci fuel body` parses that body
+(`fuel` is the recursion bound `compileAlt` uses). `isRegexMeta c` – one of `\ ^ $ . | ? * + ( ) [
+] { }`. `posixSpec name` – the ASCII definition of the POSIX class `[:name:]`.
+
+*Responses.* `bodyless code` – 1xx, 204 or 304: statuses whose responses never carry content.
+`aeItems hs`/`aeRefused ps` – the `Accept-Encoding` codings with their parameters, and whether
+the parameters say `q=0`. `wildScore h s` – the length of `s`'s longest wildcard name matching `h`.
+
+*Configuration.* `httpDirs`, `serverDirs b`, `locDirs b` – the `http`, `server`, `location`
+directives of a block, in text order. `authOf b` – the `auth_basic` value written in block `b`
+(`none` if it has none). `Forall2 R xs ys` – equal lengths, `R` relates the elements position by
+position. `Accepted ctx d` – directive `d` may stand in a block of kind `ctx`: it is not refused
+for security and is either implemented and allowed there, or a listed no-effect knob without a
+block. `securityNames`, `securityRejected` – access-control and header-rewriting directives of
+stock nginx that are not implemented (`allow`, `deny`, `satisfy`, `limit_except`, `if`,
+`rewrite`, `proxy_set_header`, `ssl_verify_client`, `include`, …). `framingHeaders` –
+`content-length`, `transfer-encoding`, `connection`. `locKey l` – the key under which nginx calls
+two locations duplicates (`=` URIs, prefix/`^~` URIs; regexes have none). `escQ w` – `w` with a
+backslash before every `"` and `\`.
+
+*Serving and the proxy.* `serveRequest h port req vars users` – the whole answer to a request,
+following internal redirects and `error_page` for at most `maxHops` hops; its `.run o` is the
+`Final` answer the shell sends. `Final.source` – the routing action (file, listing, proxy) a final
+answer hands out. `closesStream` – statuses after which the connection is closed. `NoEndBefore
+buf k` – no request head ends in `buf` before position `k`. `wireName n` – a field name as
+rendered, lower-cased. `hopByHop`, `hiddenUpstream` – fields never forwarded to the upstream,
+never relayed from it. `connTokens hs` – the field names listed in `Connection`. `UpFrame` – how
+an upstream body ends (`none`, `length n`, `chunked`, `close`). `GoodChunk ch` – a chunk with a
+non-empty hex size of at most 16 digits equal to its (non-empty) data's length.
 
 ## Outside this contract
 
 What these requirements do **not** cover, so that nobody reads more into them than is there:
 
 1. **The IO shell (`Main.lean`).** It is not verified; it moves bytes and asks the pure layer
-   for every decision. Those decisions are specified in `LeanNginx/SpecServe.lean` (not yet
-   restated here): the loop over internal redirects and `error_page` (`serveRequest`, at most 10
-   hops; R14, R15 and R7 end to end in `serveRequest_file_authorized`,
-   `serveRequest_content_authorized`, `serveRequest_confined`), request framing (`frame_ready`),
-   keep-alive (`keepAfter_spec`), file answers (`filePlan_*`), the proxy's request and response
-   heads and body framing (`upstreamFields_host`, `clientFields_cl`, `dechunk_exact`, …) and log
-   lines. Left to the shell: socket and file I/O, timeouts (read deadlines, `send_timeout` per
-   write call, proxy connect and read timeouts of 60 s), the small-file cache, and reading the
-   planned byte range of a file (whose bounds are R20).
+   for every decision. The loop over internal redirects and `error_page` (R29), request framing
+   and keep-alive (R30), the proxy's heads and body framing (R31), error answers and log lines
+   (R32) and absolute redirects (R33) are pure functions with specs. Left to the shell: socket
+   I/O, timeouts (read deadlines, `send_timeout` per write call, proxy connect and read timeouts
+   of 60 s), reading files (including reaching the start of a planned range by reading and
+   discarding, since Lean 4.35 has no seek; the range's bounds are R20), the small-file cache,
+   reading a directory for a listing (`listDir`), the TLS handshake (LeanTLS), worker processes,
+   and filling in the request's variables (`$request_uri` from `originTarget`, R25; `$host`,
+   `$remote_addr`, `$server_name` from the chosen server).
 2. **The file system is modelled as a function of path bytes.** Symlinks inside a served
    directory are followed; a file can change between the `stat` and the read. On a
    case-insensitive file system the shell enforces exact names below configured `root`/`alias`
    directories only, not below the implicit default root `html`.
-3. **Header values from outside the pure layer:** the `Date` value (the shell's clock) and the
-   values of relayed upstream fields. A proxied response carries the upstream's fields except
-   hop-by-hop, framing and hidden ones (`relayable_spec`); their values are only cleaned by
-   `renderHead` (R18), not checked against their meaning.
-4. **Not implemented, and not claimed:** `If-Match`/`If-Unmodified-Since` (412),
-   `client_max_body_size` inside `server`/`location` (only the `http` value is enforced),
-   trailing
-   wildcard and regex server names (refused by `nginx -t`), listen-address based server
-   selection (port only), regex captures.
-5. **Regex.** R6 proves the matcher exact for the compiled regex (`Re`). The translation from
-   nginx/PCRE syntax to `Re` is checked by vectors (`vector_regex*`), not by a theorem against a
-   PCRE semantics; unsupported syntax is refused rather than guessed. The bound on matching work
-   (canonical alternatives, finitely many derivatives) is argued in comments, not proved.
-6. **Configuration completeness.** `nginx -t` refuses directives that would change security
-   silently (`securityRejected` in `Config.lean`); there is no theorem that every accepted
-   directive is honoured.
+3. **Header values from outside the pure layer:** only the `Date` value (the shell's clock) and
+   the values of relayed upstream fields. A proxied response carries the upstream's fields except
+   hop-by-hop, framing and hidden ones (R31); their values are only cleaned by `renderHead` (R18),
+   not checked against their meaning.
+4. **Not implemented, and not claimed:** `If-Match`/`If-Unmodified-Since` (412); trailing
+   wildcard and regex server names (refused by `nginx -t`); listen-address based server
+   selection (port only); regex captures. `client_max_body_size` is enforced only in `http`;
+   inside `server`/`location` it is refused by `nginx -t` rather than ignored. An `error_page`
+   hop is a GET (HEAD stays HEAD), so a proxied error page is fetched with GET and without the
+   request body.
+5. **Regex.** R6 proves the matcher exact for the compiled regex (`Re`) and proves the
+   translation from nginx/PCRE syntax for anchors (with PCRE's `$` before a final newline),
+   top-level alternation, literals, case folding, repetition (`*`, `{n}`, `{n,m}`, `{n,}`) and
+   classes (`\d \w \s`, POSIX `[:name:]`); groups, other quantifiers and refused escapes are
+   pinned by vectors (`vector_regex*`), not by a theorem against a PCRE semantics, and
+   unsupported syntax is refused rather than guessed. Every compiled regex has at most 10,000
+   nodes and one matching step at most squares that (`regex_deriv_size`); there is no proved
+   bound on the work for a whole URI (finitely many derivatives is argued in `Regex.lean`).
+6. **Configuration.** R28 proves the closed world: every directive `nginx -t` accepts is
+   implemented and allowed where it stands, or a listed no-effect knob, and the access-control
+   directives it does not implement are refused. What is not proved is that each accepted
+   directive *behaves* as in nginx beyond what the requirements here state (R27 states it for
+   `auth_basic`, the location list and quoted strings). `include` is refused; the lexer and
+   elaborator work on one file.
 7. **Trusted base:** the Lean kernel and compiler, the C shim `c/reuseport.c`, libuv, and the
-   LeanTLS and lean-zip libraries (their own specs apply). The axiom audit
-   (`LeanNginx/Audit.lean`) shows that every theorem rests only on `propext`, `Classical.choice`
-   and `Quot.sound` (plus lean-zip's `bv_decide` axioms for R22's round trip).
+   LeanTLS and lean-zip libraries (their own specs apply; SHA-256 is pinned by the kernel-checked
+   FIPS 180-4 vectors `sha_fips_*`, and SHA-256-crypt by Drepper's `rounds=1000` vector, R16).
+   The axiom audit (`LeanNginx/Audit.lean`) shows that every theorem rests only on `propext`,
+   `Classical.choice` and `Quot.sound` (plus lean-zip's `bv_decide` axioms for R22's round trip).
 -/
 
 namespace LeanNginx.Requirements
 open LeanNginx LeanNginx.Proofs
+-- `securityNames` is defined next to its theorems in `SpecConfig.lean` (see the vocabulary).
+open LeanNginx.Spec (securityNames)
 
 /-! ## Requests (RFC 9112) -/
 
 /-- **R1. A request is accepted only if it is well-formed and its body boundary is unambiguous.**
-The method is a token, the version is HTTP/1.0 or 1.1, every field name is a token and every value
-is made of legal field bytes. A request with `Transfer-Encoding` is refused (411), and every
-`Content-Length` it carries states the length the server uses, so a front proxy and this server
-cannot disagree about where the request ends (request smuggling, CWE-444).
-Source: RFC 9112 §2–§6.3. primary-spec -/
+The method is a token, the version is HTTP/1.0 or 1.1, every field name is a token (stored in
+lower case) and every value is made of legal field bytes. The request is exactly what its head
+says: the request line split at single spaces, then one field per line, in order, nothing
+dropped, merged or invented. A request with `Transfer-Encoding` is refused (411); every
+`Content-Length` it carries states the length the server uses, and without one the body is empty,
+so a front proxy and this server cannot disagree about where the request ends (request
+smuggling, CWE-444). `Host`, `Authorization`, the conditional fields and `Expect` occur at most
+once (nginx: "client sent duplicate header line"), and an HTTP/1.1 request has exactly one
+`Host`.
+Source: RFC 9112 §2–§6.3, §3.2; nginx `ngx_http_process_unique_header_line`. primary-spec -/
 theorem R1_request_head (head : Bytes) (r : Request) (h : parseRequest head = .ok r) :
     isToken r.method = true ∧ r.minor ≤ 1 ∧
-    (∀ f ∈ r.headers, isToken f.1 = true ∧ validValue f.2 = true) ∧
+    (∀ f ∈ r.headers, isToken f.1 = true ∧ validValue f.2 = true ∧ lowerB f.1 = f.1) ∧
+    (∃ line rest v thost, headLines head = line :: rest ∧
+      splitOnByte 32 line = [r.method, r.target, v] ∧ parseVersion v = .ok r.minor ∧
+      parseTarget r.target = .ok (thost, r.path, r.query) ∧ rest.mapM parseField = some r.headers) ∧
     headerVals r.headers b!"transfer-encoding" = [] ∧
-    (∀ v ∈ headerVals r.headers b!"content-length", parseNat? v = some r.contentLength) :=
+    (∀ v ∈ headerVals r.headers b!"content-length", parseNat? v = some r.contentLength) ∧
+    (headerVals r.headers b!"content-length" = [] → r.contentLength = 0) ∧
+    (∀ n ∈ singletonFields, (headerVals r.headers n).length ≤ 1) ∧
+    (r.minor = 1 → ∃ hv, headerVals r.headers b!"host" = [hv]) :=
   ⟨Spec.parseRequest_method_token head r h, Spec.parseRequest_minor head r h,
-    Spec.parseRequest_fields head r h, Spec.parseRequest_no_transfer_encoding head r h,
-    Spec.parseRequest_content_length head r h⟩
+    fun f hf => ⟨(Spec.parseRequest_fields head r h f hf).1, (Spec.parseRequest_fields head r h f hf).2,
+      Spec.parseRequest_names_lower head r h f hf⟩,
+    Spec.parseRequest_head_lines head r h,
+    Spec.parseRequest_no_transfer_encoding head r h, Spec.parseRequest_content_length head r h,
+    Spec.parseRequest_no_content_length head r h, Spec.parseRequest_singletons head r h,
+    Spec.parseRequest_http11_host head r h⟩
 
 /-- **R2. What a client sends cannot start a new line anywhere.** Header values carry no NUL,
 CR or LF; the host carries none of NUL, CR, LF, space, `/`, `"`, `<`; the query is made of
@@ -107,34 +180,48 @@ theorem R2_request_values_inert (head : Bytes) (r : Request) (h : parseRequest h
 is percent-decoded once and never again (RFC 3986 §2.4; decoding twice turned `/%2561dmin` into
 `/admin` behind the back of the location that was checked). The result has no empty, `.`, `..`,
 slash or NUL segment. Its `$uri` reads back as the same path, and starts with exactly one `/`
-(so `$uri` in a `Location` header can never become `//other-host`).
+(so `$uri` in a `Location` header can never become `//other-host`). Normalisation is faithful:
+a path of safe segments, percent-encoded as the server writes it, normalises back to exactly
+those segments (so `normalizePath` cannot, say, map everything to `/`).
 Source: RFC 3986 §2.4, §5.2.4; nginx `$uri`. primary-spec -/
-theorem R3_path_normalisation (raw : Bytes) (np : NPath) (h : normalizePath raw = some np) :
-    (∃ d, percentDecode raw = some d ∧ normalizeDecoded d = some np) ∧
-    (∀ s ∈ np.segs, Safe s) ∧
-    normalizeDecoded np.uri = some np ∧
-    (np.uri.head? = some 47 ∧ np.uri.tail.head? ≠ some 47) :=
-  ⟨Spec.normalizePath_decodes_once raw np h, Spec.normalizePath_segments_safe raw np h,
-    Spec.normalizePath_uri_stable raw np h, Spec.normalizePath_uri_rooted raw np h⟩
+theorem R3_path_normalisation :
+    (∀ (raw : Bytes) (np : NPath), normalizePath raw = some np →
+      (∃ d, percentDecode raw = some d ∧ normalizeDecoded d = some np) ∧
+      (∀ s ∈ np.segs, Safe s) ∧
+      normalizeDecoded np.uri = some np ∧
+      (np.uri.head? = some 47 ∧ np.uri.tail.head? ≠ some 47)) ∧
+    (∀ segs : List Bytes, (∀ s ∈ segs, Safe s) → segs ≠ [] →
+      normalizePath (percentEncode (joinSegs segs)) = some { segs := segs, dir := false }) :=
+  ⟨fun raw np h => ⟨Spec.normalizePath_decodes_once raw np h, Spec.normalizePath_segments_safe raw np h,
+    Spec.normalizePath_uri_stable raw np h, Spec.normalizePath_uri_rooted raw np h⟩,
+   fun segs hs hne => Spec.normalizePath_encode_join segs hs hne⟩
 
 /-! ## Choosing the location (nginx `location`) -/
 
 /-- **R4. The location is chosen in nginx's order.** The chosen location is a configured one and
 matches the URI. If it is a prefix location, no matching prefix is longer. If it is a regex
 location, it is the first regex location (in configuration order) that matches. If a plain prefix
-location was chosen, no regex location matches. Which location is chosen decides which
-`auth_basic` and which directory apply, so this order is a security property.
+location was chosen, no regex location matches. Conversely, when no exact location equals the URI
+and the longest matching prefix is a `^~` location, that one is chosen, whatever regexes match.
+Which location is chosen decides which `auth_basic` and which directory apply, so this order is a
+security property.
 Source: nginx documentation, `location`. primary-spec -/
-theorem R4_location_order (locs : List Location) (uri : Bytes) (l : Location)
-    (h : selectLocation locs uri = some l) :
-    l ∈ locs ∧ matchesLoc l uri = true ∧
-    (isPrefixLoc l = true → ∀ l' ∈ locs, isPrefixLoc l' = true → isPrefixB l'.uri uri = true →
-      l'.uri.length ≤ l.uri.length) ∧
-    (∀ re, l.kind = .regex re → locs.find? (regexHit uri) = some l) ∧
-    (l.kind = .pre → locs.find? (regexHit uri) = none) :=
-  ⟨(Spec.selectLocation_sound locs uri l h).1, (Spec.selectLocation_sound locs uri l h).2,
+theorem R4_location_order (locs : List Location) (uri : Bytes) :
+    (∀ l, selectLocation locs uri = some l →
+      l ∈ locs ∧ matchesLoc l uri = true ∧
+      (isPrefixLoc l = true → ∀ l' ∈ locs, isPrefixLoc l' = true → isPrefixB l'.uri uri = true →
+        l'.uri.length ≤ l.uri.length) ∧
+      (∀ re, l.kind = .regex re → locs.find? (regexHit uri) = some l) ∧
+      (l.kind = .pre → locs.find? (regexHit uri) = none)) ∧
+    (∀ p ∈ locs, p.kind = .noRegex → isPrefixB p.uri uri = true →
+      (∀ l ∈ locs, ¬ (l.kind = .exact ∧ l.uri = uri)) →
+      (∀ l ∈ locs, isPrefixLoc l = true → isPrefixB l.uri uri = true →
+        l = p ∨ l.uri.length < p.uri.length) →
+      selectLocation locs uri = some p) :=
+  ⟨fun l h => ⟨(Spec.selectLocation_sound locs uri l h).1, (Spec.selectLocation_sound locs uri l h).2,
     Spec.selectLocation_longest locs uri l h, fun re hk => Spec.selectLocation_regex locs uri l re h hk,
-    Spec.selectLocation_prefix_no_regex locs uri l h⟩
+    Spec.selectLocation_prefix_no_regex locs uri l h⟩,
+   fun p hp hk hm hex hmax => Spec.selectLocation_noRegex_wins locs uri p hex hp hk hm hmax⟩
 
 /-- **R5. An exact location always wins.** If a `location = /uri` equals the URI, an exact
 location for that URI is chosen, whatever else is configured.
@@ -144,13 +231,44 @@ theorem R5_exact_location_wins (locs : List Location) (uri : Bytes)
     ∃ l, selectLocation locs uri = some l ∧ l.kind = .exact ∧ l.uri = uri :=
   Spec.selectLocation_exact locs uri he
 
-/-- **R6. The regex matcher is exact.** For every compiled regex and every URI, the matcher
-answers yes exactly when the URI is in the regex's language, given by the textbook inductive
-semantics `Matches`. (How nginx regex syntax compiles to `Re` is checked by vectors; see
-"Outside this contract", item 5.)
-Source: Brzozowski derivatives; nginx `location ~`. primary-spec -/
-theorem R6_regex_exact (re : Re) (uri : Bytes) : regexMatches re uri = true ↔ Matches re uri :=
-  Spec.regexMatches_iff re uri
+/-- **R6. Location regexes mean what they say.** The matcher is exact: for every compiled regex
+and every URI it answers yes exactly when the URI is in the regex's language (the textbook
+inductive semantics `Matches`). The translation from nginx's PCRE syntax is exact on what decides
+most access rules:
+* a pattern matches exactly what one of its top-level `|` alternatives matches;
+* an alternative matches `pre ++ mid ++ post` where its body matches `mid`; `^` forces `pre` to be
+  empty, `$` forces `post` to be empty *or a single newline* (PCRE's `$`, which nginx uses: so
+  `GET /admin%0A` is guarded by `location ~ ^/admin$`, as in nginx);
+* a pattern without metacharacters matches exactly the URIs containing it;
+* `~*` ignores ASCII case for every pattern;
+* `\d`, `\w`, `\s` and POSIX classes `[:name:]` are their ASCII sets, and unknown POSIX names are
+  refused;
+* every compiled regex has at most `maxReSize` (10,000) nodes (no regex blows up the matcher).
+Source: Brzozowski derivatives; PCRE2 `pcre2pattern`; nginx `location ~`, `~*`. primary-spec -/
+theorem R6_regex_exact :
+    (∀ (re : Re) (uri : Bytes), regexMatches re uri = true ↔ Matches re uri) ∧
+    (∀ ci p r, compileRegex ci p = .ok r → ∀ s,
+      Matches r s ↔ ∃ q ∈ splitTopAlts p, ∃ r', compileAlt ci q = .ok r' ∧ Matches r' s) ∧
+    (∀ ci pat r, compileAlt ci pat = .ok r →
+      ∃ core, parseAlt ci (4 * (altBody pat).length + 4) (altBody pat) = .ok (core, []) ∧
+        ∀ s, Matches r s ↔ ∃ pre mid post, s = pre ++ mid ++ post ∧ Matches core mid ∧
+          (startAnchored pat = true → pre = []) ∧
+          (endAnchored pat = true → post = [] ∨ post = [10])) ∧
+    (∀ p, (∀ c ∈ p, isRegexMeta c = false) → ∀ r, compileRegex false p = .ok r →
+      ∀ s, Matches r s ↔ ∃ a b, s = a ++ p ++ b) ∧
+    (∀ p r, compileRegex true p = .ok r → ∀ s, Matches r s ↔ Matches r (lowerB s)) ∧
+    (∀ x : UInt8, CClass.mem ⟨false, digitR⟩ x = isDigit x ∧
+      CClass.mem ⟨false, wordR⟩ x = (isDigit x || isAlpha x || x == 95) ∧
+      CClass.mem ⟨false, spaceR⟩ x = (x == 32 || (9 ≤ x && x ≤ 13))) ∧
+    (∀ name, (name ∈ posixNames →
+        ∃ rs, posixClass name = some rs ∧ ∀ x, CClass.mem ⟨false, rs⟩ x = posixSpec name x) ∧
+      (name ∉ posixNames → posixClass name = none)) ∧
+    (∀ ci p r, compileRegex ci p = .ok r → r.size ≤ maxReSize) :=
+  ⟨Spec.regexMatches_iff, fun ci p r h s => Spec.regex_alternation ci p r h s,
+    fun ci pat r h => Spec.regex_anchors ci pat r h,
+    fun p hp r h s => Spec.regex_literal p hp r h s,
+    fun p r h s => Spec.regex_ci_lower p r h s, Spec.regex_escape_classes,
+    Spec.regex_posix_classes, fun ci p r h => Spec.regex_size_cap ci p r h⟩
 
 /-! ## Serving files (nginx `root`, `alias`, `index`, `autoindex`, `try_files`) -/
 
@@ -290,19 +408,31 @@ theorem R15_content_authorized (h : HttpConf) (sv : Server) (req : Request) (v :
       users authz = false :=
   Spec.routeAuth_content_authorized h sv req v np users authz o hc
 
-/-- **R16. Credentials are checked against the user file, with bounded work.** Access is granted
-only for an `Authorization` value that decodes to a user name and password, where the user is in
-the file and the password verifies against that user's hash. Passwords longer than
-`maxPasswordLen` (511) are refused before any hashing, and the SHA-256-crypt work for an accepted
-length is bounded (no allocation-based denial of service).
-Source: RFC 7617; nginx `auth_basic_user_file`; CWE-400. primary-spec -/
+/-- **R16. Credentials are checked against the user file, exactly as nginx does, with bounded
+work.** Access is granted *exactly* when the `Authorization` value decodes to a user name and
+password, the user file has an entry for that user with no earlier entry for the same user (the
+first line wins, as in nginx), and the password verifies against that entry's hash. A stored
+SHA-256-crypt hash is used only within glibc's bounds (1000 ≤ rounds ≤ 999,999,999, a salt of at
+most 16 bytes); a hash outside them, or one that does not parse, verifies no password (a line
+with `rounds=10` lets nobody in). `verifyCrypt` is the real SHA-256-crypt: Drepper's reference
+vector (`rounds=1000`) verifies, every block and round evaluated by the kernel. Passwords longer
+than `maxPasswordLen` (511) are refused before any hashing, and the SHA-256-crypt work for an
+accepted length is bounded (no allocation-based denial of service).
+Source: RFC 7617; nginx `auth_basic_user_file`; U. Drepper, "Unix crypt using SHA-256 and
+SHA-512"; CWE-287, CWE-400. primary-spec -/
 theorem R16_basic_auth :
-    (∀ (users : List (Bytes × Bytes)) (authz : Option Bytes), basicOk users authz = true →
-      ∃ v u p hash, authz = some v ∧ basicCreds v = some (u, p) ∧ (u, hash) ∈ users ∧
-        verifyCrypt hash p = true) ∧
+    (∀ (users : List (Bytes × Bytes)) (authz : Option Bytes), basicOk users authz = true ↔
+      ∃ v u p hash pre post, authz = some v ∧ basicCreds v = some (u, p) ∧
+        users = pre ++ (u, hash) :: post ∧ (∀ e ∈ pre, e.1 ≠ u) ∧ verifyCrypt hash p = true) ∧
+    (∀ (hash : Bytes) (r : Nat) (s e : Bytes), parseCrypt5 hash = some (r, s, e) →
+      1000 ≤ r ∧ r ≤ 999999999 ∧ s.length ≤ 16) ∧
+    (∀ hash pw : Bytes, parseCrypt5 hash = none → verifyCrypt hash pw = false) ∧
+    verifyCrypt b!"$5$rounds=1000$roundstoolow$yfvwcWrQ8l/K0DAWyuPMDNHpIVlTQebY9l/gL972bIC"
+      b!"the minimum number is still observed" = true ∧
     (∀ h pw : Bytes, maxPasswordLen < pw.length → verifyCrypt h pw = false) ∧
     (∀ pw : Bytes, pw.length ≤ maxPasswordLen → (repeatB (toBA pw) (toBA pw).size).size ≤ 511 * 511) :=
-  ⟨fun users authz h => Spec.basicOk_sound users authz h,
+  ⟨Spec.basicOk_exact, Spec.parseCrypt5_glibc_bounds, Spec.verifyCrypt_refuses_unparsed,
+    Spec.verifyCrypt_drepper_rounds1000,
     fun h pw hl => Spec.verifyCrypt_long_password h pw hl,
     fun pw hl => Spec.cryptWork_bounded pw hl⟩
 
@@ -339,12 +469,16 @@ theorem R18_no_response_splitting (code : Nat) (hs : List (Bytes × Bytes)) :
     (∀ v, ∀ c ∈ cleanValue v, c ≠ 0 ∧ c ≠ 10 ∧ c ≠ 13) :=
   ⟨Spec.renderHead_lines code hs, Spec.renderHead_names_safe, Spec.renderHead_values_safe⟩
 
-/-- **R19. Every response says where it ends.** A response with an in-memory body (`return`,
-error pages, listings) and a bodyless status (1xx, 204, 304) is its head alone, with no
-`Content-Length` and no body; any other carries `Content-Length` equal to its body length, and
-the body follows unless the request was HEAD. Every file answer (whole, partial, or 416) carries a
-`Content-Length` equal to the bytes that go with it. `return` only produces 200–599 or 444.
-Source: RFC 9110 §6.4.1, §8.6, §9.3.2, §15.5.17; RFC 9112 §6.3. primary-spec -/
+/-- **R19. Every response says where it ends, and an error status is an error.** A response with
+an in-memory body (`return`, error pages, listings) and a bodyless status (1xx, 204, 304) is its
+head alone, with no `Content-Length` and no body; any other carries `Content-Length` equal to its
+body length, and the body follows unless the request was HEAD. Every file answer (whole, partial,
+or 416) carries a `Content-Length` equal to the bytes that go with it. The decimal numbers the
+server writes read back as the numbers it means. `return` only produces 200–599 or 444, and every
+error routing produces is a 4xx or 5xx (400, 403, 404, 405, 500, or a `try_files … =code` clamped
+to 400–599), unless it is a text-less `return code;`, which answers with the configured code.
+Source: RFC 9110 §6.4.1, §8.6, §9.3.2, §15.5.17; RFC 9112 §6.3; nginx `return`, `try_files`.
+primary-spec -/
 theorem R19_response_framing :
     (∀ head code pre ct body post, bodyless code = true →
       simpleWire head code pre ct body post = renderHead code (pre ++ post)) ∧
@@ -355,37 +489,54 @@ theorem R19_response_framing :
     (∀ mime size tag lm rr,
       (b!"Content-Length", decDigits (((rangeResponse mime size tag lm rr).body.map (·.2)).getD 0)) ∈
         (rangeResponse mime size tag lm rr).headers) ∧
-    (∀ args c t, parseReturn args = .ok (c, t) → (200 ≤ c ∧ c ≤ 599) ∨ c = 444) :=
+    (∀ n, n < 10 ^ 18 → parseNat? (decDigits n) = some n) ∧
+    (∀ args c t, parseReturn args = .ok (c, t) → (200 ≤ c ∧ c ≤ 599) ∨ c = 444) ∧
+    (∀ (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
+      (o : Bytes → Option Kind) (c : Nat), (route h sv req v np).run o = .error c →
+      let l := (selectLocation sv.locations np.uri).getD defaultLocation
+      (400 ≤ c ∧ c ≤ 599) ∨ sv.ret = some (c, none) ∨ (sv.ret = none ∧ l.ret = some (c, none))) :=
   ⟨fun head code pre ct body post hb => Spec.simpleWire_bodyless head code pre ct body post hb,
     fun head code pre ct body post hb => Spec.simpleWire_framed head code pre ct body post hb,
     fun mime size tag lm rr => Spec.rangeResponse_framed mime size tag lm rr,
-    fun args c t h => Spec.parseReturn_code args c t h⟩
+    Spec.parseNat_decDigits_roundtrip,
+    fun args c t h => Spec.parseReturn_code args c t h,
+    fun h sv req v np o c hr => Spec.route_error_code h sv req v np o c hr⟩
 
-/-- **R20. A file response never reads outside the file.** Whatever `Range`, `If-Range` and
-conditional headers the client sends, the byte range a file response sends lies within the file,
-and its `Content-Length` is that range's length.
-Source: RFC 9110 §14; CWE-125. primary-spec -/
-theorem R20_ranges_in_file (req : Request) (mime : Bytes) (size : Nat) (mtime : Int)
-    (off len : Nat) (h : (fileResponse req mime size mtime).body = some (off, len)) :
-    off + len ≤ size ∧
-      (b!"Content-Length", decDigits len) ∈ (fileResponse req mime size mtime).headers :=
-  Spec.fileResponse_body_in_file req mime size mtime off len h
+/-- **R20. A file response never reads outside the file, and a 206 says what it carries.**
+Whatever `Range`, `If-Range` and conditional headers the client sends, the byte range a file
+response sends lies within the file, and its `Content-Length` is that range's length. A 206 sends
+bytes `a` to `b` of the file (`a ≤ b < size`) and says so in `Content-Range: bytes a-b/size`.
+Source: RFC 9110 §14.4, §15.3.7; CWE-125. primary-spec -/
+theorem R20_ranges_in_file (req : Request) (mime : Bytes) (size : Nat) (mtime : Int) :
+    (∀ off len, (fileResponse req mime size mtime).body = some (off, len) →
+      off + len ≤ size ∧
+        (b!"Content-Length", decDigits len) ∈ (fileResponse req mime size mtime).headers) ∧
+    ((fileResponse req mime size mtime).status = 206 →
+      ∃ a b, a ≤ b ∧ b < size ∧ (fileResponse req mime size mtime).body = some (a, b + 1 - a) ∧
+        (b!"Content-Range",
+            b!"bytes " ++ decDigits a ++ [45] ++ decDigits b ++ [47] ++ decDigits size) ∈
+          (fileResponse req mime size mtime).headers) :=
+  ⟨fun off len h => Spec.fileResponse_body_in_file req mime size mtime off len h,
+    fun hs => Spec.fileResponse_partial req mime size mtime hs⟩
 
 /-- **R21. 304 Not Modified exactly when the client's copy is current.** `If-None-Match` decides
 when present (weak comparison, `*` matches); otherwise `If-Modified-Since` must equal the file's
-`Last-Modified`.
-Source: RFC 9110 §13.1.2, §13.1.3, §13.2.2. primary-spec -/
-theorem R21_not_modified (req : Request) (tag lm : Bytes) :
-    notModified req tag lm = true ↔
+`Last-Modified`. Equal ETags mean equal size and modification time, so a changed file never
+matches an old tag.
+Source: RFC 9110 §8.8.3, §13.1.2, §13.1.3, §13.2.2. primary-spec -/
+theorem R21_not_modified :
+    (∀ (req : Request) (tag lm : Bytes), notModified req tag lm = true ↔
       (∃ inm, header? req.headers b!"if-none-match" = some inm ∧ etagMatches inm tag = true) ∨
       (header? req.headers b!"if-none-match" = none ∧
-        header? req.headers b!"if-modified-since" = some lm) :=
-  Spec.notModified_iff req tag lm
+        header? req.headers b!"if-modified-since" = some lm)) ∧
+    (∀ (s s' : Nat) (m m' : Int), etag s m = etag s' m' → s = s' ∧ m.toNat = m'.toNat) :=
+  ⟨Spec.notModified_iff, Spec.etag_injective⟩
 
 /-- **R22. gzip is lossless and only used when it may be.** Decompressing what the gzip encoder
 produces gives back the original bytes, for every input and level. A gzip encoding is chosen only
 when the client accepts gzip, did not ask for a range, `gzip on` is in effect and the file is at
-most `gzipMaxSize` (bounded memory).
+most `gzipMaxSize` (bounded memory). A client that lists `gzip;q=0` never gets gzip, whatever
+else it lists (`*` stands only for codings not named).
 Source: RFC 1952; RFC 9110 §8.4, §12.5.3; nginx `gzip`. -/
 theorem R22_gzip :
     (∀ (data : ByteArray) (level : UInt8) (maxOut : Nat), data.size ≤ maxOut →
@@ -393,28 +544,45 @@ theorem R22_gzip :
         .ok data) ∧
     (∀ eff req mime size, gzipApplies eff req mime size = true →
       acceptsGzip req.headers = true ∧ header? req.headers b!"range" = none ∧
-        eff.gzip = some true ∧ size ≤ gzipMaxSize) :=
+        eff.gzip = some true ∧ size ≤ gzipMaxSize) ∧
+    (∀ hs, ∀ i ∈ aeItems hs, i.1 = b!"gzip" → aeRefused i.2 = true → acceptsGzip hs = false) :=
   ⟨fun data level maxOut h => Spec.gzip_roundtrip data level maxOut h,
-    fun eff req mime size h => Spec.gzipApplies_requires eff req mime size h⟩
+    fun eff req mime size h => Spec.gzipApplies_requires eff req mime size h,
+    fun hs i hi hg hr => Spec.acceptsGzip_refused hs i hi hg hr⟩
 
-/-- **R23. Directory listings cannot inject markup or point elsewhere.** File names are
-HTML-escaped (no `<`, `>`, `"`), and every link is a relative path inside the listed directory
-(no `:` and no `/` before the directory slash), so a file called `javascript:alert(1)` or
-`//evil` stays a file name.
-Source: CWE-79; RFC 3986 §4.2. -/
+/-- **R23. Directory listings cannot inject markup or point elsewhere.** The page is fixed markup
+around the HTML-escaped `$uri` and one row per entry not starting with `.`; a row is
+`<a href="LINK">NAME</a>` and then bytes without `"`, `&`, `<`, `>`. File names are HTML-escaped
+(no `<`, `>`, `"`); every link stays inside its attribute (no `"`, `&`, `<`, `>`) and is a relative
+path inside the listed directory (no `:` and no `/` before the directory slash), so a file called
+`javascript:alert(1)` or `//evil` stays a file name.
+Source: CWE-79; RFC 3986 §4.2; nginx `autoindex`. -/
 theorem R23_listing_inert :
     (∀ b, ∀ c ∈ htmlEscape b, c ≠ 60 ∧ c ≠ 62 ∧ c ≠ 34) ∧
     (∀ e : Entry, ∃ seg, (∀ c ∈ seg, c ≠ 58 ∧ c ≠ 47) ∧
-      (autoindexHref e = seg ∨ autoindexHref e = seg ++ [47])) :=
-  ⟨Spec.htmlEscape_no_markup, Spec.autoindexHref_relative⟩
+      (autoindexHref e = seg ∨ autoindexHref e = seg ++ [47])) ∧
+    (∀ e : Entry, ∀ c ∈ autoindexHref e, c ≠ 34 ∧ c ≠ 38 ∧ c ≠ 60 ∧ c ≠ 62) ∧
+    (∀ (uri : Bytes) (es : List Entry), ∃ rows : List Bytes,
+      autoindexPage uri es =
+        b!"<html>\r\n<head><title>" ++ b!"Index of " ++ htmlEscape uri ++
+          b!"</title></head>\r\n<body>\r\n<h1>" ++ b!"Index of " ++ htmlEscape uri ++
+          b!"</h1><hr><pre><a href=\"../\">../</a>\r\n" ++ rows.flatten ++
+          b!"</pre><hr></body>\r\n</html>\r\n" ∧
+      ∀ row ∈ rows, ∃ e ∈ es, e.name.head? ≠ some 46 ∧ ∃ shown tail,
+        row = b!"<a href=\"" ++ autoindexHref e ++ b!"\">" ++ htmlEscape shown ++ b!"</a>" ++ tail ∧
+        ∀ c ∈ tail, c ≠ 34 ∧ c ≠ 38 ∧ c ≠ 60 ∧ c ≠ 62) :=
+  ⟨Spec.htmlEscape_no_markup, Spec.autoindexHref_relative, Spec.autoindexHref_attr_safe,
+    Spec.autoindexPage_shape⟩
 
 /-! ## Virtual hosts and variables (nginx `server_name`) -/
 
 /-- **R24. The server block is chosen as nginx does, and only for hosts it names.** The chosen
 server is configured and listens on the request's port. If some server on that port names the
 host exactly, the chosen one does. A server chosen by wildcard has a `*.dom`/`.dom` name that
-matches the host (with the dot boundary: `*.example.com` does not match `evil-example.com`).
-Source: nginx documentation, `server_name`. primary-spec -/
+matches the host (with the dot boundary: `*.example.com` does not match `evil-example.com`), and
+the longest matching wildcard wins. When no server names the host (or there is no host), the
+`default_server` on the port answers, else the first server on it.
+Source: nginx documentation, `server_name`, "How nginx processes a request". primary-spec -/
 theorem R24_server_choice (servers : List Server) (port : Nat) :
     (∀ host s, selectServer servers port host = some s →
       s ∈ servers ∧ s.listens.any (·.port == port) = true) ∧
@@ -423,19 +591,34 @@ theorem R24_server_choice (servers : List Server) (port : Nat) :
     (∀ h s, bestWildcard h (serversOn servers port) = some s →
       s ∈ serversOn servers port ∧
         ∃ p ∈ s.names, (p.head? = some 42 ∨ p.head? = some 46) ∧ nameMatches p h = true) ∧
-    (∀ dom host, nameMatches (b!"*." ++ dom) host = true → ∃ p, host = p ++ (46 :: dom)) :=
+    (∀ h s, bestWildcard h (serversOn servers port) = some s →
+      ∀ s' ∈ serversOn servers port, wildScore h s' ≤ wildScore h s) ∧
+    (∀ dom host, nameMatches (b!"*." ++ dom) host = true → ∃ p, host = p ++ (46 :: dom)) ∧
+    (∀ host, (∀ h, host = some h →
+        (∀ s ∈ serversOn servers port, h ∉ s.names) ∧ bestWildcard h (serversOn servers port) = none) →
+      selectServer servers port host =
+        ((serversOn servers port).find? (·.listens.any fun l => l.port == port && l.default) <|>
+          (serversOn servers port).head?)) :=
   ⟨fun host s h => Spec.selectServer_port servers port host s h,
     fun h s hs hn => Spec.selectServer_exact servers port h s hs hn,
     fun h s hb => Spec.selectServer_wildcard servers port h s hb,
-    fun dom host h => Spec.nameMatches_wildcard dom host h⟩
+    fun h s hb => Spec.bestWildcard_longest h _ s hb,
+    fun dom host h => Spec.nameMatches_wildcard dom host h,
+    fun host hno => Spec.selectServer_fallback servers port host hno⟩
 
-/-- **R25. `$server_name` comes from the configuration, never from the request.** It is the
-`serverName` the server sets from the chosen `server` block (its first name). So
+/-- **R25. `$server_name` comes from the configuration, and `$request_uri` never names a host.**
+`$server_name` is the `serverName` the server sets from the chosen `server` block (its first
+name). `$request_uri` is the `requestUri` the server sets from the request's `originTarget`, which
+always starts with `/`: for `GET http://evil.com/x HTTP/1.1` it is `/x`. So
 `return 301 https://$server_name$request_uri;` cannot be steered to a host the client names
 (open redirect, cache poisoning).
-Source: nginx `$server_name`; CWE-601. primary-spec -/
-theorem R25_server_name_from_config (v : Vars) : v.lookup b!"server_name" = some v.serverName :=
-  Spec.lookup_server_name v
+Source: nginx `$server_name`, `$request_uri`; RFC 9112 §3.2.2; CWE-601. primary-spec -/
+theorem R25_server_name_from_config :
+    (∀ v : Vars, v.lookup b!"server_name" = some v.serverName) ∧
+    (∀ v : Vars, v.lookup b!"request_uri" = some v.requestUri) ∧
+    (∀ (head : Bytes) (r : Request), parseRequest head = .ok r → r.originTarget.head? = some 47) :=
+  ⟨Spec.lookup_server_name, fun v => by simp [Vars.lookup],
+    fun head r h => Spec.parseRequest_originTarget_rooted head r h⟩
 
 /-! ## Protocol details the shell relies on (RFC 9110) -/
 
@@ -448,5 +631,287 @@ theorem R26_rfc_musts :
     (∀ eff : Settings, (b!"Allow", b!"GET, HEAD") ∈ errorExtraHeaders eff 405) ∧
     (∀ eff : Settings, ∀ hv ∈ authChallenge eff, isToken hv.1 = true ∧ validValue hv.2 = true) :=
   ⟨Spec.wants100_only_http11, Spec.errorExtraHeaders_405, Spec.authChallenge_valid⟩
+
+/-! ## Configuration (`nginx.conf`, `nginx -t`) -/
+
+/-- **R27. The configuration means what its text says.** If `nginx -t` accepts a configuration,
+it has exactly one `http` block; its servers are the `server` blocks, in text order; each server's
+locations are its `location` blocks, in text order (R4's "first matching regex" is the first in
+the file); and the `auth_basic` that guards a location is the one written in that location's
+block, else in its server's block, else in the `http` block (also for a request that matches no
+location). A block has at most one `auth_basic`, and a server has no two locations nginx would
+call duplicates (a second `location /a` used to shadow the first one's `auth_basic`). Quoted
+strings decode as in nginx: `\"` and `\\` (and `\'`, `\n`, `\t`, `\r`) are escapes and any other
+backslash is kept (`"^/admin/\d+"` used to lose its backslash, so the guarded regex location
+never matched: fail-open).
+Source: nginx documentation, `auth_basic`, `location`; nginx `src/core/ngx_conf_file.c`.
+primary-spec -/
+theorem R27_config_faithful :
+    (∀ ds cfg w, elabConfig ds = .ok (cfg, w) →
+      ∃ hd hb, httpDirs ds = [hd] ∧ hd.block = some hb ∧
+        Forall2 (fun sd sv => ∃ sb, sd.block = some sb ∧
+            (effective cfg.http sv defaultLocation).authBasic = (authOf sb <|> authOf hb) ∧
+            Forall2 (fun ld l => ∃ lb, ld.block = some lb ∧
+                (effective cfg.http sv l).authBasic = (authOf lb <|> (authOf sb <|> authOf hb)))
+              (locDirs sb) sv.locations)
+          (serverDirs hb) cfg.http.servers) ∧
+    (∀ d sv, elabServer d = .ok sv → ∃ body, d.block = some body ∧
+      Forall2 (fun c l => elabLocation c = .ok l) (locDirs body) sv.locations ∧
+      (sv.locations.filterMap locKey).Nodup ∧ body.countP (·.name == b!"auth_basic") ≤ 1) ∧
+    (∀ d l, elabLocation d = .ok l → ∃ body, d.block = some body ∧
+      body.countP (·.name == b!"auth_basic") ≤ 1) ∧
+    (∀ w rest : Bytes, takeQuoted 34 (escQ w ++ 34 :: rest) = some (w, rest)) ∧
+    lex b!"\"\\d\" '\\'' \"a\\\"b\\n\" \"\\\\\" \"\\.\"" =
+      .ok [.word b!"\\d", .word b!"'", .word b!"a\"b\n", .word b!"\\", .word b!"\\."] := by
+  refine ⟨Spec.elabConfig_auth_faithful, ?_, ?_, Spec.takeQuoted_escaped, Spec.vector_lex_escapes⟩
+  · intro d sv h
+    obtain ⟨body, hb, _, hF, hN⟩ := Spec.elabServer_locations d sv h
+    obtain ⟨body', _, hb', sv0, hf, _, _⟩ := elabServer_ok d sv h
+    have hbb : body' = body := Option.some.inj (hb'.symm.trans hb)
+    subst hbb
+    exact ⟨body', hb, hF, hN, (Spec.fold_auth_at_most_once _ _ serverStep_settings body' _ sv0 hf).2⟩
+  · intro d l h
+    obtain ⟨body, hb, kind, uri, _, hf⟩ := elabLocation_ok d l h
+    exact ⟨body, hb, (Spec.fold_auth_at_most_once _ _ (locStep_settings _) body _ l hf).2⟩
+
+/-- **R28. Closed world: `nginx -t` refuses what the server would not enforce.** If `nginx -t`
+accepts a configuration, every directive in it (at main level, in `events`, `http`, every
+`server` and every `location`) is accepted where it stands: implemented and allowed there, or a
+listed no-effect knob (`worker_processes`, `sendfile`, …). No unknown or misplaced directive is
+skipped. The access-control and header-rewriting directives of stock nginx that are not
+implemented (`allow`, `deny`, `satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`,
+`auth_request`, `proxy_set_header`, `include`, …) are on no no-effect list, are refused in every
+block, and a configuration with one in any location is refused: an operator who writes
+`deny all;` never gets a server that silently lets everyone in. Every effective `add_header` is a
+token name with a legal value and never a framing field (`Content-Length`, `Transfer-Encoding`,
+`Connection`), and every `error_page` code is one an error page can be shown for.
+Source: CWE-1188 (insecure default), CWE-284; nginx `nginx -t`. -/
+theorem R28_closed_world :
+    (∀ ds cfg w, elabConfig ds = .ok (cfg, w) →
+      (∀ d ∈ ds, Accepted .main d) ∧
+      (∀ d ∈ ds, d.name = b!"events" → ∃ eb, d.block = some eb ∧ ∀ e ∈ eb, Accepted .events e) ∧
+      ∃ hd hb, httpDirs ds = [hd] ∧ hd.block = some hb ∧ (∀ c ∈ hb, Accepted .http c) ∧
+        ∀ sd ∈ serverDirs hb, ∃ sb, sd.block = some sb ∧ (∀ c ∈ sb, Accepted .server c) ∧
+          ∀ ld ∈ locDirs sb, ∃ lb, ld.block = some lb ∧ ∀ c ∈ lb, Accepted .location c) ∧
+    (∀ n ∈ securityNames, n ∉ silentDirectives ∧ n ∉ ignoredDirectives ∧ Known.ofName n = none) ∧
+    (∀ ctx d, (d.name ∈ securityNames ∨ d.name ∈ securityRejected.map Prod.fst) →
+      ¬ Accepted ctx d) ∧
+    (∀ (ds : List Directive) (hd : Directive) (hb sb lb : List Directive) (sd ld c : Directive),
+      hd ∈ ds → hd.name = b!"http" → hd.block = some hb →
+      sd ∈ hb → sd.name = b!"server" → sd.block = some sb →
+      ld ∈ sb → ld.name = b!"location" → ld.block = some lb →
+      c ∈ lb → (c.name ∈ securityNames ∨ c.name ∈ securityRejected.map Prod.fst) →
+      ∀ r, elabConfig ds ≠ .ok r) ∧
+    (∀ ds cfg w, elabConfig ds = .ok (cfg, w) →
+      ∀ sv ∈ cfg.http.servers, ∀ l, (l ∈ sv.locations ∨ l = defaultLocation) →
+        (∀ e ∈ (effective cfg.http sv l).addHeaders.getD [],
+          isToken e.1 = true ∧ validValue e.2 = true ∧ lowerB e.1 ∉ framingHeaders) ∧
+        (∀ p ∈ (effective cfg.http sv l).errorPages.getD [], errorPageCodeOk p.1 = true)) :=
+  ⟨Spec.elabConfig_closed_world, Spec.securityNames_not_ignored, Spec.classify_security,
+    fun ds hd hb sb lb sd ld c h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 =>
+      Spec.elabConfig_rejects_security_in_location ds hd hb sb lb sd ld c h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11,
+    Spec.elabConfig_headers_ok⟩
+
+/-! ## End to end: internal redirects and `error_page` -/
+
+/-- **R29. Access control and confinement hold for the whole answer, across internal redirects
+and `error_page`.** `serveRequest` is the answer the server sends: it picks the server, normalises
+the path, and follows index files, `try_files` fallbacks and `error_page` targets for at most 10
+hops (then a 500, nginx's redirection-cycle limit). For every configuration, request, credential
+and file system: a file it answers with is the file of a path in the location that path selects,
+whose `auth_basic` let the request's `Authorization` through, and it is sent with that location's
+settings (also when it is an `error_page`); any content it hands out (file, listing, proxied
+response) is what `routeAuth` gave on some hop whose check passed; and every path it looks at, on
+every hop, is under the directory of the location selected by a path of safe segments (R7, R14
+and R15 end to end).
+Source: nginx `auth_basic`, `index`, `try_files`, `error_page`; CWE-22, CWE-284, CWE-863.
+primary-spec -/
+theorem R29_end_to_end (h : HttpConf) (port : Nat) (req : Request) (vars : Server → Vars)
+    (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind) :
+    (∀ p size mtime eff err,
+      (serveRequest h port req vars users).run o = .file p size mtime eff err →
+      ∃ sv np', selectServer h.servers port req.host = some sv ∧
+        (let l := (selectLocation sv.locations np'.uri).getD defaultLocation
+         FileOf l (effective h sv l) np' p ∧
+         authDenied (effective h sv l) users (header? req.headers b!"authorization") = false ∧
+         eff = effective h sv l)) ∧
+    (∀ a, ((serveRequest h port req vars users).run o).source = some a →
+      a.isContent = true ∧ ∃ sv np' req' v', selectServer h.servers port req.host = some sv ∧
+        (routeAuth h sv req' v' np' users (header? req.headers b!"authorization")).run o = a ∧
+        authDenied (effective h sv ((selectLocation sv.locations np'.uri).getD defaultLocation))
+          users (header? req.headers b!"authorization") = false) ∧
+    (serveRequest h port req vars users).Confined (fun p =>
+      ∃ sv, ∃ np : NPath, selectServer h.servers port req.host = some sv ∧
+        (∀ s ∈ np.segs, Safe s) ∧
+        (let l := (selectLocation sv.locations np.uri).getD defaultLocation
+         Under (baseOf l (effective h sv l)) p)) ∧
+    (∀ c np q m e, serveLoop c 0 np q m e = .done (.cycle np.uri) ∧ maxHops = 10 ∧
+      ∃ body, cycleFinal c.h = .simple 500 b!"text/html" body []) :=
+  ⟨fun p size mtime eff err hr =>
+      Spec.serveRequest_file_authorized h port req vars users o p size mtime eff err hr,
+    fun a hs => Spec.serveRequest_content_authorized h port req vars users o a hs,
+    Spec.serveRequest_confined h port req vars users,
+    fun c np q m e => Spec.serveLoop_exhausted c np q m e⟩
+
+/-! ## Connections (RFC 9112) -/
+
+/-- **R30. Where a request ends is decided once, and as a front proxy decides it.** When `frame`
+says a request is ready, the buffer is exactly: empty-line bytes (CR/LF, ignored before a request,
+RFC 9112 §2.2), the head, the empty line that ends it (LF LF or LF CR LF; no earlier empty line
+ends it), a body of exactly `Content-Length` bytes within the limit, and the rest, where the next
+request starts; the head parses to the request (R1). Scanning only the newly read bytes gives the
+same verdict as scanning the whole buffer. Every other verdict that answers is a refusal that
+closes the connection: 431 (head too large), 413 (body over the limit), or the head's own parse
+error. The connection stays open exactly when `keepalive_timeout` is not 0, the client asked for
+keep-alive, the status leaves the stream in order and the response was completely framed; the
+`Connection` header says what the server does (`keepalive_timeout 0` always says `close`).
+Source: RFC 9112 §2.2, §6.3, §9.3, §9.6; CWE-444 (request smuggling). primary-spec -/
+theorem R30_framing :
+    (∀ buf k mb req hs he bs be, frame buf k mb = .ready req hs he bs be →
+      let l := buf.data.toList
+      l = l.take hs ++ l.extract hs he ++ l.extract he bs ++ l.extract bs be ++ l.drop be ∧
+      (∀ c ∈ l.take hs, c = 10 ∨ c = 13) ∧
+      (l.extract he bs = [10, 10] ∨ l.extract he bs = [10, 13, 10]) ∧
+      parseRequest (l.extract hs he) = .ok req ∧
+      (l.extract bs be).length = req.contentLength ∧ req.contentLength ≤ mb ∧ be ≤ buf.size ∧
+      ∀ j, max hs k ≤ j → j < he → headEndAt buf j = none) ∧
+    (∀ buf k mb, NoEndBefore buf k → frame buf k mb = frame buf 0 mb) ∧
+    (∀ buf k mb code, (frame buf k mb).rejectCode = some code →
+      code = 431 ∨ code = 413 ∨ ∃ hs he, frame buf k mb = .bad code hs he ∧
+        parseRequest (buf.data.toList.extract hs he) = .error code) ∧
+    (∀ ka req code complete,
+      (keepAfter ka req code complete = true ↔
+        ka ≠ 0 ∧ req.keepAlive = true ∧ code ∉ closesStream ∧ complete = true) ∧
+      (ka = 0 → connHeader (keepAfter ka req code complete) = (b!"Connection", b!"close"))) ∧
+    connHeader true = (b!"Connection", b!"keep-alive") ∧
+    connHeader false = (b!"Connection", b!"close") :=
+  ⟨fun buf k mb req hs he bs be h => Spec.frame_ready buf k mb req hs he bs be h,
+    fun buf k mb hk => Spec.frame_incremental buf k mb hk,
+    fun buf k mb code h => Spec.frame_reject buf k mb code h,
+    fun ka req code complete =>
+      ⟨(Spec.keepAfter_spec ka req code complete).1, (Spec.keepAfter_spec ka req code complete).2.1⟩,
+    (Spec.keepAfter_spec 0 default 0 false).2.2.1, (Spec.keepAfter_spec 0 default 0 false).2.2.2⟩
+
+/-! ## Reverse proxy, both directions (RFC 9110, RFC 9112) -/
+
+/-- **R31. Proxy heads are unambiguous in both directions.** Towards the upstream: exactly one
+`Host` (the configured upstream's); exactly one `Content-Length`, equal to the forwarded body's
+length, when there is a body or the method is POST/PUT/PATCH, and none otherwise; no hop-by-hop
+field and none the client names in `Connection`; one line per field, so no request splitting.
+Back towards the client: no hop-by-hop, framing or proxy-set field of the upstream and none it
+names in `Connection`; a `Content-Length` exactly when the upstream body's length is known, and
+then exactly one, with that length; never `Transfer-Encoding` (`add_header` can add neither). The
+upstream's framing is accepted only when it is unambiguous (else 502); interim 1xx answers are
+never relayed; a chunked body is decoded exactly and nothing after its last chunk is relayed; a
+body of known length relays exactly that many bytes, whatever reads they arrive in.
+Source: RFC 9110 §7.6.1, §8.6, §15.2; RFC 9112 §6.3, §7.1; CWE-444, CWE-113. primary-spec -/
+theorem R31_proxy_heads :
+    (∀ host m hs n, (upstreamFields host m hs n).filter (fun f => wireName f.1 == b!"host") =
+      [(b!"Host", host)]) ∧
+    (∀ host m hs n,
+      (upstreamFields host m hs n).filter (fun f => wireName f.1 == b!"content-length") =
+        if n > 0 || needsLength m then [(b!"Content-Length", decDigits n)] else []) ∧
+    (∀ hs, ∀ f ∈ forwardable hs, f ∈ hs ∧ wireName f.1 ∉ hopByHop ∧ wireName f.1 ∉ connTokens hs) ∧
+    (∀ m t host hs n, (∀ c ∈ m ++ t, c ≠ 10) →
+      (upstreamHead m t host hs n).count 10 = (upstreamFields host m hs n).length + 2) ∧
+    (∀ hs, ∀ f ∈ relayable hs,
+      f ∈ hs ∧ wireName f.1 ∉ hiddenUpstream ∧ wireName f.1 ∉ connTokens hs) ∧
+    (∀ tokens date code hs fr adds keep,
+      (clientFields (baseHeaders tokens date) code hs fr adds keep).filter
+          (fun f => wireName f.1 == b!"content-length") =
+        (match fr with | .length n => [(b!"Content-Length", decDigits n)] | _ => []) ∧
+      (clientFields (baseHeaders tokens date) code hs fr adds keep).filter
+          (fun f => wireName f.1 == b!"transfer-encoding") = []) ∧
+    (∀ code hs fr, upstreamFraming code hs = some fr →
+      (fr = .none ↔ bodyless code = true) ∧
+      (∀ n, fr = .length n → headerVals hs b!"transfer-encoding" = [] ∧
+        headerVals hs b!"content-length" ≠ [] ∧
+        ∀ v ∈ headerVals hs b!"content-length", parseNat? v = some n) ∧
+      (fr = .chunked → headerVals hs b!"content-length" = [] ∧
+        (headerVals hs b!"transfer-encoding").map (fun v => lowerB (trimWS v)) = [b!"chunked"]) ∧
+      (fr = .close →
+        headerVals hs b!"content-length" = [] ∧ headerVals hs b!"transfer-encoding" = [])) ∧
+    (∀ head code hs fr, upstreamVerdict head = .final code hs fr →
+      200 ≤ code ∧ code ≤ 599 ∧ upstreamFraming code hs = some fr ∧
+        ∃ fs, parseUpstreamHead head = some (code, fs) ∧ fs = hs) ∧
+    (∀ (cs : List (Bytes × Bytes)) (rest : Bytes), (∀ ch ∈ cs, GoodChunk ch) →
+      Dechunk.start.feed (cs.flatMap (fun ch => encodeChunk ch.1 ch.2) ++ b!"0\r\n\r\n" ++ rest) =
+        (.done, cs.flatMap (·.2))) ∧
+    (∀ head n cs, relayMode head (.length n) = (if head then .nothing else .exactly n) ∧
+      relayCounted n cs = cs.flatten.take n) :=
+  ⟨Spec.upstreamFields_host, Spec.upstreamFields_cl, Spec.forwardable_spec,
+    fun m t host hs n h => Spec.upstreamHead_lf m t host hs n h, Spec.relayable_spec,
+    fun tokens date code hs fr adds keep =>
+      ⟨Spec.clientFields_cl tokens date code hs fr adds keep,
+        Spec.clientFields_te tokens date code hs fr adds keep⟩,
+    fun code hs fr h => Spec.upstreamFraming_spec code hs fr h,
+    fun head code hs fr h => Spec.upstreamVerdict_final head code hs fr h,
+    fun cs rest h => Spec.dechunk_exact cs rest h, Spec.relay_counted⟩
+
+/-! ## Error answers and logs -/
+
+/-- **R32. Error answers keep their headers, and logs cannot be forged.** Every 405 the server
+sends carries `Allow: GET, HEAD`, also when an `error_page` answers it with a listing or a page;
+an `error_page` file sent for an error carries that error's own headers from the location that
+raised it (`WWW-Authenticate` for a 401 from `auth_basic`, `Allow` for a 405), as nginx does. In
+the logs, every request byte is escaped to printable ASCII without `"`, so an access-log line is
+exactly one line whatever the request line, `Referer` and `User-Agent` carry, and the
+redirection-cycle error message is one printable line.
+Source: RFC 9110 §11.6.1, §15.5.2, §15.5.6; nginx `error_page`, `log_format escape=default`;
+CWE-117. -/
+theorem R32_errors_and_logs (h : HttpConf) (port : Nat) (req : Request) (vars : Server → Vars)
+    (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind) :
+    (∀ ct body ex, (serveRequest h port req vars users).run o = .simple 405 ct body ex →
+      (b!"Allow", b!"GET, HEAD") ∈ ex) ∧
+    (∀ dir uri ex, (serveRequest h port req vars users).run o = .listing dir uri 405 ex →
+      (b!"Allow", b!"GET, HEAD") ∈ ex) ∧
+    (∀ p size mtime eff code ex,
+      (serveRequest h port req vars users).run o = .file p size mtime eff (some (code, ex)) →
+      ∃ sv, ∃ np : NPath, selectServer h.servers port req.host = some sv ∧
+        ex = errorExtraHeaders
+          (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)) code) ∧
+    (∀ b, ∀ c ∈ logEscape b, 32 ≤ c ∧ c < 127 ∧ c ≠ 34) ∧
+    (∀ peer time reqLine status sent referer ua,
+      (accessLine peer time reqLine status sent referer ua).count 10 = 1 ∧
+      (accessLine peer time reqLine status sent referer ua).getLast? = some 10) ∧
+    (∀ uri, ∀ c ∈ cycleLogLine uri, 32 ≤ c ∧ c < 127) := by
+  have hallow := Spec.serveRequest_405_allow h port req vars users o
+  refine ⟨fun ct body ex hr => ?_, fun dir uri ex hr => ?_,
+    fun p size mtime eff code ex hr =>
+      Spec.serveRequest_errorPage_headers h port req vars users o p size mtime eff code ex hr,
+    Spec.logEscape_safe, Spec.accessLine_one_line, Spec.cycleLogLine_safe⟩
+  · rw [hr] at hallow; exact hallow rfl
+  · rw [hr] at hallow; exact hallow rfl
+
+/-! ## Redirects -/
+
+/-- **R33. A `Location` comes only from the configuration or the directory slash, and stays on
+this server unless the configuration says otherwise.** Routing answers with a redirect only for a
+`return` with a redirect code (301, 302, 303, 307, 308), whose `Location` is its text with
+variables expanded (R25: neither `$server_name` nor `$request_uri` can name a host the client
+chose), or for a directory requested without its trailing slash, redirected to the same path plus
+`/` (percent-encoded; R3: it starts with exactly one `/`) with the request's own query. A path
+`Location` is made absolute with the scheme and host the request came in on (and the port when it
+is not the default); anything else is kept as written. Making it absolute adds no CR or LF and
+never yields `//…` (a scheme-relative URL to another host).
+Source: RFC 9110 §10.2.2, §15.4; nginx `return`, `absolute_redirect`; CWE-601. primary-spec -/
+theorem R33_redirects :
+    (∀ (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
+      (o : Bytes → Option Kind) (c : Nat) (loc : Bytes),
+      (route h sv req v np).run o = .redirect c loc →
+      let l := (selectLocation sv.locations np.uri).getD defaultLocation
+      (∃ t, (sv.ret = some (c, some t) ∨ (sv.ret = none ∧ l.ret = some (c, some t))) ∧
+        redirectCodes.contains c = true ∧ loc = expand v t) ∨
+      (sv.ret = none ∧ l.ret = none ∧ c = 301 ∧
+        loc = withQuery (percentEncode (np.uri ++ [47])) req.query)) ∧
+    (∀ (scheme host : Bytes) (port : Nat) (loc : Bytes),
+      (loc.head? = some 47 → ∃ pp, (pp = [] ∨ ∃ d, pp = 58 :: d ∧ ∀ c ∈ d, isDigit c = true) ∧
+        absLocation scheme host port loc = scheme ++ b!"://" ++ host ++ pp ++ loc) ∧
+      (loc.head? ≠ some 47 → absLocation scheme host port loc = loc) ∧
+      ((∀ c ∈ scheme ++ host ++ loc, c ≠ 10 ∧ c ≠ 13) →
+        ∀ c ∈ absLocation scheme host port loc, c ≠ 10 ∧ c ≠ 13) ∧
+      (scheme ≠ [] → scheme.head? ≠ some 47 → (absLocation scheme host port loc).take 2 ≠ [47, 47])) :=
+  ⟨fun h sv req v np o c loc hr => Spec.route_redirect_origin h sv req v np o c loc hr,
+    Spec.absLocation_spec⟩
 
 end LeanNginx.Requirements
