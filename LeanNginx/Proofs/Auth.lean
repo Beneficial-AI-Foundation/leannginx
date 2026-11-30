@@ -164,6 +164,42 @@ theorem b64Decode_len_mod4 (s : Bytes) (h : (s.reverse.dropWhile (· == 61)).rev
     simp only [Option.bind_some]
     exact b64Groups_mod_one ds (by omega)
 
+/-! ## The `Authorization` header -/
+
+theorem trimWS_id (l : Bytes) (hh : ∀ c, l.head? = some c → isWS c = false)
+    (hl : ∀ c, l.getLast? = some c → isWS c = false) : trimWS l = l := by
+  unfold trimWS
+  have h1 : l.dropWhile isWS = l := by
+    cases l with
+    | nil => rfl
+    | cons c t => simp [List.dropWhile_cons, hh c rfl]
+  rw [h1]
+  have h2 : l.reverse.dropWhile isWS = l.reverse := by
+    cases hr : l.reverse with
+    | nil => rfl
+    | cons c t =>
+      have : l.getLast? = some c := by rw [← List.head?_reverse, hr]; rfl
+      simp [List.dropWhile_cons, hl c this]
+  rw [h2, List.reverse_reverse]
+
+theorem splitFirst_append (sep : UInt8) : ∀ (u p : Bytes), sep ∉ u →
+    splitFirst sep (u ++ sep :: p) = (u, some p)
+  | [], p, _ => by simp [splitFirst]
+  | c :: u, p, h => by
+    have hc : c ≠ sep := fun e => h (e ▸ List.mem_cons_self)
+    have := splitFirst_append sep u p (fun hm => h (List.mem_cons_of_mem _ hm))
+    simp [splitFirst, hc, this]
+
+theorem b64Char_not_ws : ∀ k, k < 64 → isWS (b64Char k) = false := by decide +kernel
+
+theorem b64Encode_not_ws (s : Bytes) : ∀ c ∈ b64Encode s, isWS c = false := by
+  intro c hc
+  rw [b64Encode_split] at hc
+  rcases List.mem_append.mp hc with hc | hc
+  · obtain ⟨d, hd, rfl⟩ := List.mem_map.mp hc
+    exact b64Char_not_ws d (b64Digits_lt s d hd)
+  · rw [(List.mem_replicate.mp hc).2]; rfl
+
 /-! ## The user file -/
 
 theorem splitOnByte_no_sep (sep : UInt8) : ∀ (b l : Bytes), l ∈ splitOnByte sep b → sep ∉ l

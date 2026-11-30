@@ -410,18 +410,35 @@ def dollarRe : Re := .alt .eps (.cls { neg := false, ranges := [rng 10 10] })
 def endsWithAnchor (p : Bytes) : Bool :=
   p.getLast? == some 36 && (p.dropLast.reverse.takeWhile (· == 92)).length % 2 == 0
 
+/-- A top-level alternative starts with `^`. -/
+def startAnchored (pat : Bytes) : Bool := pat.head? == some 94
+
+/-- The alternative without a leading `^`. -/
+def dropStart (pat : Bytes) : Bytes :=
+  match pat with
+  | 94 :: r => r
+  | r => r
+
+/-- A top-level alternative ends with an unescaped `$` (after its `^`, if any). -/
+def endAnchored (pat : Bytes) : Bool := endsWithAnchor (dropStart pat)
+
+/-- The body of a top-level alternative: without its `^` and `$` anchors. -/
+def altBody (pat : Bytes) : Bytes :=
+  if endAnchored pat then (dropStart pat).dropLast else dropStart pat
+
 /-- One top-level alternative: a leading `^` and a trailing unescaped `$` anchor it; an
 unanchored start or end matches anything, and `$` also matches before a final newline
-(`dollarRe`). -/
+(`dollarRe`). See `compileAlt_spec`. -/
 def compileAlt (ci : Bool) (pat : Bytes) : Except String Re := do
-  let (startAnchor, p) := match pat with
-    | 94 :: r => (true, r)
-    | r => (false, r)
-  let (endAnchor, p) := if endsWithAnchor p then (true, p.dropLast) else (false, p)
+  let p := altBody pat
   let (r, rest) ← parseAlt ci (4 * p.length + 4) p
   unless rest.isEmpty do throw "regex: unbalanced )"
-  let r := if startAnchor then r else .seq (.star anyByte) r
-  pure (if endAnchor then .seq r dollarRe else .seq r (.star anyByte))
+  let r := if startAnchored pat then r else .seq (.star anyByte) r
+  pure (if endAnchored pat then .seq r dollarRe else .seq r (.star anyByte))
+
+/-- Bytes with a meaning in a regex: `\ ^ $ . | ? * + ( ) [ ] { }`. A pattern without them is a
+literal (`compileRegex_literal`). -/
+def isRegexMeta (c : UInt8) : Bool := b!"\\^$.|?*+()[]{}".contains c
 
 /-- The alternatives, compiled one by one and joined with `alt`. -/
 def compileAlts (ci : Bool) : List Bytes → Except String Re
