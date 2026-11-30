@@ -1,5 +1,5 @@
 import LeanNginx.Route
-import LeanTLS.SHA256
+import LeanNginx.Crypt
 
 /-!
 # HTTP Basic authentication (`auth_basic`, `auth_basic_user_file`)
@@ -33,8 +33,33 @@ def b64Groups : List Nat → Option Bytes
   | [] => some []
   | [_] => none
 
+/-- Base64 decoding, as lenient as nginx's `ngx_decode_base64` (which `auth_basic` uses) and
+no more: trailing `=` are dropped whatever their number, padding may be missing, and the unused
+low bits of the last character are ignored. Like nginx, a length of 1 mod 4 (after the padding)
+is refused (`b64Decode_len_mod4`) and so is any byte outside the alphabet. Stricter than nginx:
+nginx stops at the first `=` and ignores what follows it; here an `=` before other characters is
+refused. Decoding inverts `b64Encode` (`b64Decode_encode`). -/
 def b64Decode (s : Bytes) : Option Bytes :=
   (((s.reverse.dropWhile (· == 61)).reverse).mapM b64Val).bind b64Groups
+
+/-- The base-64 alphabet: `A-Z a-z 0-9 + /` (RFC 4648 §4). -/
+def b64Alphabet : Bytes := b!"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+def b64Char (k : Nat) : UInt8 := b64Alphabet.getD k 61
+
+/-- Base64 encoding with `=` padding (RFC 4648 §4): what a client sends in `Authorization`. -/
+def b64Encode : Bytes → Bytes
+  | x :: y :: z :: r =>
+    let n := x.toNat * 65536 + y.toNat * 256 + z.toNat
+    [b64Char (n / 262144), b64Char (n / 4096 % 64), b64Char (n / 64 % 64), b64Char (n % 64)] ++
+      b64Encode r
+  | [x, y] =>
+    let n := x.toNat * 65536 + y.toNat * 256
+    [b64Char (n / 262144), b64Char (n / 4096 % 64), b64Char (n / 64 % 64), 61]
+  | [x] =>
+    let n := x.toNat * 65536
+    [b64Char (n / 262144), b64Char (n / 4096 % 64), 61, 61]
+  | [] => []
 
 /-! ## Credentials -/
 
@@ -49,90 +74,45 @@ def basicCreds (v : Bytes) : Option (Bytes × Bytes) :=
     else none
   | _ => none
 
-/-- htpasswd lines `user:hash[:comment]`; blank lines and `#` comments are skipped. -/
+/-- htpasswd lines `user:hash[:comment]`; blank lines and `#` comments are skipped. As in nginx
+(`ngx_http_auth_basic_handler`), the hash ends at the first `:` or CR. A line whose user name
+contains a CR is dropped (no client could send it and match). So no user name or hash contains
+`:`, LF or CR (`parseUsers_clean`). -/
 def parseUsers (f : Bytes) : List (Bytes × Bytes) :=
   (splitOnByte 10 f).filterMap fun l =>
     let l := trimWS (stripCR l)
     if l.isEmpty || l.head? == some 35 then none
     else match splitFirst 58 l with
-      | (u, some rest) => some (u, (splitFirst 58 rest).1)
+      | (u, some rest) =>
+        if u.contains 13 then none else some (u, (splitFirst 58 rest).1.takeWhile (· != 13))
       | _ => none
 
-/-! ## SHA-256-crypt (Drepper, "Unix crypt using SHA-256 and SHA-512") -/
+/-! ## SHA-256-crypt (Drepper, "Unix crypt using SHA-256 and SHA-512")
 
-def sha (b : ByteArray) : ByteArray := LeanTLS.SHA256.hash b
+The hashing itself is in `Crypt.lean`. -/
 
-/-- The first `n` bytes of `src` repeated. -/
-def cycleTo (src : ByteArray) (n : Nat) : ByteArray :=
-  if src.size = 0 then .empty else ⟨((List.range n).map fun i => src.get! (i % src.size)).toArray⟩
+theorem cryptAlphabet_eq :
+    cryptAlphabet = b!"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" := by
+  decide +kernel
 
-/-- `src` repeated `k` times. This simple definition is the specification; compiled code runs
-`repeatBFast` instead (`repeatB_eq_fast`). Run as written it would copy the growing result at
-every step (`k² · src.size / 2` bytes in all) on a stack `k` frames deep. -/
-def repeatB (src : ByteArray) : Nat → ByteArray
-  | 0 => .empty
-  | k + 1 => src ++ repeatB src k
+/-- `$5$[rounds=N$]salt$hash` → `(rounds, salt, hash)`.
 
-/-- `acc` followed by `k` copies of `src`. Tail-recursive, and it appends to the one buffer it
-owns, so the work is linear in the size of the result. -/
-def repeatAcc (src : ByteArray) : Nat → ByteArray → ByteArray
-  | 0, acc => acc
-  | k + 1, acc => repeatAcc src k (acc ++ src)
-
-def repeatBFast (src : ByteArray) (k : Nat) : ByteArray := repeatAcc src k .empty
-
-theorem repeatB_comm (src : ByteArray) : ∀ k, src ++ repeatB src k = repeatB src k ++ src
-  | 0 => by simp [repeatB]
-  | k + 1 => by rw [repeatB, ByteArray.append_assoc, ← repeatB_comm src k]
-
-theorem repeatAcc_eq (src : ByteArray) : ∀ k acc, repeatAcc src k acc = acc ++ repeatB src k
-  | 0, acc => by simp [repeatAcc, repeatB]
-  | k + 1, acc => by rw [repeatAcc, repeatAcc_eq src k, repeatB, ByteArray.append_assoc]
-
-/-- The fast repeat computes the specified one; `@[csimp]` makes compiled code use it. -/
-@[csimp] theorem repeatB_eq_fast : @repeatB = @repeatBFast := by
-  funext src k; simp [repeatBFast, repeatAcc_eq]
-
-theorem repeatB_size (src : ByteArray) : ∀ k, (repeatB src k).size = k * src.size
-  | 0 => by simp [repeatB]
-  | k + 1 => by
-    simp [repeatB, ByteArray.size_append, repeatB_size src k, Nat.succ_mul, Nat.add_comm]
-
-/-- For each bit of `n`, least significant first: `b` for a one, `pw` for a zero. -/
-def bitParts (b pw : ByteArray) : Nat → Nat → ByteArray
-  | 0, _ => .empty
-  | fuel + 1, n => if n = 0 then .empty else (if n % 2 = 1 then b else pw) ++ bitParts b pw fuel (n / 2)
-
-def sha256CryptRaw (pw salt : ByteArray) (rounds : Nat) : ByteArray :=
-  let b := sha (pw ++ salt ++ pw)
-  let a := sha (pw ++ salt ++ cycleTo b pw.size ++ bitParts b pw 64 pw.size)
-  let p := cycleTo (sha (repeatB pw pw.size)) pw.size
-  let s := cycleTo (sha (repeatB salt (16 + (a.get! 0).toNat))) salt.size
-  (List.range rounds).foldl (fun c i =>
-    sha ((if i % 2 = 1 then p else c) ++ (if i % 3 = 0 then .empty else s) ++
-         (if i % 7 = 0 then .empty else p) ++ (if i % 2 = 1 then c else p))) a
-
-def cryptAlphabet : Bytes := b!"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-
-def b64From24 (b2 b1 b0 : UInt8) (n : Nat) : Bytes :=
-  let w := b2.toNat * 65536 + b1.toNat * 256 + b0.toNat
-  (List.range n).map fun i => cryptAlphabet.getD (w / 64 ^ i % 64) 0
-
-def cryptEncode256 (c : ByteArray) : Bytes :=
-  let g (i j k : Nat) := b64From24 (c.get! i) (c.get! j) (c.get! k) 4
-  g 0 10 20 ++ g 21 1 11 ++ g 12 22 2 ++ g 3 13 23 ++ g 24 4 14 ++ g 15 25 5 ++ g 6 16 26 ++
-  g 27 7 17 ++ g 18 28 8 ++ g 9 19 29 ++ b64From24 0 (c.get! 31) (c.get! 30) 3
-
-def toBA (b : Bytes) : ByteArray := ⟨b.toArray⟩
-
-/-- `$5$[rounds=N$]salt$hash` → `(rounds, salt, hash)`; salt is cut to 16 bytes, rounds clamped. -/
+Fail-closed, like nginx: nginx compares the stored string with the whole of glibc's
+`crypt(password, stored)`, and glibc writes the rounds it used (clamped to 1000‥999999999, in
+plain decimal) and the salt it used (at most 16 bytes) into that output. A stored hash with
+rounds outside that range or not in canonical decimal (`rounds=10`, `rounds=01000`), or with a
+salt longer than 16 bytes, therefore never matches in nginx, and it is refused here as well
+(`parseCrypt5_bounds`) instead of being clamped or cut. -/
 def parseCrypt5 (h : Bytes) : Option (Nat × Bytes × Bytes) :=
   match splitOnByte 36 h with
   | [[], [53], r, salt, enc] =>
-    if isPrefixB b!"rounds=" r then
-      (parseNat? (r.drop 7)).map fun n => (min 999999999 (max 1000 n), salt.take 16, enc)
+    if isPrefixB b!"rounds=" r && salt.length ≤ 16 then
+      match parseNat? (r.drop 7) with
+      | some n =>
+        if 1000 ≤ n && n ≤ 999999999 && decDigits n == r.drop 7 then some (n, salt, enc) else none
+      | none => none
     else none
-  | [[], [53], salt, enc] => some (5000, salt.take 16, enc)
+  | [[], [53], salt, enc] => if salt.length ≤ 16 then some (5000, salt, enc) else none
   | _ => none
 
 /-- The longest password that is hashed, in bytes. 511 is what libxcrypt accepts (the `crypt`
@@ -153,9 +133,10 @@ def verifyCrypt (h pw : Bytes) : Bool :=
     | some (rounds, salt, enc) => cryptEncode256 (sha256CryptRaw (toBA pw) (toBA salt) rounds) == enc
     | none => false
 
--- Vectors from `openssl passwd -5` (5,000 rounds are too many for the kernel, so these are
--- evaluated at build time rather than proved): short password, salt cut to 16 bytes, password
--- longer than one digest, wrong password.
+-- Vectors from `openssl passwd -5`, evaluated at build time by the compiled code (the kernel
+-- checks Drepper's `rounds=1000` vector, `Spec.verifyCrypt_drepper_rounds1000`; 5,000 rounds are
+-- more than it is worth): short password, 16-byte salt, password longer than one digest, wrong
+-- password.
 #guard verifyCrypt b!"$5$saltstring$5B8vYYiY.CVt1RlTTf8KbXBH3hsxY/GNooZaBBGWEc5" b!"Hello world!"
 #guard verifyCrypt b!"$5$saltstringsaltst$a5C8Ofk71MUIoKve2QuP9FMl.dwNgseF5tR1LGAL7iB" b!"Hello world!"
 #guard verifyCrypt b!"$5$abc$qW8rTLSXKNArKNacA48LAFAdZNWfi84zou2Lg9tY4j3"
@@ -164,24 +145,28 @@ def verifyCrypt (h pw : Bytes) : Bool :=
 -- The longest password accepted, 511 times `a` (hash from glibc/libxcrypt `crypt`), and one byte more.
 #guard verifyCrypt b!"$5$rounds=1000$abc$Ds.3pDoIC42Vj2zijQnxXjRMQBosgjgz4XxSxuL0yJ8" (List.replicate 511 97)
 #guard !verifyCrypt b!"$5$rounds=1000$abc$Ds.3pDoIC42Vj2zijQnxXjRMQBosgjgz4XxSxuL0yJ8" (List.replicate 512 97)
+-- Drepper's vectors with rounds=10 (stored as glibc writes them, `rounds=1000`) and rounds=5000.
+#guard verifyCrypt b!"$5$rounds=1000$roundstoolow$yfvwcWrQ8l/K0DAWyuPMDNHpIVlTQebY9l/gL972bIC"
+  b!"the minimum number is still observed"
+#guard verifyCrypt b!"$5$rounds=5000$toolongsaltstrin$Un/5jzAHMgOGZ5.mWJpuVolil07guHPvOW8mGRcvxa5"
+  b!"This is just a test"
 
 /-! ## The access check -/
 
-/-- Valid credentials for one of `users` in the `Authorization` header. -/
+/-- Valid credentials in the `Authorization` header: like nginx, the password is checked against
+the hash on the *first* line of the user file with the name sent; later lines with the same name
+are never consulted. -/
 def basicOk (users : List (Bytes × Bytes)) (authz : Option Bytes) : Bool :=
   match authz.bind basicCreds with
-  | some (u, p) => users.any fun e => e.1 == u && verifyCrypt e.2 p
+  | some (u, p) =>
+    match users.find? (·.1 == u) with
+    | some e => verifyCrypt e.2 p
+    | none => false
   | none => false
 
 /-- A stored hash no password matches: SHA-256-crypt output is 43 characters, this one is 1.
 `basicOkTimed` checks a password against it when the user name is unknown. -/
 def dummyCrypt : Bytes := b!"$5$lnginx.dummy$*"
-
-theorem b64From24_length (a b c : UInt8) (n : Nat) : (b64From24 a b c n).length = n := by
-  simp [b64From24]
-
-theorem cryptEncode256_length (c : ByteArray) : (cryptEncode256 c).length = 43 := by
-  simp [cryptEncode256, b64From24_length]
 
 theorem verifyCrypt_dummy (pw : Bytes) : verifyCrypt dummyCrypt pw = false := by
   unfold verifyCrypt
@@ -196,14 +181,30 @@ theorem verifyCrypt_dummy (pw : Bytes) : verifyCrypt dummyCrypt pw = false := by
     rw [cryptEncode256_length] at this
     simp at this
 
-/-- `basicOk` as it runs: when no user has the name sent, the password is still hashed (against
-`dummyCrypt`), so a wrong password takes as long for an unknown name as for a known one and the
-answer time does not tell which user names exist. -/
+/-- `verifyCrypt` refuses every password for a stored hash it cannot parse. -/
+theorem verifyCrypt_unparsed (h pw : Bytes) (hp : parseCrypt5 h = none) : verifyCrypt h pw = false := by
+  unfold verifyCrypt; split
+  · rfl
+  · rw [hp]
+
+/-- `basicOk` as it runs, hashing the password even when the answer is already known to be no:
+against `dummyCrypt` (5,000 rounds) when no user has the name sent, or when that user's stored
+hash is not a SHA-256-crypt hash this server accepts. So a wrong password takes about as long for
+an unknown name as for a known one.
+
+What this does **not** give (timing is not modelled, so none of this is proved):
+* A user whose hash has `rounds=N` with `N ≠ 5000` costs `N` rounds instead of 5,000, so the
+  answer time tells that such a user exists. Use the default rounds (`openssl passwd -5`).
+* The work grows with the password length (up to `maxPasswordLen`), as in nginx; a password
+  longer than that is refused at once for every name.
+* SHA-256 and the comparison of the encoded hash (`==` on lists) are not constant time; only
+  the user-name lookup is hidden. -/
 def basicOkTimed (users : List (Bytes × Bytes)) (authz : Option Bytes) : Bool :=
   match authz.bind basicCreds with
   | some (u, p) =>
-    if users.any (·.1 == u) then users.any fun e => e.1 == u && verifyCrypt e.2 p
-    else verifyCrypt dummyCrypt p
+    match users.find? (·.1 == u) with
+    | some e => if (parseCrypt5 e.2).isSome then verifyCrypt e.2 p else verifyCrypt dummyCrypt p
+    | none => verifyCrypt dummyCrypt p
   | none => false
 
 /-- The timed check decides exactly what `basicOk` decides; compiled code runs it. -/
@@ -212,13 +213,19 @@ def basicOkTimed (users : List (Bytes × Bytes)) (authz : Option Bytes) : Bool :
   unfold basicOk basicOkTimed
   split
   · rename_i u p _
-    by_cases hu : users.any (·.1 == u) = true
-    · simp [hu]
-    · simp only [hu, Bool.false_eq_true, ↓reduceIte, verifyCrypt_dummy]
-      simp only [List.any_eq_false, Bool.not_eq_true] at hu ⊢
-      intro e he
-      simp [hu e he]
+    cases users.find? (·.1 == u) with
+    | none => simp [verifyCrypt_dummy]
+    | some e =>
+      cases hp : parseCrypt5 e.2 with
+      | none => simp [verifyCrypt_dummy, verifyCrypt_unparsed _ _ hp]
+      | some _ => simp [hp]
   · rfl
+
+/-- The users of a user file whose stored hash this server will never accept (not `$5$`, or
+outside the bounds of `parseCrypt5`). Nobody can log in as them; the IO shell can report them when
+it loads the file. -/
+def unusableUsers (users : List (Bytes × Bytes)) : List Bytes :=
+  (users.filter fun e => (parseCrypt5 e.2).isNone).map (·.1)
 
 /-- With `auth_basic` on, the request lacks valid credentials. `users path` reads a user file;
 a missing file has no users, so every request is refused. -/
