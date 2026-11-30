@@ -11,6 +11,8 @@ import LeanNginx.Proofs.Serve
 import LeanNginx.Proofs.Misc
 import LeanNginx.Proofs.Wire
 import LeanNginx.Spec
+import LeanNginx.SpecCore
+import LeanNginx.Proofs.Core
 import LeanNginx.Requirements
 import LeanNginx.Proofs.Regex
 import LeanNginx.Regex

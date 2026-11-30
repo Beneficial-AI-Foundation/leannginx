@@ -251,6 +251,15 @@ def serveStatic (l : Location) (eff : Settings) (np : NPath) (query : Option Byt
         | some .dir => .done (.redirect 301 (withQuery (percentEncode (np.uri ++ [47])) query))
         | none => .done (.error 404)
 
+/-- The status of a `try_files … =code` fallback: the code when it is an error status (400–599);
+anything else (not a number, or a status that is not an error, e.g. `=200` or `=301`, which would
+go out without a body or a `Location`) is a configuration error and answers 500, as nginx does
+for a code it cannot parse. -/
+def tryFilesCode (c : Bytes) : Nat :=
+  match parseNat? c with
+  | some n => if 400 ≤ n && n ≤ 599 then n else 500
+  | none => 500
+
 /-- `try_files a b … last`: the first of `a b …` that exists, else `last` (`=code` or a URI).
 Entries are paths, not request targets: after variable expansion they are used as they stand
 (`normalizeDecoded`), never percent-decoded. `$uri` therefore names exactly the path the
@@ -269,7 +278,7 @@ def tryFiles (l : Location) (eff : Settings) (v : Vars) (query : Option Bytes)
   | [] => .done (.error 404)
   | [last] =>
     let e := expand v last
-    if e.head? == some 61 then .done (.error ((parseNat? (e.drop 1)).getD 404))
+    if e.head? == some 61 then .done (.error (tryFilesCode (e.drop 1)))
     else match internalTarget e with
       | some (np, q) => .done (.internal np q)
       | none => .done (.error 500)
