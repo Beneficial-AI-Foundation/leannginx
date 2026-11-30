@@ -11,13 +11,23 @@ matter how long the input is, even for an *ambiguous* operator-written regex suc
 work per byte does not grow with input length, so there is no catastrophic (ReDoS) blow-up.
 
 Supported syntax (the PCRE subset nginx configurations use in practice): literals, `.`, classes
-`[a-z0-9_]`, `[^…]`, `\d \w \s \D \W \S`, escapes, groups `(…)` and `(?:…)`, alternation `|`,
-quantifiers `* + ? {n} {n,} {n,m}` (a lazy `?` suffix is accepted and does not change what is
-matched; a possessive `*+`/`++` suffix is accepted but treated as greedy, so on a pattern like
-`a*+a` it can accept where PCRE would not — operator-visible, not a soundness issue for
-matches), anchors `^` at the start and `$` at the end. `~*` is case-insensitive (ASCII).
-Captures are not available (`$1` in `alias`/`root` is not supported); back-references and
-look-around are rejected with an error.
+`[a-z0-9_]`, `[^…]` (range ends may be escapes, `[!-\]]`), POSIX classes `[[:alpha:]]` (ASCII),
+`\d \w \s \D \W \S`, escapes, groups `(…)` and `(?:…)`, alternation `|`, quantifiers
+`* + ? {n} {n,} {n,m}` (a lazy `?` suffix is accepted and does not change what is matched; a
+possessive `*+`/`++` suffix is accepted but treated as greedy, so on a pattern like `a*+a` it can
+accept where PCRE would not — operator-visible, not a soundness issue for matches), anchors `^`
+at the start and `$` at the end of a top-level alternative. `$` is PCRE's: the end of the URI or
+just before a final newline (`dollarRe`), so `/admin%0A` selects `location ~ ^/admin$` as in
+nginx. `~*` is case-insensitive (ASCII). Captures are not available (`$1` in `alias`/`root` is not
+supported); back-references, look-around, unsupported escapes, `{n,m}` with `m < n`, `{,m}`,
+ranges with a class at an end (`[\w-.]`) and unknown POSIX classes are rejected with an error,
+and so is a pattern that compiles to more than `maxReSize` nodes.
+
+What is proved about the translation (`SpecAuthRegex.lean`): anchors (`regex_anchors`),
+top-level alternation (`regex_alternation`), literal patterns (`regex_literal*`), counted
+repetition (`regex_bounded`, …), the classes (`regex_escape_classes`, `regex_posix_classes`),
+refused escapes, and the size cap. Not proved: that every other construct means what PCRE
+means (checked by vectors), and a bound on the derivative size per byte (argued above).
 -/
 namespace LeanNginx
 

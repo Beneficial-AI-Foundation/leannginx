@@ -6,7 +6,11 @@ import LeanNginx.Crypt
 
 Credentials come from the `Authorization: Basic …` header (RFC 7617). The user file uses nginx's
 htpasswd format, `user:hash` per line; hashes are SHA-256-crypt (`$5$…`, as made by
-`openssl passwd -5`), the scheme glibc's `crypt` — and so nginx on Linux — accepts.
+`openssl passwd -5`), the scheme glibc's `crypt` — and so nginx on Linux — accepts. The hashing
+is in `Crypt.lean`; the kernel checks it on Drepper's `rounds=1000` vector
+(`Spec.verifyCrypt_drepper_rounds1000`). As in nginx, only the first line for a user name counts.
+Other hash formats (`{SHA}`, `$apr1$`, `$1$`, `$6$`, plain text) are never accepted
+(`unusableUsers` lists such users).
 
 `routeAuth` puts the check in front of `route`. Like nginx, a `return` in the server or the selected
 location answers before access checks run.
