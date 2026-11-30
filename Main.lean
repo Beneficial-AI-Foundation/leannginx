@@ -1,4 +1,5 @@
-import LeanNginx
+import LeanNginx.Proxy
+import LeanNginx.Serve
 import LeanTLS.Server
 import Zip.Native.Gzip
 import Std.Async
