@@ -207,6 +207,8 @@ They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `na
 except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compiled checker that
 `bv_decide` uses. Below is the original overview; the requirements file has the full list, and
 [`docs/function-audit.md`](docs/function-audit.md) maps every function to the theorems about it.
+[`docs/coverage.md`](docs/coverage.md) shows how much of nginx's directive reference and of RFC
+9110/9112 is implemented and proved, and what "proved" does and does not mean.
 
 **For all inputs:**
 
