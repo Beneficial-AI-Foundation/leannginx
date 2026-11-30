@@ -48,6 +48,19 @@ def headerVals (hs : List (Bytes × Bytes)) (name : Bytes) : List Bytes :=
 def header? (hs : List (Bytes × Bytes)) (name : Bytes) : Option Bytes :=
   (headerVals hs name).head?
 
+/-- Request fields that may occur at most once. nginx answers 400 ("client sent duplicate header
+line") for a second `Host`, `Authorization`, `If-Modified-Since`, `If-Unmodified-Since`,
+`If-Match`, `If-None-Match`, `If-Range` or `Expect` (`ngx_http_process_unique_header_line`).
+Two `Authorization` or `If-None-Match` fields would otherwise let the server and a front proxy
+read different values. -/
+def singletonFields : List Bytes :=
+  [b!"host", b!"authorization", b!"if-modified-since", b!"if-unmodified-since", b!"if-match",
+   b!"if-none-match", b!"if-range", b!"expect"]
+
+/-- No field of `singletonFields` occurs twice. -/
+def singletonsOk (hs : List (Bytes × Bytes)) : Bool :=
+  singletonFields.all fun n => (headerVals hs n).length ≤ 1
+
 /-- Host characters we accept (letters, digits, `-`, `.`, `_`, and `:`/`[`/`]` for IPv6). -/
 def hostByteOk (c : UInt8) : Bool := isAlpha c || isDigit c || b!"-._:[]".contains c
 
@@ -70,7 +83,8 @@ def hostName (h : Bytes) : Bytes :=
 
 structure Request where
   method : Bytes
-  /-- The request target as sent (nginx `$request_uri`). -/
+  /-- The request target as sent, absolute form included (`Request.originTarget` is nginx's
+  `$request_uri`). -/
   target : Bytes
   /-- Path part of the target (still percent-encoded). -/
   path : Bytes
@@ -84,11 +98,13 @@ structure Request where
   contentLength : Nat
   deriving Repr, Inhabited, DecidableEq
 
-/-- `HTTP/1.0` → 0, `HTTP/1.1` → 1; other versions are 505, garbage is 400. -/
+/-- `HTTP/1.0` → 0, `HTTP/1.1` → 1; `HTTP/1.2` … `HTTP/1.9` are handled as 1.1 (RFC 9110 §2.5: a
+server SHOULD treat a higher minor version of a major version it implements as the highest minor
+it supports; nginx accepts them too); other versions are 505, garbage is 400. -/
 def parseVersion : Bytes → Except Nat Nat
   | [72, 84, 84, 80, 47, a, 46, b] =>
     if a == 49 && b == 48 then .ok 0
-    else if a == 49 && b == 49 then .ok 1
+    else if a == 49 && isDigit b then .ok 1
     else if isDigit a && isDigit b then .error 505
     else .error 400
   | _ => .error 400
@@ -150,6 +166,7 @@ def parseRequest (head : Bytes) : Except Nat Request :=
       | none => .error 400
       | some fields =>
       if !(headerVals fields b!"transfer-encoding").isEmpty then .error 411 else
+      if !singletonsOk fields then .error 400 else
       match parseContentLength fields with
       | .error e => .error e
       | .ok cl =>
@@ -161,6 +178,15 @@ def parseRequest (head : Bytes) : Except Nat Request :=
               contentLength := cl }
       else .error 400
     | _ => .error 400
+
+/-- nginx's `$request_uri`: the path and query as received, in origin form. For an origin-form
+target this is the target itself; for an absolute-form target (`GET http://host/x?y`) the
+scheme and authority are dropped (`/x?y`), so `$request_uri` always starts with `/` and can never
+name another host in a `Location` header. -/
+def Request.originTarget (r : Request) : Bytes :=
+  match r.query with
+  | some q => r.path ++ 63 :: q
+  | none => r.path
 
 /-- Whether an interim `100 Continue` should be sent: only to an HTTP/1.1 client that asked for
 it with `Expect: 100-continue`. RFC 9110 §10.1.1 / RFC 9112 §9.3: a server MUST NOT send 100 to an

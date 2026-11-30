@@ -155,32 +155,12 @@ theorem cleanName_safe (n : Bytes) : ∀ c ∈ cleanName n, c ≠ 0 ∧ c ≠ 10
 theorem resolveRange_bounds (size : Nat) (spec : Bytes) (a b : Nat)
     (h : resolveRange size spec = .part a b) : a ≤ b ∧ b < size := by
   unfold resolveRange at h
-  split at h
-  · cases h
-  · split at h
-    · cases h
-    · split at h
-      · split at h
-        · split at h
-          · split at h
-            · cases h
-            · rename_i hz; cases h
-              simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hz
-              omega
-          · cases h
-        · split at h
-          · cases h
-          · split at h
-            · cases h
-            · rename_i hlt
-              split at h
-              · cases h; omega
-              · split at h
-                · split at h
-                  · cases h
-                  · cases h; omega
-                · cases h
-      · cases h
+  repeat' (first | split at h | (cases h; done))
+  all_goals (cases h)
+  all_goals first
+    | omega
+    | (rename_i hz; simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hz; omega)
+    | (simp_all; omega)
 
 /-! ## Host bytes -/
 

@@ -780,7 +780,7 @@ theorem percentEncodeSeg_relative (b : Bytes) : ∀ c ∈ percentEncodeSeg b, c 
     · rename_i hc
       rcases List.mem_cons.mp hx with rfl | hx
       · simp only [segSafeByte, Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
-        exact ⟨hc.2, hc.1.2⟩
+        exact ⟨hc.1.2, hc.1.1.2⟩
       · exact ih x hx
     · have hex : ∀ n, n < 16 → hexUpper n ≠ 58 ∧ hexUpper n ≠ 47 := by decide +kernel
       have h1 := hex (c.toNat / 16) (by have := c.toNat_lt; omega)
@@ -1214,10 +1214,13 @@ theorem basicOk_sound (users : List (Bytes × Bytes)) (authz : Option Bytes)
     | none => simp [hc] at h
     | some up =>
       obtain ⟨u, p⟩ := up
-      simp only [Option.bind_some, hc, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-      obtain ⟨⟨u', hash⟩, hmem, hu, hv⟩ := h
-      simp only at hu hv
-      exact ⟨v, u, p, hash, rfl, hc, hu ▸ hmem, hv⟩
+      simp only [Option.bind_some, hc] at h
+      cases hf : users.find? (·.1 == u) with
+      | none => simp [hf] at h
+      | some e =>
+        simp only [hf] at h
+        have hu : e.1 = u := by simpa using List.find?_some hf
+        exact ⟨v, u, p, e.2, rfl, hc, hu ▸ List.mem_of_find?_eq_some hf, h⟩
 
 /-- **A password check does a bounded amount of work.** A password longer than `maxPasswordLen`
 (511 bytes, the longest that libxcrypt's `crypt` takes) never matches, whatever the stored hash:
@@ -1232,7 +1235,8 @@ theorem verifyCrypt_long_password (h pw : Bytes) (hl : maxPasswordLen < pw.lengt
 theorem basicOk_long_password (users : List (Bytes × Bytes)) (v u p : Bytes)
     (hc : basicCreds v = some (u, p)) (hl : maxPasswordLen < p.length) :
     basicOk users (some v) = false := by
-  simp [basicOk, hc, verifyCrypt_long_password _ p hl]
+  simp only [basicOk, Option.bind_some, hc, verifyCrypt_long_password _ p hl]
+  split <;> rfl
 
 /-- For every password that does get hashed, the one input of SHA-256-crypt that grows
 quadratically (the password repeated once per byte of itself, hashed into its "P" digest) is
@@ -1634,9 +1638,10 @@ theorem wants100_only_http11 (r : Request) (h : r.wants100Continue = true) : r.m
   simp only [Bool.and_eq_true, beq_iff_eq] at h
   exact h.1
 
-/-- **Every 405 carries `Allow`** (RFC 9110 §15.5.6): the shell adds `errorExtraHeaders` to each
-error response, and for 405 that list contains `Allow: GET, HEAD` (the methods a static location
-serves), whatever the configuration. -/
+/-- **Every 405 carries `Allow`** (RFC 9110 §15.5.6): `serveRequest` adds `errorExtraHeaders` to
+each error answer, also to an `error_page` answer for the error (`serveRequest_405_allow`,
+`serveRequest_errorPage_headers` in `SpecServe.lean`), and for 405 that list contains
+`Allow: GET, HEAD` (the methods a static location serves), whatever the configuration. -/
 theorem errorExtraHeaders_405 (eff : Settings) :
     (b!"Allow", b!"GET, HEAD") ∈ errorExtraHeaders eff 405 := by
   simp [errorExtraHeaders]

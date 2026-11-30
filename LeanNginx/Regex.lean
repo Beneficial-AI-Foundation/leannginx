@@ -11,13 +11,24 @@ matter how long the input is, even for an *ambiguous* operator-written regex suc
 work per byte does not grow with input length, so there is no catastrophic (ReDoS) blow-up.
 
 Supported syntax (the PCRE subset nginx configurations use in practice): literals, `.`, classes
-`[a-z0-9_]`, `[^…]`, `\d \w \s \D \W \S`, escapes, groups `(…)` and `(?:…)`, alternation `|`,
-quantifiers `* + ? {n} {n,} {n,m}` (a lazy `?` suffix is accepted and does not change what is
-matched; a possessive `*+`/`++` suffix is accepted but treated as greedy, so on a pattern like
-`a*+a` it can accept where PCRE would not — operator-visible, not a soundness issue for
-matches), anchors `^` at the start and `$` at the end. `~*` is case-insensitive (ASCII).
-Captures are not available (`$1` in `alias`/`root` is not supported); back-references and
-look-around are rejected with an error.
+`[a-z0-9_]`, `[^…]` (range ends may be escapes, `[!-\]]`), POSIX classes `[[:alpha:]]` (ASCII),
+`\d \w \s \D \W \S`, escapes, groups `(…)` and `(?:…)`, alternation `|`, quantifiers
+`* + ? {n} {n,} {n,m}` (a lazy `?` suffix is accepted and does not change what is matched; a
+possessive `*+`/`++` suffix is accepted but treated as greedy, so on a pattern like `a*+a` it can
+accept where PCRE would not — operator-visible, not a soundness issue for matches), anchors `^`
+at the start and `$` at the end of a top-level alternative. `$` is PCRE's: the end of the URI or
+just before a final newline (`dollarRe`), so `/admin%0A` selects `location ~ ^/admin$` as in
+nginx. `~*` is case-insensitive (ASCII). Captures are not available (`$1` in `alias`/`root` is not
+supported); back-references, look-around, unsupported escapes, `{n,m}` with `m < n`, `{,m}`,
+ranges with a class at an end (`[\w-.]`) and unknown POSIX classes are rejected with an error,
+and so is a pattern that compiles to more than `maxReSize` nodes.
+
+What is proved about the translation (`SpecAuthRegex.lean`): anchors (`regex_anchors`),
+top-level alternation (`regex_alternation`), literal patterns (`regex_literal*`), counted
+repetition (`regex_bounded`, …), the classes (`regex_escape_classes`, `regex_posix_classes`),
+case-insensitivity of `~*` (`regex_ci_lower`), refused escapes, the size cap, and a one-step
+derivative size bound (`regex_deriv_size`). Not proved: that every other construct means what PCRE
+means (checked by vectors), and a bound on the derivative size per byte (argued above).
 -/
 namespace LeanNginx
 
@@ -128,6 +139,21 @@ def Re.matchB (r : Re) : Bytes → Bool
   | [] => r.nullable
   | x :: s => (r.deriv x).matchB s
 
+/-- The number of nodes of a regex. -/
+def Re.size : Re → Nat
+  | .none => 1
+  | .eps => 1
+  | .cls _ => 1
+  | .seq a b => a.size + b.size + 1
+  | .alt a b => a.size + b.size + 1
+  | .star a => a.size + 1
+
+/-- The largest compiled regex accepted (in `Re.size` nodes). Counted repetition multiplies the
+size of what it repeats, so `((a{255}){255}){255}` would otherwise compile to 16 million nodes;
+a bigger regex is a configuration error (`compileRegex_size`). Realistic `location` regexes are
+a few hundred nodes. -/
+def maxReSize : Nat := 10000
+
 /-! ## Parsing -/
 
 def rng (a b : UInt8) : UInt8 × UInt8 := (a, b)
@@ -167,40 +193,109 @@ escapes (`escRanges`) are supported; any other escaped byte is that byte. -/
 def escUnsupported (c : UInt8) : Bool :=
   (isAlpha c || isDigit c) && !(c == 110 || c == 116 || c == 114)
 
-/-- Body of `[...]` after `[` (and `^`): ranges and the rest after `]`. -/
-def parseClassBody : Nat → Bytes → List (UInt8 × UInt8) → Except String (List (UInt8 × UInt8) × Bytes)
-  | 0, _, _ => .error "regex: character class too long"
-  | _, [], _ => .error "regex: missing ]"
-  | fuel + 1, 93 :: rest, acc => if acc.isEmpty then parseClassBody fuel rest (acc ++ [rng 93 93]) else .ok (acc, rest)
-  | fuel + 1, 92 :: c :: rest, acc =>
+/-- POSIX classes `[:name:]` (inside `[...]`), with their ASCII meaning in PCRE2 (no UCP). -/
+def posixClass (name : Bytes) : Option (List (UInt8 × UInt8)) :=
+  if name == b!"alpha" then some [rng 65 90, rng 97 122]
+  else if name == b!"digit" then some digitR
+  else if name == b!"alnum" then some [rng 48 57, rng 65 90, rng 97 122]
+  else if name == b!"upper" then some [rng 65 90]
+  else if name == b!"lower" then some [rng 97 122]
+  else if name == b!"space" then some spaceR
+  else if name == b!"blank" then some [rng 9 9, rng 32 32]
+  else if name == b!"punct" then some [rng 33 47, rng 58 64, rng 91 96, rng 123 126]
+  else if name == b!"xdigit" then some [rng 48 57, rng 65 70, rng 97 102]
+  else if name == b!"word" then some wordR
+  else if name == b!"cntrl" then some [rng 0 31, rng 127 127]
+  else if name == b!"graph" then some [rng 33 126]
+  else if name == b!"print" then some [rng 32 126]
+  else if name == b!"ascii" then some [rng 0 127]
+  else none
+
+/-- One element of a `[...]` class: a single byte, or a set (`\d`, `[:alpha:]`). -/
+inductive ClassItem where
+  | byte (b : UInt8)
+  | set (rs : List (UInt8 × UInt8))
+
+/-- Read one class element. `[:name:]` must be a known POSIX class (a negated `[:^name:]`, an
+unknown name or a missing `:]` is an error, where PCRE would sometimes read the `[` as a
+literal); `[.` and `[=` (collating elements, which PCRE refuses too) are errors. -/
+def classAtom : Bytes → Except String (ClassItem × Bytes)
+  | [] => .error "regex: missing ]"
+  | [92] => .error "regex: missing ]"
+  | 92 :: c :: rest =>
     match escRanges c with
-    | some (false, rs) => parseClassBody fuel rest (acc ++ rs)
+    | some (false, rs) => .ok (.set rs, rest)
     | some (true, _) => .error "regex: negated escapes inside [...] are not supported"
     | none =>
       if escUnsupported c then .error "regex: unsupported escape"
-      else parseClassBody fuel rest (acc ++ [rng (escLiteral c) (escLiteral c)])
-  | fuel + 1, a :: 45 :: b :: rest, acc =>
-    if b == 93 then parseClassBody fuel (45 :: b :: rest) (acc ++ [rng a a])
-    else if a ≤ b then parseClassBody fuel rest (acc ++ [rng a b])
-    else .error "regex: invalid range in [...]"
-  | fuel + 1, c :: rest, acc => parseClassBody fuel rest (acc ++ [rng c c])
+      else .ok (.byte (escLiteral c), rest)
+  | 91 :: 58 :: rest =>
+    match splitFirst 58 rest with
+    | (name, some (93 :: r)) =>
+      match posixClass name with
+      | some rs => .ok (.set rs, r)
+      | none => .error "regex: unknown POSIX class [:name:]"
+    | _ => .error "regex: [: without :] inside [...]"
+  | 91 :: 46 :: _ => .error "regex: POSIX collating elements [. .] are not supported"
+  | 91 :: 61 :: _ => .error "regex: POSIX equivalence classes [= =] are not supported"
+  | c :: rest => .ok (.byte c, rest)
+
+/-- Body of `[...]` after `[` (and `^`): ranges and the rest after `]`. `first` is true for the
+first element, where `]` is a literal (`[]a]`). A range runs between two single bytes, either of
+which may be an escape (`[!-\]]`, `[\]-a]`, as in PCRE); a range with a set at either end
+(`[a-\d]`, `[\w-.]`) is an error, as in PCRE2. A `-` first or last is literal. -/
+def parseClassBody : Nat → Bool → Bytes → List (UInt8 × UInt8) →
+    Except String (List (UInt8 × UInt8) × Bytes)
+  | 0, _, _, _ => .error "regex: character class too long"
+  | _, _, [], _ => .error "regex: missing ]"
+  | fuel + 1, first, c :: s, acc =>
+    if c == 93 && !first then .ok (acc, s) else
+    match classAtom (c :: s) with
+    | .error e => .error e
+    | .ok (.byte a, 45 :: r') =>
+      match r' with
+      | [] => .error "regex: missing ]"
+      | 93 :: _ => parseClassBody fuel false (45 :: r') (acc ++ [rng a a])
+      | _ =>
+        match classAtom r' with
+        | .error e => .error e
+        | .ok (.byte b, r'') =>
+          if a ≤ b then parseClassBody fuel false r'' (acc ++ [rng a b])
+          else .error "regex: invalid range in [...]"
+        | .ok (.set _, _) => .error "regex: invalid range in [...]"
+    | .ok (.byte a, r) => parseClassBody fuel false r (acc ++ [rng a a])
+    | .ok (.set rs, 45 :: r') =>
+      match r' with
+      | 93 :: _ => parseClassBody fuel false (45 :: r') (acc ++ rs)
+      | _ => .error "regex: invalid range in [...]"
+    | .ok (.set rs, r) => parseClassBody fuel false r (acc ++ rs)
 
 def digitsPrefix : Bytes → Bytes × Bytes
   | c :: rest => if isDigit c then let (d, r) := digitsPrefix rest; (c :: d, r) else ([], c :: rest)
   | [] => ([], [])
 
-/-- `{n}`, `{n,}`, `{n,m}` after `{`: `some ((n, m?), rest)`; `none` if it is not a quantifier. -/
-def parseBraces (s : Bytes) : Option ((Nat × Option Nat) × Bytes) :=
+/-- `{n}`, `{n,}`, `{n,m}` after `{`: `.ok (some ((n, m?), rest))`; `.ok none` if it is not a
+quantifier (then `{` is a literal, as in PCRE). Errors, as in PCRE: `{n,m}` with `m < n`, and a
+count of more than 18 digits. `{,m}` is an error too: PCRE2 10.43 and later read it as `{0,m}`,
+earlier versions as literal text, so its meaning depends on the nginx build. -/
+def parseBraces (s : Bytes) : Except String (Option ((Nat × Option Nat) × Bytes)) :=
   let (d1, r1) := digitsPrefix s
+  if d1.length > 18 then .error "regex: number too big in {} quantifier" else
   match parseNat? d1, r1 with
-  | some n, 125 :: r => some ((n, some n), r)
-  | some n, 44 :: 125 :: r => some ((n, none), r)
+  | some n, 125 :: r => .ok (some ((n, some n), r))
+  | some n, 44 :: 125 :: r => .ok (some ((n, none), r))
   | some n, 44 :: r2 =>
     let (d2, r3) := digitsPrefix r2
+    if d2.length > 18 then .error "regex: number too big in {} quantifier" else
     match parseNat? d2, r3 with
-    | some m, 125 :: r => if n ≤ m then some ((n, some m), r) else none
-    | _, _ => none
-  | _, _ => none
+    | some m, 125 :: r =>
+      if n ≤ m then .ok (some ((n, some m), r)) else .error "regex: numbers out of order in {} quantifier"
+    | _, _ => .ok none
+  | none, 44 :: r2 =>
+    match parseNat? (digitsPrefix r2).1, (digitsPrefix r2).2 with
+    | some _, 125 :: _ => .error "regex: {,m} differs between PCRE versions; write {0,m}"
+    | _, _ => .ok none
+  | _, _ => .ok none
 
 def repeatRe (a : Re) : Nat → Re
   | 0 => .eps
@@ -222,10 +317,12 @@ def parseQuant (a : Re) : Bytes → Except String (Re × Bytes)
   | 63 :: rest => .ok (.alt a .eps, skipLazy rest)
   | 123 :: rest =>
     match parseBraces rest with
-    | some ((n, m), r) =>
+    | .error e => .error e
+    | .ok (some ((n, m), r)) =>
       if n > 255 || (m.getD n) > 255 then .error "regex: repetition count too large (max 255)"
+      else if maxReSize < (m.getD n + 1) * (a.size + 3) then .error "regex: too large after repetition"
       else .ok (boundedRe a n m, skipLazy r)
-    | none => .ok (a, 123 :: rest)
+    | .ok none => .ok (a, 123 :: rest)
   | s => .ok (a, s)
 where
   skipLazy : Bytes → Bytes
@@ -273,7 +370,7 @@ def parseAtom (ci : Bool) : Nat → Bytes → Except String (Re × Bytes)
       let (neg, r) := match rest with
         | 94 :: r => (true, r)
         | r => (false, r)
-      match parseClassBody 4096 r [] with
+      match parseClassBody 4096 true r [] with
       | .ok (rs, r') => pure (mkCls ci neg rs, r')
       | .error e => .error e
     else if c == 46 then pure (dotRe, rest)
@@ -293,44 +390,81 @@ def parseAtom (ci : Bool) : Nat → Bytes → Except String (Re × Bytes)
 end
 
 /-- Split a pattern at its top-level `|`: those outside a group, a `[...]` class and an escape.
-`classStart` is true right after `[` or `[^`, where a `]` is a literal (`[]a]`). -/
-def splitTopAlts (p : Bytes) : List Bytes := go p 0 false false [] []
+`classStart` is true right after `[` or `[^`, where a `]` is a literal (`[]a]`); `posix` is true
+inside a `[:name:]` (or `[.x.]`, `[=x=]`) within a class, whose `]` does not end the class. -/
+def splitTopAlts (p : Bytes) : List Bytes := go p 0 false false false [] []
 where
-  /-- `go rest depth inClass classStart cur done`: `cur` is the current alternative, reversed;
-  `done` the finished ones, reversed. -/
-  go : Bytes → Nat → Bool → Bool → Bytes → List Bytes → List Bytes
-    | [], _, _, _, cur, done => (cur.reverse :: done).reverse
-    | 92 :: c :: rest, d, cls, _, cur, done => go rest d cls false (c :: 92 :: cur) done
-    | c :: rest, d, true, start, cur, done =>
-      if c == 94 && start && cur.head? == some 91 then go rest d true true (c :: cur) done
-      else go rest d (start || c != 93) false (c :: cur) done
-    | 91 :: rest, d, false, _, cur, done => go rest d true true (91 :: cur) done
-    | 40 :: rest, d, false, _, cur, done => go rest (d + 1) false false (40 :: cur) done
-    | 41 :: rest, d, false, _, cur, done => go rest (d - 1) false false (41 :: cur) done
-    | 124 :: rest, 0, false, _, cur, done => go rest 0 false false [] (cur.reverse :: done)
-    | c :: rest, d, false, _, cur, done => go rest d false false (c :: cur) done
+  /-- `go rest depth inClass classStart posix cur done`: `cur` is the current alternative,
+  reversed; `done` the finished ones, reversed. -/
+  go : Bytes → Nat → Bool → Bool → Bool → Bytes → List Bytes → List Bytes
+    | [], _, _, _, _, cur, done => (cur.reverse :: done).reverse
+    | 93 :: rest, d, true, _, true, cur, done => go rest d true false false (93 :: cur) done
+    | c :: rest, d, true, _, true, cur, done => go rest d true false true (c :: cur) done
+    | 92 :: c :: rest, d, cls, _, _, cur, done => go rest d cls false false (c :: 92 :: cur) done
+    | 91 :: 58 :: rest, d, true, _, _, cur, done => go rest d true false true (58 :: 91 :: cur) done
+    | 91 :: 46 :: rest, d, true, _, _, cur, done => go rest d true false true (46 :: 91 :: cur) done
+    | 91 :: 61 :: rest, d, true, _, _, cur, done => go rest d true false true (61 :: 91 :: cur) done
+    | c :: rest, d, true, start, _, cur, done =>
+      if c == 94 && start && cur.head? == some 91 then go rest d true true false (c :: cur) done
+      else go rest d (start || c != 93) false false (c :: cur) done
+    | 91 :: rest, d, false, _, _, cur, done => go rest d true true false (91 :: cur) done
+    | 40 :: rest, d, false, _, _, cur, done => go rest (d + 1) false false false (40 :: cur) done
+    | 41 :: rest, d, false, _, _, cur, done => go rest (d - 1) false false false (41 :: cur) done
+    | 124 :: rest, 0, false, _, _, cur, done => go rest 0 false false false [] (cur.reverse :: done)
+    | c :: rest, d, false, _, _, cur, done => go rest d false false false (c :: cur) done
+
+/-- PCRE's `$` (without `DOLLAR_ENDONLY`, as nginx compiles it): the end of the subject, or just
+before a newline that is its last byte. -/
+def dollarRe : Re := .alt .eps (.cls { neg := false, ranges := [rng 10 10] })
+
+/-- The pattern ends with a `$` that is not escaped (preceded by an even number of `\`). -/
+def endsWithAnchor (p : Bytes) : Bool :=
+  p.getLast? == some 36 && (p.dropLast.reverse.takeWhile (· == 92)).length % 2 == 0
+
+/-- A top-level alternative starts with `^`. -/
+def startAnchored (pat : Bytes) : Bool := pat.head? == some 94
+
+/-- The alternative without a leading `^`. -/
+def dropStart (pat : Bytes) : Bytes :=
+  match pat with
+  | 94 :: r => r
+  | r => r
+
+/-- A top-level alternative ends with an unescaped `$` (after its `^`, if any). -/
+def endAnchored (pat : Bytes) : Bool := endsWithAnchor (dropStart pat)
+
+/-- The body of a top-level alternative: without its `^` and `$` anchors. -/
+def altBody (pat : Bytes) : Bytes :=
+  if endAnchored pat then (dropStart pat).dropLast else dropStart pat
 
 /-- One top-level alternative: a leading `^` and a trailing unescaped `$` anchor it; an
-unanchored end matches anything. -/
+unanchored start or end matches anything, and `$` also matches before a final newline
+(`dollarRe`). See `compileAlt_spec`. -/
 def compileAlt (ci : Bool) (pat : Bytes) : Except String Re := do
-  let (startAnchor, p) := match pat with
-    | 94 :: r => (true, r)
-    | r => (false, r)
-  let (endAnchor, p) :=
-    if p.getLast? == some 36 && (p.dropLast.getLast? != some 92) then (true, p.dropLast) else (false, p)
+  let p := altBody pat
   let (r, rest) ← parseAlt ci (4 * p.length + 4) p
   unless rest.isEmpty do throw "regex: unbalanced )"
-  let r := if startAnchor then r else .seq (.star anyByte) r
-  pure (if endAnchor then r else .seq r (.star anyByte))
+  let r := if startAnchored pat then r else .seq (.star anyByte) r
+  pure (if endAnchored pat then .seq r dollarRe else .seq r (.star anyByte))
+
+/-- Bytes with a meaning in a regex: `\ ^ $ . | ? * + ( ) [ ] { }`. A pattern without them is a
+literal (`compileRegex_literal`). -/
+def isRegexMeta (c : UInt8) : Bool := b!"\\^$.|?*+()[]{}".contains c
+
+/-- The alternatives, compiled one by one and joined with `alt`. -/
+def compileAlts (ci : Bool) : List Bytes → Except String Re
+  | [] => .ok .none
+  | [a] => compileAlt ci a
+  | a :: rest => do pure (Re.alt (← compileAlt ci a) (← compileAlts ci rest))
 
 /-- Compile an nginx regex to a whole-URI matcher. Like PCRE, `^` and `$` belong to the
 top-level alternative they are written in: `^/private|\.bak` matches a URI that starts with
 `/private` *or* contains `.bak` anywhere (anchoring the whole alternation instead would make a
-`deny` location silently miss `/x/file.bak`). -/
+`deny` location silently miss `/x/file.bak`). A result of more than `maxReSize` nodes is an
+error. -/
 def compileRegex (ci : Bool) (pat : Bytes) : Except String Re := do
-  match splitTopAlts pat with
-  | [] => compileAlt ci pat
-  | a :: rest => rest.foldlM (fun acc b => do pure (Re.alt acc (← compileAlt ci b))) (← compileAlt ci a)
+  let r ← compileAlts ci (splitTopAlts pat)
+  if maxReSize < r.size then throw "regex: too large" else pure r
 
 /-- Does the URI match the compiled location regex? -/
 def regexMatches (r : Re) (uri : Bytes) : Bool := r.matchB uri
