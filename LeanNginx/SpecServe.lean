@@ -200,6 +200,39 @@ theorem serveRequest_errorPage_headers (h : HttpConf) (port : Nat) (req : Reques
 theorem errorExtraHeaders_401 (eff : Settings) : errorExtraHeaders eff 401 = authChallenge eff := by
   simp [errorExtraHeaders]
 
+
+/-- A server for the loop vectors: `/s/` needs a password and has `error_page 401 /e.html`;
+`/p/` has `error_page 405 /e.html`; `= /e.html` is public; `/c/` falls back to `$uri` itself
+(`try_files /nope $uri`, an internal-redirect cycle). -/
+def tLoopServer : Server :=
+  { listens := [⟨none, 80, false, false⟩], s := { root := some b!"/w" },
+    locations := [
+      { kind := .pre, uri := b!"/s/",
+        s := { authBasic := some (some b!"r"), errorPages := some [(401, b!"/e.html")] } },
+      { kind := .pre, uri := b!"/p/", s := { errorPages := some [(405, b!"/e.html")] } },
+      { kind := .exact, uri := b!"/e.html" },
+      { kind := .pre, uri := b!"/c/", tryFiles := some [b!"/nope", b!"$uri"] }] }
+
+def tLoopHttp : HttpConf := { servers := [tLoopServer] }
+
+def tLoopFs (p : Bytes) : Option Kind := if p == b!"/w/e.html" then some (.file 3 0) else none
+
+def tLoop (m path : Bytes) : Final :=
+  (serveRequest tLoopHttp 80 (tReq m path) (fun _ => tVars) (fun _ => [])).run tLoopFs
+
+/-- Loop vectors: a 401 answered by its `error_page` file keeps the `WWW-Authenticate`
+challenge; a 405 answered by its `error_page` file (as GET) keeps `Allow`; a `try_files`
+fallback to itself ends in `.cycle` after `maxHops` hops. -/
+theorem vector_serve_loop :
+    (match tLoop b!"GET" b!"/s/x" with
+      | .file p _ _ _ (some (c, ex)) => (p, c, ex) | _ => ([], 0, [])) =
+      (b!"/w/e.html", 401, [(b!"WWW-Authenticate", b!"Basic realm=\"r\"")]) ∧
+    (match tLoop b!"POST" b!"/p/x" with
+      | .file p _ _ _ (some (c, ex)) => (p, c, ex) | _ => ([], 0, [])) =
+      (b!"/w/e.html", 405, [(b!"Allow", b!"GET, HEAD")]) ∧
+    (match tLoop b!"GET" b!"/c/x" with | .cycle u => u | _ => []) = b!"/c/x" := by
+  decide +kernel
+
 /-! ## 2. File answers (nginx-tests: `http_error_page.t`, `gzip.t`) -/
 
 /-- **An `error_page` file is sent with the error's status and headers.** Its head has the error's
