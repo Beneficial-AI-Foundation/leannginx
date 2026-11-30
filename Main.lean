@@ -554,7 +554,7 @@ def handle (env : Env) (port : Nat) (peer : String) (c : Link) (req : Request)
   for _ in [0:10] do
     let l := (selectLocation sv.locations np.uri).getD defaultLocation
     let eff := effective env.http sv l
-    let vars : Vars := { uri := np.uri, requestUri := req.target, args := query.getD [],
+    let vars : Vars := { uri := np.uri, requestUri := req.originTarget, args := query.getD [],
                          host, method, remoteAddr := ofStr peer, serverPort := decDigits port,
                          scheme := c.scheme, serverName := sv.primaryName }
     let addH (code : Nat) := if addHeaderCodes.contains code then eff.addHeaders.getD [] else []
