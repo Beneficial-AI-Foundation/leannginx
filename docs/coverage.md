@@ -73,7 +73,8 @@ CONNECT, PUT) or spec authors. Of the 160 that apply to an origin server and rev
 | implemented, not proved | 62 | 24 | 86 (54%) |
 | not implemented (incl. partial) | 19 | 7 | 26 (16%) |
 
-The largest gaps: chunked request bodies (refused with 411), If-Match/If-Unmodified-Since, the
+[`gaps.md`](gaps.md) explains the 26 in plain words, grouped by what they affect. The largest
+gaps: chunked request bodies (refused with 411), If-Match/If-Unmodified-Since, the
 `https` authority check against the certificate (RFC 9110 §7.4), `Via`/`Max-Forwards` and loop
 protection on the proxy. The classification was made with an AI assistant and is one reading of
 the RFCs; see [`rfc-coverage.md`](rfc-coverage.md) for every statement and its evidence.
