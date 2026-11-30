@@ -23,23 +23,29 @@ That excludes path traversal, including nginx's well-known `alias` off-by-slash 
 
 ## The contract
 
-[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 26
+[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 33
 requirements in a few pages. Each is a plain sentence with its source (RFC section, nginx
 documentation, CWE), followed by the exact Lean statement, written out in full and proved by
-the specification in `Spec.lean`. The file also lists, just as explicitly, what is **outside**
-the contract (the IO shell, the file-system model, features that are refused rather than
-implemented).
+the specification (the `LeanNginx/Spec*.lean` files). The file also lists, just as explicitly,
+what is **outside** the contract (the IO shell, the file-system model, features that are refused
+rather than implemented).
 
 | | Requirement |
 |---|---|
-| R1–R2 | A request is accepted only if well-formed and unambiguously framed; nothing a client sends can start a new line |
-| R3 | A path is decoded exactly once, into safe segments; `$uri` is stable and same-origin |
-| R4–R6 | The location is chosen in nginx's order; exact wins; the regex matcher is exact |
+| R1–R2 | A request is accepted only if well-formed and unambiguously framed (no duplicate `Host`/`Authorization`, exactly one `Host` in HTTP/1.1); nothing a client sends can start a new line |
+| R3 | A path is decoded exactly once, into safe segments; `$uri` is stable and same-origin; normalisation is faithful |
+| R4–R6 | The location is chosen in nginx's order (`^~` beats regexes); exact wins; the regex matcher is exact, and the PCRE translation is proved for anchors (PCRE's `$`), alternation, literals, `~*`, classes; every regex has at most 10,000 nodes |
 | R7–R13 | No path traversal; files outside the tree cannot change the answer; `root`, `alias`, `autoindex`, `try_files` and internal redirects do what the nginx docs say |
-| R14–R16 | A file is served only by the location whose `auth_basic` passed; no content without access; credentials checked with bounded work |
+| R14–R16 | A file is served only by the location whose `auth_basic` passed; no content without access; credentials accepted *exactly* by nginx's rule (first user-file line wins, glibc's rounds bounds), SHA-256-crypt checked by the kernel on Drepper's vector, bounded work |
 | R17 | The upstream gets the routed path, and no CR/LF/space can reach its request line |
-| R18–R23 | No response splitting; every response says where it ends (1xx/204/304 without a body, 416 with `Content-Length: 0`); ranges inside the file; 304 rules; gzip lossless; listings inert |
-| R24–R26 | Server blocks chosen as nginx does (exact, then longest wildcard); `$server_name` from the configuration; small RFC MUSTs |
+| R18–R23 | No response splitting; every response says where it ends (1xx/204/304 without a body, 416 with `Content-Length: 0`), routing errors are 4xx/5xx; ranges inside the file, 206 with the right `Content-Range`; 304 rules; gzip lossless and refused for `gzip;q=0`; listings inert |
+| R24–R26 | Server blocks chosen as nginx does (exact, then longest wildcard, then `default_server`); `$server_name` from the configuration and `$request_uri` always origin-form; small RFC MUSTs |
+| R27–R28 | The configuration means what its text says (`auth_basic` from the nearest block, servers and locations in text order, no duplicate locations, quoted strings decoded as nginx does); `nginx -t` accepts only what is implemented or a listed no-op, and refuses `allow`, `deny`, `if`, … instead of ignoring them |
+| R29 | `auth_basic` and confinement hold for the whole answer, across index files, `try_files` and `error_page` (at most 10 hops) |
+| R30 | Request framing matches a front proxy's (no desync); keep-alive decided in one place and announced truthfully |
+| R31 | Proxy heads are unambiguous both ways: one `Host`, one `Content-Length`, no hop-by-hop fields, no 1xx relayed, chunked bodies decoded exactly, counted bodies relayed exactly |
+| R32 | Error answers keep `Allow`/`WWW-Authenticate` through `error_page`; access and error log lines cannot be forged |
+| R33 | A `Location` comes only from `return` or the directory slash redirect, and is never `//other-host` |
 
 Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
 CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors
@@ -47,6 +53,29 @@ applied to the whole alternation (`^/private|\.bak` missed `/x/file.bak`), `$ser
 taken from the client's `Host`, `return 204 "x"` sending a body (and a 416 without
 `Content-Length`) on keep-alive connections, and the first instead of the longest wildcard
 `server_name` winning.
+
+A second review (30 November 2026) restated every function of the pure layer against nginx's
+behaviour and moved the remaining decisions out of `Main.lean` (R27–R33). It found and fixed:
+
+- quoted strings in `nginx.conf` dropped the backslash of unknown escapes, so
+  `location ~ "^/admin/\d+"` became `^/admin/d+` and its `auth_basic` never applied (fail-open);
+- a second `location /a` was accepted and shadowed the first one's `auth_basic`;
+- `$request_uri` kept the absolute form (`GET http://evil.com/x`), an open redirect through
+  `return 301 https://$server_name$request_uri`;
+- `Accept-Encoding: gzip;q=0` was ignored;
+- regex `$` matched only at the very end, while nginx (PCRE) also matches before a final newline:
+  `GET /admin%0A` skipped `location ~ ^/admin$` and its `auth_basic` (fail-open against nginx);
+- POSIX classes (`[[:digit:]]`) were misparsed as a set plus a literal `]`;
+- `try_files … =code` could take its status from the request (`=$args`); it is now a literal
+  400–599;
+- `error_page` answers lost the error's `Allow` and `WWW-Authenticate` headers;
+- chunked upstream bodies were relayed raw, and 1xx upstream answers were relayed unfiltered;
+- a 502 was appended after an upstream response head had already been sent;
+- there was no upstream connect timeout;
+- `add_header` was missing on proxied responses;
+- the redirection-cycle error message wrote decoded CR/LF into the error log;
+- a user listed twice in the user file was not checked against its first line, as nginx does;
+- `keepalive_timeout 0` still sent `Connection: keep-alive`.
 
 > ⚠ **Research code.** It is meant for local development and demos, not as an internet-facing
 > replacement for nginx. See [Not done yet](#not-done-yet).
@@ -121,7 +150,7 @@ To install it, copy the binary somewhere on your `PATH`, for example
 | `location` | `=` exact, `^~`, prefix, `~` and `~*` regex; nginx's order (exact, longest prefix, first matching regex unless the prefix is `^~`). `root`, `alias`, `index`, `autoindex`, `try_files` (incl. `=404`, `$uri/`, fallback URI), `return code [text\|URL]` (incl. `444`), `proxy_pass http://…`, `add_header`, `error_page` |
 | HTTPS | `listen … ssl`, `ssl_certificate`, `ssl_certificate_key` (ECDSA P-256 or RSA, PEM), SNI picks the server's certificate, TLS 1.3 with ChaCha20-Poly1305 and X25519/P-256, `$scheme`, nginx's 400 for plain HTTP on a TLS port. `ssl_protocols`, `ssl_ciphers`, `ssl_session_*` are accepted and ignored |
 | gzip | `gzip`, `gzip_types` (`text/html` always, `*` for all), `gzip_min_length`, `gzip_comp_level`, `gzip_vary`; weak ETags for compressed responses, never for ranges |
-| Regex | literals, `.`, `[…]`, `[^…]`, `\d \w \s \D \W \S`, groups, `(?:…)`, `\|`, `* + ? {n} {n,} {n,m}`, `^`, `$`; `~*` folds ASCII case |
+| Regex | literals, `.`, `[…]`, `[^…]`, POSIX classes `[[:digit:]]`, `\d \w \s \D \W \S`, groups, `(?:…)`, `\|`, `* + ? {n} {n,} {n,m}`, `^`, `$` (also before a final newline, as in PCRE); `~*` folds ASCII case; unsupported escapes are refused |
 | Variables | `$uri`, `$document_uri`, `$request_uri`, `$args`, `$query_string`, `$is_args`, `$host`, `$server_name`, `$request_method`, `$remote_addr`, `$server_port`, `$scheme`, also as `${name}` |
 | HTTP | HTTP/1.0 and 1.1, keep-alive, pipelining, `Expect: 100-continue`, `HEAD`, absolute-form targets, `405` for non-GET on static files |
 | Static files | MIME types, `Last-Modified`, nginx-format `ETag`, `If-None-Match`, `If-Modified-Since`, single byte ranges (`206`/`416`, `If-Range`), streaming of large files |
@@ -130,7 +159,10 @@ To install it, copy the binary somewhere on your `PATH`, for example
 
 Directives that only tune nginx internals (`sendfile`, `tcp_nopush`, hash sizes, timeouts, …)
 are accepted silently. Ones whose absence changes responses (`expires`, `charset`,
-`proxy_set_header`, `log_format`, `gzip_proxied`, …) are accepted with a warning.
+`log_format`, `gzip_proxied`, …) are accepted with a warning. Access-control and
+header-rewriting directives that are not implemented (`allow`, `deny`, `satisfy`, `if`,
+`rewrite`, `proxy_set_header`, `ssl_verify_client`, …), duplicate locations, and
+`client_max_body_size` outside `http` are refused by `lnginx -t` (R28).
 
 ## How it is built
 
@@ -141,10 +173,15 @@ LeanNginx/Http.lean      request-head parser (RFC 9112)         │
 LeanNginx/Regex.lean     regex parser, derivative matcher       │ pure, specified
 LeanNginx/Config.lean    nginx.conf lexer, parser, elaborator   │
 LeanNginx/Route.lean     server/location selection, routing     │
-LeanNginx/Response.lean  headers, error pages, ranges, gzip    ─┘
-LeanNginx/Proofs/        supporting lemmas
-LeanNginx/Requirements.lean  the contract: 26 requirements, read this first
-LeanNginx/Spec.lean      the specification (the test suite)
+LeanNginx/Response.lean  headers, error pages, ranges, gzip     │
+LeanNginx/Auth.lean      Basic auth, the user file               │
+LeanNginx/Crypt.lean     SHA-256-crypt                           │
+LeanNginx/Serve.lean     internal redirects, error_page, framing │
+LeanNginx/Proxy.lean     upstream heads, relaying, chunked      ─┘
+LeanNginx/Proofs/        supporting lemmas (CryptVector/: generated by scripts/gen_crypt_vector.py)
+LeanNginx/Requirements.lean  the contract: 33 requirements, read this first
+LeanNginx/Spec*.lean     the specification (the test suite): Spec, SpecConfig, SpecCore,
+                         SpecServe, SpecAuthRegex
 LeanNginx/Audit.lean     generated axiom audit of every requirement and spec
 Main.lean                IO shell: sockets, TLS, files, clock, logs (not specified)
 ```
@@ -164,11 +201,12 @@ toolchain, which lean-zip does not build with yet.
 
 ## What's proved
 
-In [`LeanNginx/Spec.lean`](LeanNginx/Spec.lean): 134 theorems, restated as the 26 requirements of
-[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 160 are pinned by the axiom audit.
+In the five `LeanNginx/Spec*.lean` files: 326 theorems, restated as the 33 requirements of
+[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 359 are pinned by the axiom audit.
 They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`),
 except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compiled checker that
-`bv_decide` uses.
+`bv_decide` uses. Below is the original overview; the requirements file has the full list, and
+[`docs/function-audit.md`](docs/function-audit.md) maps every function to the theorems about it.
 
 **For all inputs:**
 
@@ -245,9 +283,10 @@ alias traversal), double-encoded requests against an `auth_basic` location and a
 next to `try_files`, index files in directories named `a?b` and `100%`, byte ranges, `Accept-Encoding` and `gzip_types`, the RFC 9110 date example,
 ETags, server names, variables, config lexing/parsing, `listen` and size/time arguments.
 
-**Not covered by specs:** `Main.lean` (sockets, file reads, logs, the proxy's byte relay) and the
-TLS connection loop in `LeanTLS/Server.lean`. `scripts/smoke.sh` checks them end to end
-(83 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
+**Not covered by specs:** `Main.lean` (sockets, file reads, timeouts, the file cache, `include`
+expansion; the decisions it acts on, including the redirect loop, framing, keep-alive and the
+proxy's heads, are specified) and the TLS connection loop in `LeanTLS/Server.lean`.
+`scripts/smoke.sh` checks them end to end (110 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
 client being refused, gzip and regex locations).
 
 The IO shell also has limits that the specs cannot state: the request head (and the TLS
@@ -344,7 +383,9 @@ Where the time goes, and what was done about it:
   the Lean runtime and libuv are tested, not proved.
 - Request bodies with `Transfer-Encoding: chunked` get `411 Length Required`.
 - `proxy_pass` speaks HTTP/1.0 to the upstream, does not support `https://` upstreams or
-  WebSockets, and closes the client connection after a proxied response.
+  WebSockets, and keeps the client connection open after a proxied response only when the
+  upstream's body length is known. An `error_page` that points at a proxied location is fetched
+  with GET and without the request body.
 - Multipart byte ranges (several ranges in one request) are answered with the whole file, which
   RFC 9110 allows.
 - `alias` deliberately differs from nginx in one case: with `location /img { alias /data/img; }`,
