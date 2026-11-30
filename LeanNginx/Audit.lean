@@ -642,3 +642,30 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Spec.keepAlive_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.keepAlive_iff
+
+/-- info: 'LeanNginx.Spec.parseNat_some_iff' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseNat_some_iff
+
+/-- info: 'LeanNginx.Spec.parseNat_lt' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseNat_lt
+
+/-- info: 'LeanNginx.Spec.hexVal_lt' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.hexVal_lt
+
+/-- info: 'LeanNginx.Spec.hexDigitsB_inj' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.hexDigitsB_inj
+
+/-- info: 'LeanNginx.Spec.etag_injective' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.etag_injective
+
+/-- info: 'LeanNginx.Spec.trimWS_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.trimWS_spec
+
+/-- info: 'LeanNginx.Spec.parseRequest_target_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseRequest_target_bound
+
+/-- info: 'LeanNginx.Spec.vector_lastSegDir' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_lastSegDir
+
+/-- info: 'LeanNginx.Spec.vector_small_parsers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_small_parsers

@@ -588,4 +588,61 @@ theorem keepAlive_iff (r : Request) :
       (r.minor = 1 ∧ b!"close" ∉ toks) ∨ (r.minor ≠ 1 ∧ b!"keep-alive" ∈ toks) :=
   keepAlive_iff' r
 
+/-! ## 15. Small parsers -/
+
+/-- **`parseNat?` exactly.** It accepts 1 to 18 decimal digits and nothing else, and reads them
+as the decimal number they spell. -/
+theorem parseNat_some_iff (b : Bytes) (n : Nat) :
+    parseNat? b = some n ↔ (b ≠ [] ∧ b.length ≤ 18 ∧ ∀ c ∈ b, isDigit c = true) ∧
+      b.foldl (fun acc c => acc * 10 + (c.toNat - 48)) 0 = n :=
+  parseNat_some_iff' b n
+
+/-- Every number `parseNat?` accepts is below 10^18 (no `Content-Length` or range position of
+unbounded size). -/
+theorem parseNat_lt (b : Bytes) (n : Nat) (h : parseNat? b = some n) : n < 10 ^ 18 :=
+  parseNat_lt' b n h
+
+/-- A hex digit is worth less than 16, so `%XX` decodes to a single byte value below 256. -/
+theorem hexVal_lt (c : UInt8) (v : Nat) (h : hexVal? c = some v) : v < 16 :=
+  hexVal_lt' c v h
+
+/-- **Hex digits are injective**: different numbers get different `hexDigitsB` strings. -/
+theorem hexDigitsB_inj (a b : Nat) (h : hexDigitsB a = hexDigitsB b) : a = b :=
+  hexDigitsB_inj' a b h
+
+/-- **Different file versions get different ETags.** Equal ETags mean equal size and equal
+modification time (as served, clamped at the epoch), so a 304 or an `If-Range` match is never
+given for a file whose size or time changed. -/
+theorem etag_injective (s s' : Nat) (m m' : Int) (h : etag s m = etag s' m') :
+    s = s' ∧ m.toNat = m'.toNat :=
+  etag_inj' s s' m m' h
+
+/-- **`trimWS` removes exactly the surrounding blanks.** The result neither starts nor ends with
+a space or tab, and the input is the result with only blanks before and after it. -/
+theorem trimWS_spec (b : Bytes) :
+    (∀ c, (trimWS b).head? = some c → isWS c = false) ∧
+    (∀ c, (trimWS b).getLast? = some c → isWS c = false) ∧
+    ∃ pre suf, b = pre ++ trimWS b ++ suf ∧ (∀ c ∈ pre, isWS c = true) ∧ (∀ c ∈ suf, isWS c = true) :=
+  trimWS_spec' b
+
+/-- **Request targets are bounded**: an accepted request's target is at most `maxTarget` (8192)
+bytes (longer: 414). -/
+theorem parseRequest_target_bound (head : Bytes) (r : Request) (h : parseRequest head = .ok r) :
+    r.target.length ≤ maxTarget := by
+  obtain ⟨_, _, _, _, _, _, _, _, ht, _⟩ := parseRequest_shape head r h
+  exact parseTarget_len _ _ ht
+
+/-- Which raw paths name a directory: a trailing `/`, `.` or `..` segment. -/
+theorem vector_lastSegDir :
+    lastSegDir b!"/a/" = true ∧ lastSegDir b!"/a/." = true ∧ lastSegDir b!"/a/.." = true ∧
+    lastSegDir b!"/a" = false ∧ lastSegDir b!"/a/.b" = false ∧ lastSegDir b!"/" = true := by
+  decide +kernel
+
+theorem vector_small_parsers :
+    parseNat? b!"007" = some 7 ∧ parseNat? b!"" = none ∧ parseNat? b!"1x" = none ∧
+    parseNat? b!"999999999999999999" = some 999999999999999999 ∧
+    parseNat? b!"1000000000000000000" = none ∧
+    trimWS b!" \t a b \t" = b!"a b" ∧ hexDigitsB 255 = b!"ff" ∧ hexDigitsB 0 = b!"0" := by
+  decide +kernel
+
 end LeanNginx.Spec

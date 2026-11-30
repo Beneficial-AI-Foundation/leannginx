@@ -965,3 +965,207 @@ theorem autoindexRow_shape (e : Entry) : ∃ shown tail, autoindexRow e =
     · simp at h; subst h; decide
     · exact decDigits_inert _ c h
   · simp [crlf] at h; rcases h with rfl | rfl <;> decide
+
+/-! ## P3: numbers, hex, whitespace, targets -/
+
+theorem digit_val_le : ∀ n, n < 256 → isDigit n.toUInt8 = true → n.toUInt8.toNat - 48 ≤ 9 := by
+  decide +kernel
+
+theorem foldl_digits_lt : ∀ (l : Bytes) (acc k : Nat), (∀ c ∈ l, isDigit c = true) → acc < 10 ^ k →
+    l.foldl (fun acc c => acc * 10 + (c.toNat - 48)) acc < 10 ^ (k + l.length)
+  | [], acc, k, _, h => by simpa using h
+  | c :: l, acc, k, hd, h => by
+    have hc : c.toNat - 48 ≤ 9 := by
+      have := digit_val_le c.toNat c.toNat_lt (by simpa using hd c List.mem_cons_self)
+      simpa using this
+    simp only [List.foldl_cons, List.length_cons]
+    have := foldl_digits_lt l (acc * 10 + (c.toNat - 48)) (k + 1)
+      (fun x hx => hd x (List.mem_cons_of_mem _ hx)) (by rw [Nat.pow_succ]; omega)
+    rwa [show k + 1 + l.length = k + (l.length + 1) by omega] at this
+
+theorem parseNat_some_iff' (b : Bytes) (n : Nat) :
+    parseNat? b = some n ↔ (b ≠ [] ∧ b.length ≤ 18 ∧ ∀ c ∈ b, isDigit c = true) ∧
+      b.foldl (fun acc c => acc * 10 + (c.toNat - 48)) 0 = n := by
+  unfold parseNat?
+  constructor
+  · intro h
+    split at h
+    · cases h
+    · rename_i hb
+      simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hb
+      obtain ⟨⟨h1, h2⟩, h3⟩ := hb
+      cases h
+      refine ⟨⟨fun e => by subst e; simp at h1, by simpa using h2, fun c hc => ?_⟩, rfl⟩
+      have := List.all_eq_true.mp (by simpa using h3) c hc
+      simpa using this
+  · rintro ⟨⟨h1, h2, h3⟩, rfl⟩
+    have he : b.isEmpty = false := by cases b <;> simp_all
+    have hl : ¬ b.length > 18 := by omega
+    have ha : b.all isDigit = true := List.all_eq_true.mpr h3
+    simp [he, hl, ha]
+
+theorem parseNat_lt' (b : Bytes) (n : Nat) (h : parseNat? b = some n) : n < 10 ^ 18 := by
+  obtain ⟨⟨_, hl, hd⟩, rfl⟩ := (parseNat_some_iff' b n).mp h
+  have := foldl_digits_lt b 0 0 hd (by decide)
+  have h2 : 10 ^ (0 + b.length) ≤ 10 ^ 18 := Nat.pow_le_pow_right (by decide) (by omega)
+  omega
+
+theorem hexVal_lt_nat : ∀ n, n < 256 → ∀ v, hexVal? n.toUInt8 = some v → v < 16 := by
+  decide +kernel
+
+theorem hexVal_lt' (c : UInt8) (v : Nat) (h : hexVal? c = some v) : v < 16 := by
+  exact hexVal_lt_nat c.toNat c.toNat_lt v (by simpa using h)
+
+/-! ### Hex digits read back -/
+
+theorem hexDigitsB_go_acc : ∀ fuel n (acc : Bytes), n < fuel →
+    hexDigitsB.go fuel n acc = hexDigitsB.go fuel n [] ++ acc
+  | 0, _, _, h => by omega
+  | fuel + 1, n, acc, h => by
+    simp only [hexDigitsB.go]
+    split
+    · simp
+    · rw [hexDigitsB_go_acc fuel (n / 16) _ (by omega), hexDigitsB_go_acc fuel (n / 16) [_] (by omega)]
+      simp
+
+theorem hexDigitsB_go_fuel : ∀ fuel fuel' n (acc : Bytes), n < fuel → n < fuel' →
+    hexDigitsB.go fuel n acc = hexDigitsB.go fuel' n acc
+  | 0, _, _, _, h, _ => by omega
+  | _, 0, _, _, _, h => by omega
+  | fuel + 1, fuel' + 1, n, acc, h, h' => by
+    simp only [hexDigitsB.go]
+    split
+    · rfl
+    · exact hexDigitsB_go_fuel fuel fuel' (n / 16) _ (by omega) (by omega)
+
+/-- The hex digit of `d < 16` as `hexDigitsB` writes it. -/
+def hexDigitB (d : Nat) : UInt8 := (if d < 10 then 48 + d else 87 + d).toUInt8
+
+theorem hexDigitsB_small (n : Nat) (h : n < 16) : hexDigitsB n = [hexDigitB (n % 16)] := by
+  simp [hexDigitsB, hexDigitsB.go, h, hexDigitB]
+
+theorem hexDigitsB_step (n : Nat) (h : 16 ≤ n) :
+    hexDigitsB n = hexDigitsB (n / 16) ++ [hexDigitB (n % 16)] := by
+  have hn : ¬ n < 16 := by omega
+  have e : hexDigitsB n = hexDigitsB.go n (n / 16) [hexDigitB (n % 16)] := by
+    show hexDigitsB.go (n + 1) n [] = _
+    simp only [hexDigitsB.go, hn, ↓reduceIte, hexDigitB]
+  rw [e, hexDigitsB_go_acc _ _ _ (by omega),
+    hexDigitsB_go_fuel n (n / 16 + 1) (n / 16) [] (by omega) (by omega)]
+  rfl
+
+theorem hexDigitB_val : ∀ d, d < 16 → hexVal? (hexDigitB d) = some d ∧ hexDigitB d ≠ 45 := by
+  decide +kernel
+
+/-- `hexDigitsB` read back with `hexVal?`. -/
+def hexValue (b : Bytes) : Nat := b.foldl (fun acc c => acc * 16 + (hexVal? c).getD 0) 0
+
+theorem hexValue_hexDigitsB : ∀ n, hexValue (hexDigitsB n) = n ∧ 45 ∉ hexDigitsB n
+  | n => by
+    have hd := hexDigitB_val (n % 16) (Nat.mod_lt _ (by decide))
+    by_cases h : n < 16
+    · rw [hexDigitsB_small n h]
+      refine ⟨?_, by simp [hd.2.symm]⟩
+      simp [hexValue, hd.1]; omega
+    · have ih := hexValue_hexDigitsB (n / 16)
+      rw [hexDigitsB_step n (by omega)]
+      refine ⟨?_, ?_⟩
+      · unfold hexValue at ih ⊢
+        rw [List.foldl_append, ih.1]; simp [hd.1]; omega
+      · simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false, not_or]
+        exact ⟨ih.2, hd.2.symm⟩
+termination_by n => n
+decreasing_by omega
+
+theorem hexDigitsB_inj' (a b : Nat) (h : hexDigitsB a = hexDigitsB b) : a = b := by
+  have ha := (hexValue_hexDigitsB a).1
+  have hb := (hexValue_hexDigitsB b).1
+  rw [h] at ha; omega
+
+theorem append_sep_inj (sep : UInt8) : ∀ (a b a' b' : Bytes), sep ∉ a → sep ∉ a' →
+    a ++ sep :: b = a' ++ sep :: b' → a = a' ∧ b = b'
+  | [], b, [], b', _, _, h => by simpa using h
+  | [], b, x :: a', b', _, h', h => by
+    simp at h; exact absurd (h.1 ▸ List.mem_cons_self) h'
+  | x :: a, b, [], b', h1, _, h => by
+    simp at h; exact absurd (h.1 ▸ List.mem_cons_self) h1
+  | x :: a, b, y :: a', b', h1, h2, h => by
+    simp only [List.cons_append, List.cons.injEq] at h
+    obtain ⟨rfl, h⟩ := h
+    have := append_sep_inj sep a b a' b' (fun hm => h1 (List.mem_cons_of_mem _ hm))
+      (fun hm => h2 (List.mem_cons_of_mem _ hm)) h
+    exact ⟨by rw [this.1], this.2⟩
+
+theorem etag_inj' (s s' : Nat) (m m' : Int) (h : etag s m = etag s' m') :
+    s = s' ∧ m.toNat = m'.toNat := by
+  unfold etag at h
+  simp only [List.singleton_append, List.cons_append, List.append_assoc, List.cons.injEq,
+    true_and] at h
+  obtain ⟨h1, h2⟩ := append_sep_inj 45 _ _ _ _ (hexValue_hexDigitsB _).2 (hexValue_hexDigitsB _).2 h
+  refine ⟨hexDigitsB_inj' _ _ ?_, hexDigitsB_inj' _ _ h1⟩
+  have := congrArg List.dropLast h2
+  simpa using this
+
+/-! ### Whitespace -/
+
+theorem dropWhile_head (p : UInt8 → Bool) : ∀ (l : Bytes) (c : UInt8),
+    (l.dropWhile p).head? = some c → p c = false
+  | [], c, h => by simp at h
+  | x :: l, c, h => by
+    simp only [List.dropWhile_cons] at h
+    split at h
+    · exact dropWhile_head p l c h
+    · rename_i hx; simp at h; subst h; simpa using hx
+
+theorem takeWhile_all (p : UInt8 → Bool) : ∀ (l : Bytes) (c : UInt8), c ∈ l.takeWhile p → p c = true
+  | [], c, h => by simp at h
+  | x :: l, c, h => by
+    simp only [List.takeWhile_cons] at h
+    split at h
+    · rename_i hx
+      rcases List.mem_cons.mp h with rfl | h
+      · exact hx
+      · exact takeWhile_all p l c h
+    · simp at h
+
+theorem trimWS_spec' (b : Bytes) :
+    (∀ c, (trimWS b).head? = some c → isWS c = false) ∧
+    (∀ c, (trimWS b).getLast? = some c → isWS c = false) ∧
+    ∃ pre suf, b = pre ++ trimWS b ++ suf ∧ (∀ c ∈ pre, isWS c = true) ∧ (∀ c ∈ suf, isWS c = true) := by
+  unfold trimWS
+  generalize hd : b.dropWhile isWS = d1
+  generalize hr : d1.reverse.dropWhile isWS = r
+  have hd1 : b = b.takeWhile isWS ++ d1 := by rw [← hd, List.takeWhile_append_dropWhile]
+  have hr1 : d1.reverse = d1.reverse.takeWhile isWS ++ r := by rw [← hr, List.takeWhile_append_dropWhile]
+  have hd1' : d1 = r.reverse ++ (d1.reverse.takeWhile isWS).reverse := by
+    have := congrArg List.reverse hr1
+    simpa using this
+  refine ⟨?_, ?_, ?_⟩
+  · intro c hc
+    cases r with
+    | nil => simp at hc
+    | cons x xs =>
+      have : d1.head? = some c := by
+        rw [hd1']
+        simp only [List.reverse_cons, List.append_assoc, List.singleton_append, List.head?_append,
+          List.head?_cons] at hc ⊢
+        exact hc
+      rw [← hd] at this
+      exact dropWhile_head isWS b c this
+  · intro c hc
+    rw [List.getLast?_reverse] at hc
+    rw [← hr] at hc
+    exact dropWhile_head isWS _ c hc
+  · refine ⟨b.takeWhile isWS, (d1.reverse.takeWhile isWS).reverse, ?_, ?_, ?_⟩
+    · rw [List.append_assoc, ← hd1']; exact hd1
+    · intro c hc; exact takeWhile_all isWS _ c hc
+    · intro c hc; exact takeWhile_all isWS _ c (List.mem_reverse.mp hc)
+
+/-! ### Request-target length -/
+
+theorem parseTarget_len (t : Bytes) (x : Option Bytes × Bytes × Option Bytes)
+    (h : parseTarget t = .ok x) : t.length ≤ maxTarget := by
+  unfold parseTarget at h
+  split at h
+  · cases h
+  · omega
