@@ -433,6 +433,13 @@ def Known.all : List Known :=
 
 def Known.ofName (n : Bytes) : Option Known := Known.all.find? (·.name == n)
 
+/-- Directives that set a field of `Settings` (handled by `elabSetting`). -/
+def Known.isSetting : Known → Bool
+  | .root | .index | .autoindex | .addHeader | .errorPage | .defaultType | .gzip | .gzipVary
+  | .gzipTypes | .gzipMinLength | .gzipCompLevel | .authBasic | .authBasicUserFile
+  | .sslCertificate | .sslCertificateKey | .clientMaxBodySize => true
+  | _ => false
+
 /-- The blocks a directive may appear in. `client_max_body_size` is enforced only at `http`
 level (the shell checks the request body against the `http` value), so it is refused below;
 TLS certificates belong to servers, not locations. -/
@@ -592,25 +599,35 @@ def checkTryFiles (args : List Bytes) : Except String Unit :=
 /-- The `error_log` directive: checked, and recorded only at main level. -/
 def errorLogArgs (d : Directive) : Except String Unit := do needArgs d 1 2; noBlock d
 
+def notAllowed (d : Directive) (ctx : Ctx) : Except String α :=
+  .error s!"\"{toStr d.name}\" directive is not allowed here (in {ctx.name})"
+
+/-- Location directives other than settings. -/
+def locOwn (isRegex : Bool) (k : Known) (d : Directive) (l : Location) : Except String Location :=
+  match k with
+  | .alias => do
+    let a ← pathArg d; let v ← setOnce d l.alias a; pure { l with alias := v }
+  | .ret => do
+    noBlock d; let r ← parseReturn d.args; pure { l with ret := l.ret <|> some r }
+  | .tryFiles => do
+    needArgs d 2 64; noBlock d; checkTryFiles d.args
+    let v ← setOnce d l.tryFiles d.args; pure { l with tryFiles := v }
+  | .proxyPass => do
+    let a ← oneArg d; let u ← parseUpstream a
+    if isRegex && u.uri.isSome then
+      throw "\"proxy_pass\" cannot have a URI part in a location given by a regular expression"
+    let v ← setOnce d l.proxy u; pure { l with proxy := v }
+  | .errorLog => do errorLogArgs d; pure l
+  | _ => notAllowed d .location
+
+/-- One directive of a location body. Settings go to `l.s` (and only there); the location's own
+directives never touch `l.s` (it is restored, so that this holds by construction). -/
 def locStep (isRegex : Bool) (l : Location) (d : Directive) : Except String Location := do
   match ← classify .location d with
   | none => pure l
   | some k =>
-    match k with
-    | .alias => do
-      let a ← pathArg d; let v ← setOnce d l.alias a; pure { l with alias := v }
-    | .ret => do
-      noBlock d; let r ← parseReturn d.args; pure { l with ret := l.ret <|> some r }
-    | .tryFiles => do
-      needArgs d 2 64; noBlock d; checkTryFiles d.args
-      let v ← setOnce d l.tryFiles d.args; pure { l with tryFiles := v }
-    | .proxyPass => do
-      let a ← oneArg d; let u ← parseUpstream a
-      if isRegex && u.uri.isSome then
-        throw "\"proxy_pass\" cannot have a URI part in a location given by a regular expression"
-      let v ← setOnce d l.proxy u; pure { l with proxy := v }
-    | .errorLog => do errorLogArgs d; pure l
-    | k => do let s ← elabSetting k d l.s; pure { l with s }
+    if k.isSetting then (fun s => { l with s }) <$> elabSetting k d l.s
+    else (fun l2 => { l2 with s := l.s }) <$> locOwn isRegex k d l
 
 def LocKind.isRegex : LocKind → Bool | .regex _ => true | _ => false
 
@@ -647,28 +664,39 @@ def locKey (l : Location) : Option (Bool × Bytes) :=
   | .pre | .noRegex => some (false, l.uri)
   | .regex _ => none
 
+/-- Server directives other than settings and `location`. -/
+def serverOwn (k : Known) (d : Directive) (sv : Server) : Except String Server :=
+  match k with
+  | .listen => do
+    noBlock d; let l ← parseListen d.args; pure { sv with listens := sv.listens ++ [l] }
+  | .serverName => do
+    needArgs d 1 64; noBlock d
+    if d.args.any (·.head? == some 126) then throw "regex server names are not supported"
+    if d.args.any (fun a => !serverNameOk a) then
+      throw "only exact names, \"*.example.com\" and \".example.com\" are supported in \"server_name\" (a trailing wildcard such as \"www.example.*\" would never match)"
+    pure { sv with names := sv.names ++ d.args.map lowerB }
+  | .ret => do
+    noBlock d; let r ← parseReturn d.args; pure { sv with ret := sv.ret <|> some r }
+  | .errorLog => do errorLogArgs d; pure sv
+  | _ => notAllowed d .server
+
+/-- A `location` block, appended to the server's locations unless one with the same `locKey`
+exists ("duplicate location"). -/
+def addLocation (sv : Server) (d : Directive) : Except String Server := do
+  let l ← elabLocation d
+  if (locKey l).isSome && sv.locations.any (fun l' => decide (locKey l' = locKey l)) then
+    throw s!"duplicate location \"{toStr l.uri}\""
+  pure { sv with locations := sv.locations ++ [l] }
+
+/-- One directive of a server body. Only settings touch `sv.s` and only `location` touches
+`sv.locations` (both restored otherwise, so this holds by construction). -/
 def serverStep (sv : Server) (d : Directive) : Except String Server := do
   match ← classify .server d with
   | none => pure sv
   | some k =>
-    match k with
-    | .listen => do
-      noBlock d; let l ← parseListen d.args; pure { sv with listens := sv.listens ++ [l] }
-    | .serverName => do
-      needArgs d 1 64; noBlock d
-      if d.args.any (·.head? == some 126) then throw "regex server names are not supported"
-      if d.args.any (fun a => !serverNameOk a) then
-        throw "only exact names, \"*.example.com\" and \".example.com\" are supported in \"server_name\" (a trailing wildcard such as \"www.example.*\" would never match)"
-      pure { sv with names := sv.names ++ d.args.map lowerB }
-    | .location => do
-      let l ← elabLocation d
-      if (locKey l).isSome && sv.locations.any (fun l' => decide (locKey l' = locKey l)) then
-        throw s!"duplicate location \"{toStr l.uri}\""
-      pure { sv with locations := sv.locations ++ [l] }
-    | .ret => do
-      noBlock d; let r ← parseReturn d.args; pure { sv with ret := sv.ret <|> some r }
-    | .errorLog => do errorLogArgs d; pure sv
-    | k => do let s ← elabSetting k d sv.s; pure { sv with s }
+    if k.isSetting then (fun s => { sv with s }) <$> elabSetting k d sv.s
+    else if k = .location then addLocation sv d
+    else (fun sv2 => { sv2 with s := sv.s, locations := sv.locations }) <$> serverOwn k d sv
 
 /-- A block-opening directive that takes no arguments (`http`, `events`, `server`, `types`). -/
 def blockBody (d : Directive) : Except String (List Directive) :=
@@ -690,31 +718,38 @@ def typesEntries : List Directive → Except String (List (Bytes × Bytes))
     let rest ← typesEntries cs
     pure (c.args.map (fun e => (lowerB e, c.name)) ++ rest)
 
+/-- http directives other than settings and `server`. -/
+def httpOwn (k : Known) (d : Directive) (h : HttpConf) : Except String HttpConf :=
+  match k with
+  | .types => do
+    -- `HttpConf.types` is searched front to back (`List.lookup`); the *last* mapping of an
+    -- extension wins in nginx, so the table is kept newest first.
+    let t ← typesEntries (← blockBody d)
+    pure { h with types := t.reverse ++ h.types }
+  | .accessLog => do
+    needArgs d 1 4; noBlock d
+    pure { h with accessLog := match d.args with | a :: _ => if a == b!"off" then none else some a | [] => none }
+  | .keepaliveTimeout => do
+    needArgs d 1 2; noBlock d
+    match d.args.head? >>= parseTime with
+    | some t => pure { h with keepaliveTimeout := t }
+    | none => throw "\"keepalive_timeout\" directive invalid value"
+  | .serverTokens => do
+    noBlock d; let v ← onOff d.name d.args; pure { h with serverTokens := v }
+  | .errorLog => do errorLogArgs d; pure h
+  | _ => notAllowed d .http
+
+/-- One directive of the http body. Only settings touch `h.s` and only `server` touches
+`h.servers` (both restored otherwise). -/
 def httpStep (h : HttpConf) (d : Directive) : Except String HttpConf := do
   match ← classify .http d with
   | none => pure h
   | some k =>
-    match k with
-    | .server => do
+    if k.isSetting then (fun s => { h with s }) <$> elabSetting k d h.s
+    else if k = .server then do
       let sv ← elabServer d
       pure { h with servers := h.servers ++ [{ sv with idx := h.servers.length }] }
-    | .types => do
-      -- `HttpConf.types` is searched front to back (`List.lookup`); the *last* mapping of an
-      -- extension wins in nginx, so the table is kept newest first.
-      let t ← typesEntries (← blockBody d)
-      pure { h with types := t.reverse ++ h.types }
-    | .accessLog => do
-      needArgs d 1 4; noBlock d
-      pure { h with accessLog := match d.args with | a :: _ => if a == b!"off" then none else some a | [] => none }
-    | .keepaliveTimeout => do
-      needArgs d 1 2; noBlock d
-      match d.args.head? >>= parseTime with
-      | some t => pure { h with keepaliveTimeout := t }
-      | none => throw "\"keepalive_timeout\" directive invalid value"
-    | .serverTokens => do
-      noBlock d; let v ← onOff d.name d.args; pure { h with serverTokens := v }
-    | .errorLog => do errorLogArgs d; pure h
-    | k => do let s ← elabSetting k d h.s; pure { h with s }
+    else (fun h2 => { h2 with s := h.s, servers := h.servers }) <$> httpOwn k d h
 
 def elabHttp (d : Directive) : Except String HttpConf := do
   foldBody httpStep {} (← blockBody d)
@@ -738,15 +773,9 @@ structure MainSt where
   events : Bool := false
   workers : Bool := false
 
-def mainStep (st : MainSt) (d : Directive) : Except String MainSt := do
-  match ← classify .main d with
-  | none => pure st
-  | some k =>
+/-- Main-level directives other than `http`. -/
+def mainOwn (k : Known) (d : Directive) (st : MainSt) : Except String MainSt :=
     match k with
-    | .http => do
-      if st.http then throw "\"http\" directive is duplicate"
-      let h ← elabHttp d
-      pure { st with http := true, cfg := { st.cfg with http := h } }
     | .events => do
       if st.events then throw "\"events\" directive is duplicate"
       let wc ← foldBody eventsStep none (← blockBody d)
@@ -763,7 +792,20 @@ def mainStep (st : MainSt) (d : Directive) : Except String MainSt := do
         | none => throw s!"invalid value \"{toStr a}\" in \"worker_processes\" directive"
     | .errorLog => do
       errorLogArgs d; pure { st with cfg := { st.cfg with errorLog := d.args.head? } }
-    | _ => throw s!"\"{toStr d.name}\" directive is not allowed here (in main)"
+    | _ => notAllowed d .main
+
+/-- One main-level directive. Only `http` sets `st.http` and `st.cfg.http` (restored otherwise). -/
+def mainStep (st : MainSt) (d : Directive) : Except String MainSt := do
+  match ← classify .main d with
+  | none => pure st
+  | some k =>
+    if k = .http then do
+      if st.http then throw "\"http\" directive is duplicate"
+      let h ← elabHttp d
+      pure { st with http := true, cfg := { st.cfg with http := h } }
+    else
+      (fun st2 => { st2 with http := st.http, cfg := { st2.cfg with http := st.cfg.http } }) <$>
+        mainOwn k d st
 
 /-- Warnings for accepted directives that have no effect (`ignoredDirectives`), in text order,
 over the blocks elaboration walks (`http`, `server`, `location`). -/
