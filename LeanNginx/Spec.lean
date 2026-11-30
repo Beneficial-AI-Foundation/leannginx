@@ -780,7 +780,7 @@ theorem percentEncodeSeg_relative (b : Bytes) : ∀ c ∈ percentEncodeSeg b, c 
     · rename_i hc
       rcases List.mem_cons.mp hx with rfl | hx
       · simp only [segSafeByte, Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
-        exact ⟨hc.2, hc.1.2⟩
+        exact ⟨hc.1.2, hc.1.1.2⟩
       · exact ih x hx
     · have hex : ∀ n, n < 16 → hexUpper n ≠ 58 ∧ hexUpper n ≠ 47 := by decide +kernel
       have h1 := hex (c.toNat / 16) (by have := c.toNat_lt; omega)

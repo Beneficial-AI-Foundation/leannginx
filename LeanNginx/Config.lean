@@ -610,8 +610,8 @@ def checkTryFiles (args : List Bytes) : Except String Unit :=
   match args.getLast? with
   | some (61 :: code) =>
     match parseNat? code with
-    | some n => if errorPageCodeOk n then .ok ()
-                else .error s!"invalid code \"{toStr code}\" in \"try_files\" (it must be 300..599, not 304)"
+    | some n => if 400 ≤ n && n ≤ 599 then .ok ()
+                else .error s!"invalid code \"{toStr code}\" in \"try_files\" (it must be 400..599)"
     | none => .error s!"invalid code \"{toStr code}\" in \"try_files\" (a literal status code is required)"
   | _ => .ok ()
 

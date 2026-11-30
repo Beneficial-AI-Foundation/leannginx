@@ -13,6 +13,8 @@ import LeanNginx.Proofs.Wire
 import LeanNginx.Spec
 import LeanNginx.SpecConfig
 import LeanNginx.Proofs.Config
+import LeanNginx.SpecCore
+import LeanNginx.Proofs.Core
 import LeanNginx.Requirements
 import LeanNginx.Proofs.Regex
 import LeanNginx.Regex

@@ -90,8 +90,8 @@ def percentEncode : Bytes → Bytes
     else 37 :: hexUpper (c.toNat / 16) :: hexUpper (c.toNat % 16) :: percentEncode rest
 
 /-- Bytes that may appear unescaped in one path segment of a relative link: `pathSafeByte`
-without `/` and `:`. -/
-def segSafeByte (c : UInt8) : Bool := pathSafeByte c && c != 47 && c != 58
+without `/`, `:` and `&` (an `&` in an HTML attribute starts a character reference). -/
+def segSafeByte (c : UInt8) : Bool := pathSafeByte c && c != 47 && c != 58 && c != 38
 
 /-- Percent-encode a file name for use as a relative link. With no `/` and no `:` the result is a
 relative-path reference (RFC 3986 §4.2): a name such as `javascript:alert(1)` or `//evil` stays a

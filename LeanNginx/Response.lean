@@ -161,7 +161,10 @@ inductive RangeRes where
 def stripPrefix? (p b : Bytes) : Option Bytes := if p.isPrefixOf b then some (b.drop p.length) else none
 
 /-- A single `bytes=` range against a file of `size` bytes. Multiple ranges and malformed
-headers are ignored (the whole file is sent), as RFC 9110 allows. -/
+headers are ignored (the whole file is sent), as RFC 9110 allows. A range whose last byte is
+before its first (`bytes=2000-1000`) is invalid, not unsatisfiable: it is ignored (RFC 9110
+§14.1.1, "invalid if the last-pos value is present and less than the first-pos"), whatever the
+file size. -/
 def resolveRange (size : Nat) (spec : Bytes) : RangeRes :=
   match stripPrefix? b!"bytes=" spec with
   | none => .full
@@ -176,10 +179,9 @@ def resolveRange (size : Nat) (spec : Bytes) : RangeRes :=
       else match parseNat? a with
         | none => .full
         | some s =>
-          if size ≤ s then .unsat
-          else if b.isEmpty then .part s (size - 1)
+          if b.isEmpty then (if size ≤ s then .unsat else .part s (size - 1))
           else match parseNat? b with
-            | some e => if e < s then .full else .part s (min e (size - 1))
+            | some e => if e < s then .full else if size ≤ s then .unsat else .part s (min e (size - 1))
             | none => .full
     | _ => .full
 
@@ -238,16 +240,35 @@ def fileResponse (req : Request) (mime : Bytes) (size : Nat) (mtime : Int) : Fil
 
 /-! ## gzip (the compressor itself is lean-zip's, with its roundtrip theorem) -/
 
-/-- Does `Accept-Encoding` list `gzip` (or `*`) without `q=0`? -/
+/-- A `q=0` parameter (RFC 9110 §12.4.2 `qvalue` zero: `0`, `0.`, `0.0`, `0.00`, `0.000`), after
+lower-casing and trimming: the client refuses the coding it is attached to. -/
+def qZero (p : Bytes) : Bool :=
+  match p with
+  | 113 :: 61 :: 48 :: rest =>
+    match rest with
+    | [] => true
+    | 46 :: ds => ds.length ≤ 3 && ds.all (· == 48)
+    | _ => false
+  | _ => false
+
+/-- The codings of all `Accept-Encoding` fields, each with its parameters (lower case, trimmed). -/
+def aeItems (hs : List (Bytes × Bytes)) : List (Bytes × List Bytes) :=
+  (headerVals hs b!"accept-encoding").flatMap fun v =>
+    (splitOnByte 44 v).filterMap fun item =>
+      match (splitOnByte 59 item).map (fun p => lowerB (trimWS p)) with
+      | coding :: params => some (coding, params)
+      | [] => none
+
+/-- Is an `Accept-Encoding` item refused by a `q=0` parameter? -/
+def aeRefused (params : List Bytes) : Bool := params.any qZero
+
+/-- Does the client accept gzip (RFC 9110 §12.5.3)? If `gzip` is listed, it decides: every `gzip`
+item must be without `q=0` (`gzip;q=0, *` refuses gzip, since `*` only stands for codings not
+listed). Otherwise a `*` without `q=0` accepts it. -/
 def acceptsGzip (hs : List (Bytes × Bytes)) : Bool :=
-  (headerVals hs b!"accept-encoding").any fun v =>
-    (splitOnByte 44 v).any fun item =>
-      let parts := (splitOnByte 59 item).map (fun p => lowerB (trimWS p))
-      match parts with
-      | coding :: params =>
-        (coding == b!"gzip" || coding == b!"*") &&
-          !params.any (fun p => p == b!"q=0" || p == b!"q=0.0" || p == b!"q=0.00" || p == b!"q=0.000")
-      | [] => false
+  let items := aeItems hs
+  if items.any (·.1 == b!"gzip") then items.all fun i => i.1 != b!"gzip" || !aeRefused i.2
+  else items.any fun i => i.1 == b!"*" && !aeRefused i.2
 
 /-- The MIME type without parameters, lower case. -/
 def mimeBase (m : Bytes) : Bytes := lowerB (trimWS (splitFirst 59 m).1)
@@ -292,16 +313,19 @@ def entryLe (a b : Entry) : Bool :=
 /-- The link to a listed entry: its name as one encoded segment (`/` added for a directory). -/
 def autoindexHref (e : Entry) : Bytes := percentEncodeSeg e.name ++ (if e.isDir then [47] else [])
 
+/-- One line of a listing: the link, the (escaped, shortened) name, the date and the size. -/
+def autoindexRow (e : Entry) : Bytes :=
+  let n := if e.isDir then e.name ++ [47] else e.name
+  let shown := if n.length > 50 then n.take 47 ++ b!"..>" else n
+  b!"<a href=\"" ++ autoindexHref e ++ b!"\">" ++ htmlEscape shown ++ b!"</a>" ++
+    List.replicate (51 - shown.length) 32 ++ listingDate e.mtime ++
+    (let sz := if e.isDir then b!"-" else decDigits e.size; List.replicate (20 - min 20 sz.length) 32 ++ sz) ++ crlf
+
 /-- nginx-style `Index of /dir/` page. Names are URL-encoded in links and HTML-escaped as text. -/
 def autoindexPage (uri : Bytes) (es : List Entry) : Bytes :=
   let es := (es.filter fun e => e.name.head? != some 46).mergeSort entryLe
   let title := b!"Index of " ++ htmlEscape uri
-  let row (e : Entry) : Bytes :=
-    let n := if e.isDir then e.name ++ [47] else e.name
-    let shown := if n.length > 50 then n.take 47 ++ b!"..>" else n
-    b!"<a href=\"" ++ autoindexHref e ++ b!"\">" ++ htmlEscape shown ++ b!"</a>" ++
-      List.replicate (51 - shown.length) 32 ++ listingDate e.mtime ++
-      (let sz := if e.isDir then b!"-" else decDigits e.size; List.replicate (20 - min 20 sz.length) 32 ++ sz) ++ crlf
+  let row := autoindexRow
   b!"<html>\r\n<head><title>" ++ title ++ b!"</title></head>\r\n<body>\r\n<h1>" ++ title ++
     b!"</h1><hr><pre><a href=\"../\">../</a>\r\n" ++ es.flatMap row ++ b!"</pre><hr></body>\r\n</html>\r\n"
 

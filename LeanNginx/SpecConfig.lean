@@ -98,13 +98,14 @@ theorem vector_misplaced :
     elabOk b!"events foo { } http { }" = false := by
   decide +kernel
 
-/-- **`try_files … =code` takes a literal status an error page can carry** (300..599, not 304);
+/-- **`try_files … =code` takes a literal error status** (400..599, the codes the router can answer with);
 no variables. Empty `root`/`alias` are refused. -/
 theorem vector_try_files_code_paths :
     elabOk b!"http { server { location / { try_files $uri =404; } } }" = true ∧
     elabOk b!"http { server { location / { try_files $uri =$x; } } }" = false ∧
     elabOk b!"http { server { location / { try_files $uri =200; } } }" = false ∧
     elabOk b!"http { server { location / { try_files $uri =304; } } }" = false ∧
+    elabOk b!"http { server { location / { try_files $uri =301; } } }" = false ∧
     elabOk b!"http { server { location / { try_files $uri =1000; } } }" = false ∧
     elabOk b!"http { server { root \"\"; } }" = false ∧
     elabOk b!"http { server { location /a/ { alias \"\"; } } }" = false := by
