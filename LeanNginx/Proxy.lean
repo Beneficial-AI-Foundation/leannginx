@@ -113,6 +113,7 @@ inductive UpVerdict where
   | final (code : Nat) (hs : List (Bytes × Bytes)) (fr : UpFrame)
   /-- Unparseable, or framed ambiguously: 502. -/
   | bad
+  deriving DecidableEq
 
 def upstreamVerdict (head : Bytes) : UpVerdict :=
   match parseUpstreamHead head with
@@ -142,14 +143,20 @@ def hiddenUpstream : List Bytes :=
 def relayable (hs : List (Bytes × Bytes)) : List (Bytes × Bytes) :=
   hs.filter fun f => !hiddenUpstream.contains (wireName f.1) && !(connTokens hs).contains (wireName f.1)
 
+/-- Not a framing field (`Content-Length`, `Transfer-Encoding`): only the proxy frames the
+client's response. -/
+def notFraming (f : Bytes × Bytes) : Bool :=
+  wireName f.1 != b!"content-length" && wireName f.1 != b!"transfer-encoding"
+
 /-- The client's response fields for a proxied answer: base fields, the relayable upstream
 fields, `Content-Length` when the upstream's body has a known length (also for HEAD, as the
-upstream stated it), `add_header`, and `Connection`. -/
+upstream stated it), `add_header` (nginx applies it to proxied responses too; framing fields
+excluded), and `Connection`. -/
 def clientFields (base : List (Bytes × Bytes)) (code : Nat) (hs : List (Bytes × Bytes))
     (fr : UpFrame) (adds : List (Bytes × Bytes)) (keep : Bool) : List (Bytes × Bytes) :=
   base ++ relayable hs ++
   (match fr with | .length n => [(b!"Content-Length", decDigits n)] | _ => []) ++
-  addFor adds code ++ [connHeader keep]
+  (addFor adds code).filter notFraming ++ [connHeader keep]
 
 /-- How many body bytes go to the client. -/
 inductive RelayMode where

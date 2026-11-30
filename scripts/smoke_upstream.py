@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Upstream for scripts/smoke.sh: serves a directory like `python3 -m http.server`, plus a few
+paths that answer with awkward but possible upstream responses (chunked bodies, a reset after the
+head, interim 1xx responses, conflicting Content-Length).
+Usage: smoke_upstream.py PORT DIRECTORY"""
+import http.server, socketserver, sys, functools, socket, struct
+
+RAW = {
+    "/chunked": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n"
+                b"6\r\nhello \r\n8;ext=1\r\nchunked\n\r\n0\r\nX-Trailer: t\r\n\r\n",
+    "/interim": b"HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\n"
+                b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nok\n",
+    "/dupcl": b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd",
+    "/extra": b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcEXTRA",
+}
+
+class H(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p in RAW:
+            self.wfile.write(RAW[p]); self.wfile.flush(); self.close_connection = True
+        elif p == "/reset":
+            # a head promising 100000 bytes, a few of them, then a reset (RST, not FIN)
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\npartial")
+            self.wfile.flush()
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            self.connection.close()
+            self.close_connection = True
+        else:
+            super().do_GET()
+
+class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+S(("127.0.0.1", int(sys.argv[1])), functools.partial(H, directory=sys.argv[2])).serve_forever()

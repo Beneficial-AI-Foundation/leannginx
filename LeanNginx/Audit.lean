@@ -537,3 +537,96 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Spec.gzipHeaders_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.gzipHeaders_spec
+
+/-- info: 'LeanNginx.Spec.frame_ready' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.frame_ready
+
+/-- info: 'LeanNginx.Spec.frame_reject' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.frame_reject
+
+/-- info: 'LeanNginx.Spec.frame_incremental' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.frame_incremental
+
+/-- info: 'LeanNginx.Spec.frame_needHead_append' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.frame_needHead_append
+
+/-- info: 'LeanNginx.Spec.noEndBefore_zero' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.noEndBefore_zero
+
+/-- info: 'LeanNginx.Spec.keepAfter_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.keepAfter_spec
+
+/-- info: 'LeanNginx.Spec.bodyLimit_spec' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.bodyLimit_spec
+
+/-- info: 'LeanNginx.Spec.forwardable_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.forwardable_spec
+
+/-- info: 'LeanNginx.Spec.upstreamFields_host' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.upstreamFields_host
+
+/-- info: 'LeanNginx.Spec.upstreamFields_cl' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.upstreamFields_cl
+
+/-- info: 'LeanNginx.Spec.upstreamLine_lf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.upstreamLine_lf
+
+/-- info: 'LeanNginx.Spec.upstreamHead_lf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.upstreamHead_lf
+
+/-- info: 'LeanNginx.Spec.relayable_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.relayable_spec
+
+/-- info: 'LeanNginx.Spec.clientFields_cl' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.clientFields_cl
+
+/-- info: 'LeanNginx.Spec.clientFields_te' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.clientFields_te
+
+/-- info: 'LeanNginx.Spec.upstreamFraming_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.upstreamFraming_spec
+
+/-- info: 'LeanNginx.Spec.parseUpstreamHead_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseUpstreamHead_spec
+
+/-- info: 'LeanNginx.Spec.upstreamVerdict_final' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.upstreamVerdict_final
+
+/-- info: 'LeanNginx.Spec.dechunk_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.dechunk_exact
+
+/-- info: 'LeanNginx.Spec.dechunk_incremental' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.dechunk_incremental
+
+/-- info: 'LeanNginx.Spec.relay_counted' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.relay_counted
+
+/-- info: 'LeanNginx.Spec.proxy_keep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.proxy_keep
+
+/-- info: 'LeanNginx.Spec.vector_proxy_fields' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_proxy_fields
+
+/-- info: 'LeanNginx.Spec.vector_upstream_heads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_upstream_heads
+
+/-- info: 'LeanNginx.Spec.logEscapeByte_nat' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.logEscapeByte_nat
+
+/-- info: 'LeanNginx.Spec.logEscape_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.logEscape_safe
+
+/-- info: 'LeanNginx.Spec.logEscape_no_lf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.logEscape_no_lf
+
+/-- info: 'LeanNginx.Spec.accessLine_one_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.accessLine_one_line
+
+/-- info: 'LeanNginx.Spec.cycleLogLine_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.cycleLogLine_safe
+
+/-- info: 'LeanNginx.Spec.portPart_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.portPart_spec
+
+/-- info: 'LeanNginx.Spec.absLocation_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.absLocation_spec

@@ -19,3 +19,5 @@ import LeanNginx.Serve
 import LeanNginx.Proxy
 import LeanNginx.Proofs.Loop
 import LeanNginx.SpecServe
+import LeanNginx.Proofs.Frame
+import LeanNginx.Proofs.Proxy

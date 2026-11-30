@@ -20,8 +20,9 @@ python3 -c "print('<p>compress me</p>' * 2000)" > "$TMP/page.html"
 echo "smoke:$(openssl passwd -5 hunter2)" > "$TMP/users"
 mkdir -p "$TMP/site/q" "$TMP/site/secret" "$TMP/ls"
 echo "games" > "$TMP/site/q/games.html"; echo "secret page" > "$TMP/site/secret/s.html"
+echo "custom 401" > "$TMP/site/e401.html"; echo "custom 405" > "$TMP/site/e405.html"
 touch "$TMP/ls/javascript:alert(1)"
-python3 -m http.server $UP --bind 127.0.0.1 --directory "$TMP/up" >/dev/null 2>&1 & UPS=$!
+python3 -I scripts/smoke_upstream.py $UP "$TMP/up" >/dev/null 2>&1 & UPS=$!
 cat > "$TMP/t.conf" <<CONF
 http {
   include $(pwd)/conf/mime.types;
@@ -49,6 +50,12 @@ http {
     location = /nocontent { return 204 "must not be sent"; }
     location = /sn { return 200 "\$server_name\n"; }
     location ~ ^/zz|\.bak$ { return 200 "alt\n"; }
+    location /up2/ { proxy_pass http://127.0.0.1:$UP/; add_header X-Smoke proxied; }
+    location /secret2/ { root $TMP/site; auth_basic "smoke2"; auth_basic_user_file $TMP/users; error_page 401 /e401.html; }
+    location = /e401.html { root $TMP/site; }
+    location /p405/ { root $TMP/site; error_page 405 /e405.html; }
+    location = /e405.html { root $TMP/site; }
+    location /cyc/ { try_files /nope \$uri; }
     error_page 404 /404.html;
   }
   server { listen 127.0.0.1:$PORT; server_name *.vhost.test; return 200 "vhost \$host\n"; }
@@ -175,5 +182,26 @@ printf 'http { server { listen 127.0.0.1:%s; server_name www.example.*; } }\n' $
 check "reject trailing wildcard" "1" "$("$BIN" -t -c "$TMP/bad2.conf" >/dev/null 2>&1; echo $?)"
 printf 'http { server { listen 127.0.0.1:%s; location ~ \\bfoo { return 200; } } }\n' $PORT > "$TMP/bad3.conf"
 check "reject unknown regex escape" "1" "$("$BIN" -t -c "$TMP/bad3.conf" >/dev/null 2>&1; echo $?)"
+# Main.lean decisions moved into the pure layer (serveRequest, frame, proxy heads), 2026-11-30
+check "proxy chunked decoded"  "hello chunked" "$(curl -s $B/up2/chunked)"
+check "proxy chunked: no TE"   0 "$(curl -s -D - -o /dev/null $B/up2/chunked | grep -ci '^transfer-encoding')"
+check "proxy 1xx skipped"      "200 ok" "$(curl -s -w '%{http_code} ' -o "$TMP/o" $B/up2/interim; cat "$TMP/o")"
+check "proxy conflicting CL"   502 "$(code $B/up2/dupcl)"
+check "proxy relays CL bytes"  "abc" "$(printf 'GET /up2/extra HTTP/1.0\r\nHost: a\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d')"
+check "proxy reset: one head"  1 "$(printf 'GET /up2/reset HTTP/1.1\r\nHost: a\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | grep -ac '^HTTP/1')"
+check "proxy add_header"       "proxied" "$(curl -s -D - -o /dev/null $B/up2/u.txt | tr -d '\r' | awk -F': ' 'tolower($1)=="x-smoke"{print $2}')"
+check "error_page 401"         "401 custom 401" "$(curl -s -w '%{http_code} ' -o "$TMP/o" $B/secret2/x; cat "$TMP/o")"
+check "error_page 401 challenge" 1 "$(curl -s -D - -o /dev/null $B/secret2/x | grep -ci '^www-authenticate: Basic realm="smoke2"')"
+R405=$(printf 'POST /p405/x HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r')
+check "error_page 405 Allow"   "405 1 1" "$(echo "$R405" | head -1 | cut -d' ' -f2) $(echo "$R405" | grep -c '^Allow: GET, HEAD$') $(echo "$R405" | grep -c 'custom 405')"
+check "redirect cycle 500"     500 "$(code "$B/cyc/a%0d%0aINJECTED")"
+check "error log escaped"      "0 1" "$(grep -c '^INJECTED' "$TMP/err.log") $(grep -c 'x0D.x0AINJECTED' "$TMP/err.log" | awk '{print ($1>0)}')"
+check "absolute redirect"      "http://127.0.0.1:$PORT/files/sub%20dir/" "$(curl -s -o /dev/null -w '%{redirect_url}' -H "Host: 127.0.0.1:$PORT" $B/files/sub%20dir)"
+# keepalive_timeout 0: every response says Connection: close (a second server on the same port)
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+printf 'http { keepalive_timeout 0; access_log off; server { listen 127.0.0.1:%s; return 200 "ka\\n"; } }\n' $PORT > "$TMP/ka0.conf"
+"$BIN" -c "$TMP/ka0.conf" 2>/dev/null & SRV=$!
+i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
+check "keepalive_timeout 0"    "close" "$(curl -s -D - -o /dev/null $B/ | tr -d '\r' | awk -F': ' 'tolower($1)=="connection"{print $2}')"
 
 [ $fail = 0 ] && echo "all smoke checks passed" || { echo "some smoke checks FAILED"; exit 1; }

@@ -2,6 +2,9 @@ import LeanNginx.Spec
 import LeanNginx.Serve
 import LeanNginx.Proxy
 import LeanNginx.Proofs.Loop
+import LeanNginx.Proofs.Frame
+import LeanNginx.Proofs.Proxy
+import LeanNginx.Proofs.Wire
 /-!
 # Specification of the serve loop, request framing and the proxy wire format
 
@@ -263,5 +266,548 @@ theorem gzipHeaders_spec (mime : Bytes) (size : Nat) (mtime : Int) (z : Nat) (va
     · assumption
     · simp [isPrefixB, List.isPrefixOf]
   · cases vary <;> simp [gzipHeaders]
+
+/-! ## 3. Request framing — RFC 9112 §2.2, §6 (nginx-tests: `http_keepalive.t`, `body.t`) -/
+
+/-- **A framed request is exactly what the buffer holds, in order: no desync.** When `frame`
+says a request is ready, the buffer is: ignored empty-line bytes (CR/LF only, RFC 9112 §2.2),
+the head, the empty line that ends it (LF LF or LF CR LF), a body of exactly `Content-Length`
+bytes, and the rest, which is where the next request starts. The head parses to the request
+(`parseRequest`, R1), the body is within the limit, and it lies inside the buffer. So the server
+reads the next request exactly where a front proxy using the same `Content-Length` would. -/
+theorem frame_ready (buf : ByteArray) (k mb : Nat) (req : Request) (hs he bs be : Nat)
+    (h : frame buf k mb = .ready req hs he bs be) :
+    let l := buf.data.toList
+    l = l.take hs ++ l.extract hs he ++ l.extract he bs ++ l.extract bs be ++ l.drop be ∧
+    (∀ c ∈ l.take hs, c = 10 ∨ c = 13) ∧
+    (l.extract he bs = [10, 10] ∨ l.extract he bs = [10, 13, 10]) ∧
+    parseRequest (l.extract hs he) = .ok req ∧
+    (l.extract bs be).length = req.contentLength ∧ req.contentLength ≤ mb ∧ be ≤ buf.size ∧
+    ∀ j, max hs k ≤ j → j < he → headEndAt buf j = none := by
+  intro l
+  unfold frame at h; dsimp only at h
+  split at h
+  · split at h <;> simp at h
+  · rename_i he' bs' hfind
+    obtain ⟨h1, h2, h3, h4⟩ := findHeadEndFrom_first buf _ _ rfl he' bs' hfind
+    have hb := headEndAt_bound buf he' bs' h3
+    have hsk := skipNL_spec buf 0
+    split at h
+    · simp at h
+    · split at h
+      · simp at h
+      · rename_i req' hp
+        split at h
+        · simp at h
+        · split at h
+          · simp at h
+          · rename_i hcl hsz
+            simp only [Frame.ready.injEq] at h
+            obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
+            have hsize : buf.size = l.length := size_eq buf
+            have hs1 : skipNL buf 0 ≤ he' := by omega
+            refine ⟨list_split5 l _ _ _ _ hs1 (Nat.le_of_lt hb.1) (Nat.le_add_right _ _),
+              take_all_nl buf _ (fun j hj => hsk.2.2 j (Nat.zero_le _) hj), headEndAt_sep buf _ _ h3,
+              ?_, ?_, by omega, by omega, h4⟩
+            · rw [← hp, ByteArray.data_extract, Array.toList_extract]
+            · rw [List.extract_eq_take_drop, List.length_take, List.length_drop]; omega
+
+/-- **Every other verdict reads nothing and keeps nothing.** A head that is too large (431), does
+not parse (its status), or announces a body over the limit (413) is answered and the connection
+is closed: the shell sends `rejectCode` with `Connection: close` (`sendErrorPage`), and
+`keepAfter` could not keep it open for those statuses either (they are in `closesStream`, except
+`parseRequest`'s 411, which the shell closes on unconditionally). -/
+theorem frame_reject (buf : ByteArray) (k mb : Nat) (code : Nat)
+    (h : (frame buf k mb).rejectCode = some code) :
+    code = 431 ∨ code = 413 ∨ ∃ hs he, frame buf k mb = .bad code hs he ∧
+      parseRequest (buf.data.toList.extract hs he) = .error code := by
+  revert h
+  unfold frame; dsimp only
+  split
+  · split <;> simp [Frame.rejectCode] <;> omega
+  · rename_i he' bs' _
+    split
+    · simp [Frame.rejectCode]; omega
+    · split
+      · rename_i code' hp
+        simp only [Frame.rejectCode, Option.some.injEq]
+        intro hc; subst hc
+        refine Or.inr (Or.inr ⟨_, _, rfl, ?_⟩)
+        rw [← hp, ByteArray.data_extract, Array.toList_extract]
+      · split
+        · simp [Frame.rejectCode]; omega
+        · split <;> simp [Frame.rejectCode]
+
+/-- **Incremental scanning finds the same request.** The shell keeps the `scanned` position of a
+`needHead` verdict and, after the next read, scans only from there (no quadratic rescan). As long
+as no head ends before that position, framing from it gives exactly the verdict of framing the
+whole buffer from the start. -/
+theorem frame_incremental (buf : ByteArray) (k mb : Nat) (hk : Proofs.NoEndBefore buf k) :
+    frame buf k mb = frame buf 0 mb := by
+  unfold frame; dsimp only
+  have : findHeadEndFrom buf (max (skipNL buf 0) k) = findHeadEndFrom buf (max (skipNL buf 0) 0) := by
+    rw [Nat.max_zero]
+    by_cases hle : k ≤ skipNL buf 0
+    · rw [Nat.max_eq_left hle]
+    · rw [Nat.max_eq_right (by omega)]
+      exact (findHeadEndFrom_skip buf _ _ _ rfl (by omega)
+        (fun x hx1 hx2 => hk x hx1 hx2)).symm
+  rw [this]
+
+/-- **The invariant behind incremental scanning holds after every read.** If no head ends before
+`k` in the buffer and framing it says `needHead k'`, then after appending any bytes no head ends
+before `k'` either (only the last two bytes can start an empty line that the new bytes
+complete). The shell starts every request with `k = 0`, where the invariant is trivial. -/
+theorem frame_needHead_append (buf d : ByteArray) (k mb k' : Nat) (hk : Proofs.NoEndBefore buf k)
+    (h : frame buf k mb = .needHead k') : Proofs.NoEndBefore (buf ++ d) k' := by
+  rw [frame_incremental buf k mb hk] at h
+  unfold frame at h; dsimp only at h
+  split at h
+  · rename_i hnone
+    split at h
+    · simp at h
+    · simp only [Frame.needHead.injEq] at h
+      subst h
+      intro j hj1 hj2
+      have hsk := skipNL_spec buf 0
+      have hmono := skipNL_append buf d 0 (Nat.zero_le _)
+      have hall := findHeadEndFrom_none buf _ _ rfl hnone
+      rw [Nat.max_zero] at hall
+      have hj : j + 2 < buf.size := by omega
+      rw [headEndAt_append buf d j hj]
+      exact hall j (by omega) (by omega)
+  · split at h
+    · simp at h
+    · split at h
+      · simp at h
+      · split at h
+        · simp at h
+        · split at h <;> simp at h
+
+theorem noEndBefore_zero (buf : ByteArray) : Proofs.NoEndBefore buf 0 :=
+  fun _ _ h => absurd h (Nat.not_lt_zero _)
+
+/-- **Keep-alive is decided in one place, and the `Connection` header says it.** The connection
+stays open only if `keepalive_timeout` is not 0, the client asked for keep-alive (RFC 9112 §9.3),
+the status leaves the stream in order and the response was completely framed; with
+`keepalive_timeout 0` every response says `Connection: close`. The shell sends
+`connHeader (keepAfter …)` and loops exactly when the same value is true. -/
+theorem keepAfter_spec (ka : Nat) (req : Request) (code : Nat) (complete : Bool) :
+    (keepAfter ka req code complete = true ↔
+      ka ≠ 0 ∧ req.keepAlive = true ∧ code ∉ closesStream ∧ complete = true) ∧
+    (ka = 0 → connHeader (keepAfter ka req code complete) = (b!"Connection", b!"close")) ∧
+    (connHeader true = (b!"Connection", b!"keep-alive")) ∧
+    (connHeader false = (b!"Connection", b!"close")) := by
+  refine ⟨?_, fun h0 => by simp [keepAfter, h0, connHeader], rfl, rfl⟩
+  simp [keepAfter, Bool.and_eq_true, and_assoc]
+
+/-- **The body limit.** `client_max_body_size n` (n > 0) limits bodies to `n` bytes, the default
+is 1 MiB, and `0` (no limit in nginx) is `maxBodyBuffered` = 64 MiB here, because bodies are held
+in memory. A ready request's body is within the limit (`frame_ready`). -/
+theorem bodyLimit_spec (h : HttpConf) :
+    bodyLimit h ≤ max maxBodyBuffered (h.s.maxBody.getD 0) ∧ (h.s.maxBody = none → bodyLimit h = 1048576) ∧
+    (h.s.maxBody = some 0 → bodyLimit h = maxBodyBuffered) := by
+  unfold bodyLimit
+  split <;> simp_all [maxBodyBuffered] <;> omega
+
+/-! ## 4. Reverse proxy wire format — RFC 9110 §7.6.1, §8.6; RFC 9112 §6.3
+(nginx-tests: `proxy.t`, `proxy_chunked.t`) -/
+
+/-- **No hop-by-hop field reaches the upstream** (RFC 9110 §7.6.1). Every forwarded client field
+is one the client sent, is not hop-by-hop (`Connection`, `Keep-Alive`, `TE`, `Transfer-Encoding`,
+`Upgrade`, …) nor one the proxy sets itself (`Host`, `Content-Length`, `Expect`), and is not named
+in the client's `Connection` header. Names are compared as they are rendered (`cleanName`,
+lower-cased), so a name that only becomes `host` on the wire is caught too. -/
+theorem forwardable_spec (hs : List (Bytes × Bytes)) :
+    ∀ f ∈ forwardable hs, f ∈ hs ∧ wireName f.1 ∉ hopByHop ∧ wireName f.1 ∉ connTokens hs := by
+  intro f hf
+  simp [forwardable] at hf
+  exact hf
+
+/-- **Exactly one `Host` towards the upstream, from the configuration.** Whatever fields the
+client sent, the request to the upstream has exactly one field that renders as `Host`: the
+configured upstream's. -/
+theorem upstreamFields_host (host m : Bytes) (hs : List (Bytes × Bytes)) (n : Nat) :
+    (upstreamFields host m hs n).filter (fun f => wireName f.1 == b!"host") = [(b!"Host", host)] := by
+  have hf : (forwardable hs).filter (fun f => wireName f.1 == b!"host") = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro f hf heq
+    have := (forwardable_spec hs f hf).2.1
+    simp only [beq_iff_eq] at heq
+    rw [heq] at this
+    exact this (by decide)
+  simp only [upstreamFields, List.filter_append, hf, List.append_nil]
+  have hH : wireName b!"Host" = b!"host" := by decide
+  have hC : wireName b!"Connection" = b!"connection" := by decide
+  have hL : wireName b!"Content-Length" = b!"content-length" := by decide
+  split <;> simp [List.filter_cons, hH, hC, hL]
+
+/-- **Content-Length towards the upstream** (RFC 9110 §8.6). The upstream request has exactly one
+`Content-Length`, equal to the body's length, when there is a body or the method is POST, PUT or
+PATCH (`Content-Length: 0` for an empty one); otherwise none. The client's own `Content-Length`
+and `Transfer-Encoding` are never forwarded. -/
+theorem upstreamFields_cl (host m : Bytes) (hs : List (Bytes × Bytes)) (n : Nat) :
+    (upstreamFields host m hs n).filter (fun f => wireName f.1 == b!"content-length") =
+      if n > 0 || needsLength m then [(b!"Content-Length", decDigits n)] else [] := by
+  have hf : (forwardable hs).filter (fun f => wireName f.1 == b!"content-length") = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro f hf heq
+    have := (forwardable_spec hs f hf).2.1
+    simp only [beq_iff_eq] at heq
+    rw [heq] at this
+    exact this (by decide)
+  simp only [upstreamFields, List.filter_append, hf, List.append_nil]
+  have hH : wireName b!"Host" = b!"host" := by decide
+  have hC : wireName b!"Connection" = b!"connection" := by decide
+  have hL : wireName b!"Content-Length" = b!"content-length" := by decide
+  split <;> simp [List.filter_cons, hH, hC, hL]
+
+/-- The request line sent to the upstream is one line: a single LF, at its end, given a method
+and target without LF (a parsed method is a token; a routed target is made of request-target
+bytes, R17). -/
+theorem upstreamLine_lf (m t : Bytes) (h : ∀ c ∈ m ++ t, c ≠ 10) : (upstreamLine m t).count 10 = 1 := by
+  have hm : m.count 10 = 0 := Proofs.count_lf_of_safe m (fun c hc => h c (by simp [hc]))
+  have ht : t.count 10 = 0 := Proofs.count_lf_of_safe t (fun c hc => h c (by simp [hc]))
+  simp only [upstreamLine, List.count_append, hm, ht]
+  decide
+
+/-- **No request splitting towards the upstream.** The upstream head has exactly one line feed
+per field, plus the request line and the empty line (field names and values are cleaned by
+`renderField`, R18), so no client byte can add a header or a second request. -/
+theorem upstreamHead_lf (m t host : Bytes) (hs : List (Bytes × Bytes)) (n : Nat)
+    (h : ∀ c ∈ m ++ t, c ≠ 10) :
+    (upstreamHead m t host hs n).count 10 = (upstreamFields host m hs n).length + 2 := by
+  simp only [upstreamHead, List.count_append, upstreamLine_lf m t h, Proofs.flatMap_renderField_lf]
+  have : crlf.count 10 = 1 := by decide
+  rw [this]; omega
+
+/-- **No hop-by-hop field reaches the client.** Every relayed upstream field is one the upstream
+sent, is not hop-by-hop or framing (`Connection`, `Transfer-Encoding`, `Content-Length`, …) or set
+by the proxy (`Date`, `Server`), and is not named in the upstream's `Connection` header. -/
+theorem relayable_spec (hs : List (Bytes × Bytes)) :
+    ∀ f ∈ relayable hs, f ∈ hs ∧ wireName f.1 ∉ hiddenUpstream ∧ wireName f.1 ∉ connTokens hs := by
+  intro f hf
+  simp [relayable] at hf
+  exact hf
+
+/-- **At most one Content-Length towards the client, and it is the relayed length.** The client
+head of a proxied answer carries a `Content-Length` exactly when the upstream's body has a known
+length `n`, and then exactly one, equal to `n` (`relayMode` relays exactly `n` bytes; HEAD and
+bodyless answers relay none). `add_header` cannot add one. -/
+theorem clientFields_cl (tokens : Bool) (date : Bytes) (code : Nat) (hs : List (Bytes × Bytes))
+    (fr : UpFrame) (adds : List (Bytes × Bytes)) (keep : Bool) :
+    (clientFields (baseHeaders tokens date) code hs fr adds keep).filter
+        (fun f => wireName f.1 == b!"content-length") =
+      (match fr with | .length n => [(b!"Content-Length", decDigits n)] | _ => []) := by
+  have hr : (relayable hs).filter (fun f => wireName f.1 == b!"content-length") = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro f hf heq
+    have := (relayable_spec hs f hf).2.1
+    simp only [beq_iff_eq] at heq
+    rw [heq] at this
+    exact this (by decide)
+  have ha : ((addFor adds code).filter notFraming).filter (fun f => wireName f.1 == b!"content-length") = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro f hf heq
+    simp only [List.mem_filter, notFraming, Bool.and_eq_true, bne_iff_ne, ne_eq] at hf
+    simp only [beq_iff_eq] at heq
+    exact hf.2.1 heq
+  have hS : wireName b!"Server" = b!"server" := by decide
+  have hD : wireName b!"Date" = b!"date" := by decide
+  have hC : wireName b!"Connection" = b!"connection" := by decide
+  have hL : wireName b!"Content-Length" = b!"content-length" := by decide
+  simp only [clientFields, baseHeaders, List.filter_append, hr, ha, List.append_nil]
+  cases fr <;> simp [connHeader, hS, hD, hC, hL]
+
+/-- The client head of a proxied answer never carries `Transfer-Encoding`: a chunked upstream body
+is decoded (`Dechunk`) and relayed up to the close. -/
+theorem clientFields_te (tokens : Bool) (date : Bytes) (code : Nat) (hs : List (Bytes × Bytes))
+    (fr : UpFrame) (adds : List (Bytes × Bytes)) (keep : Bool) :
+    (clientFields (baseHeaders tokens date) code hs fr adds keep).filter
+        (fun f => wireName f.1 == b!"transfer-encoding") = [] := by
+  rw [List.filter_eq_nil_iff]
+  intro f hf heq
+  simp only [beq_iff_eq] at heq
+  simp only [clientFields, baseHeaders, List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at hf
+  rcases hf with (((hb | hr) | hl) | ha) | hc
+  · have hS : wireName b!"Server" = b!"server" := by decide
+    have hD : wireName b!"Date" = b!"date" := by decide
+    rcases hb with rfl | rfl
+    · simp only [hS] at heq; revert heq; decide
+    · simp only [hD] at heq; revert heq; decide
+  · have := (relayable_spec hs f hr).2.1; rw [heq] at this; exact this (by decide)
+  · have hL : wireName b!"Content-Length" = b!"content-length" := by decide
+    cases fr <;> simp at hl; subst hl; simp only [hL] at heq; revert heq; decide
+  · simp only [List.mem_filter, notFraming, Bool.and_eq_true, bne_iff_ne, ne_eq] at ha
+    exact ha.2.2 heq
+  · subst hc; revert heq; cases keep <;> decide
+
+/-- **The upstream's framing is unambiguous, or the answer is 502** (RFC 9112 §6.3). A body
+length is accepted only from `Content-Length` values that all parse to the same number with no
+`Transfer-Encoding`; chunked only as the single coding with no `Content-Length`; read-until-close
+only with neither; bodyless statuses have no body. Anything else (`upstreamFraming = none`)
+is a 502. -/
+theorem upstreamFraming_spec (code : Nat) (hs : List (Bytes × Bytes)) (fr : UpFrame)
+    (h : upstreamFraming code hs = some fr) :
+    (fr = .none ↔ bodyless code = true) ∧
+    (∀ n, fr = .length n → headerVals hs b!"transfer-encoding" = [] ∧
+      headerVals hs b!"content-length" ≠ [] ∧ ∀ v ∈ headerVals hs b!"content-length", parseNat? v = some n) ∧
+    (fr = .chunked → headerVals hs b!"content-length" = [] ∧
+      (headerVals hs b!"transfer-encoding").map (fun v => lowerB (trimWS v)) = [b!"chunked"]) ∧
+    (fr = .close → headerVals hs b!"content-length" = [] ∧ headerVals hs b!"transfer-encoding" = []) := by
+  unfold upstreamFraming at h
+  dsimp only at h
+  split at h
+  · simp at h; subst h; simp_all
+  · rename_i hb
+    split at h
+    · rename_i hte
+      split at h
+      · rename_i hc
+        simp only [Option.some.injEq] at h; subst h
+        simp only [Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hc
+        simp_all
+      · simp at h
+    · rename_i hte
+      simp only [Bool.not_eq_true', List.isEmpty_eq_false_iff, ne_eq, Decidable.not_not] at hte
+      split at h
+      · rename_i hcl
+        simp only [Option.some.injEq] at h; subst h; simp_all
+      · rename_i v vs hcl
+        split at h
+        · rename_i n hn
+          split at h
+          · rename_i hall
+            simp only [Option.some.injEq] at h; subst h
+            refine ⟨by simp [hb], ?_, by simp, by simp⟩
+            intro n' hn'
+            simp only [UpFrame.length.injEq] at hn'; subst hn'
+            refine ⟨hte, by simp [hcl], ?_⟩
+            intro w hw
+            rw [hcl] at hw
+            simp only [List.mem_cons] at hw
+            rcases hw with rfl | hw
+            · exact hn
+            · simp only [List.all_eq_true, beq_iff_eq] at hall
+              rw [hall w hw]; exact hn
+          · simp at h
+        · simp at h
+
+/-- **The upstream status line is checked** (RFC 9112 §4). An accepted upstream head starts
+with `HTTP/1.x`, has a three-digit status 100–599, and every field line is a token name with a
+legal value (`parseFields`, as for requests). -/
+theorem parseUpstreamHead_spec (head : Bytes) (code : Nat) (hs : List (Bytes × Bytes))
+    (h : parseUpstreamHead head = some (code, hs)) :
+    100 ≤ code ∧ code ≤ 599 ∧ ∃ line rest, headLines head = line :: rest ∧
+      isPrefixB b!"HTTP/1." (splitFirst 32 line).1 = true ∧ (splitFirst 32 line).1.length = 8 ∧
+      parseFields rest = some hs := by
+  unfold parseUpstreamHead at h
+  split at h
+  · simp at h
+  · rename_i line rest hl
+    split at h
+    · rename_i ver r hsp
+      split at h
+      · rename_i hv
+        simp only [Bool.and_eq_true, beq_iff_eq] at hv
+        dsimp only at h
+        split at h
+        · rename_i c hc
+          split at h
+          · rename_i hr
+            simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hr
+            cases hf : parseFields rest with
+            | none => rw [hf] at h; simp at h
+            | some fs =>
+              rw [hf] at h
+              simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨rfl, rfl⟩ := h
+              refine ⟨hr.1.2, hr.2, line, rest, hl, ?_, ?_, hf⟩
+              · rw [hsp]; exact hv.1.2
+              · rw [hsp]; exact hv.1.1
+          · simp at h
+        · simp at h
+      · simp at h
+    · simp at h
+
+/-- **Interim responses are never relayed.** A final upstream answer has status 200–599 (1xx are
+skipped as `interim`), parsed by `parseUpstreamHead`, with the framing of `upstreamFraming`. -/
+theorem upstreamVerdict_final (head : Bytes) (code : Nat) (hs : List (Bytes × Bytes)) (fr : UpFrame)
+    (h : upstreamVerdict head = .final code hs fr) :
+    200 ≤ code ∧ code ≤ 599 ∧ upstreamFraming code hs = some fr ∧
+      ∃ fs, parseUpstreamHead head = some (code, fs) ∧ fs = hs := by
+  unfold upstreamVerdict at h
+  split at h
+  · simp at h
+  · rename_i c fs hp
+    split at h
+    · simp at h
+    · rename_i hc
+      split at h
+      · rename_i fr' hfr
+        simp only [UpVerdict.final.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
+        exact ⟨by omega, (parseUpstreamHead_spec head _ _ hp).2.1, hfr, _, hp, rfl⟩
+      · simp at h
+
+/-- **Chunked decoding is exact** (RFC 9112 §7.1). Feeding the chunked encoding of any list of
+well-formed chunks (hex size of at most 16 digits equal to the data length), the last chunk `0`
+and the final CRLF, followed by anything, gives back exactly the chunks' data and ends in `done`
+(what follows is never relayed). -/
+theorem dechunk_exact (cs : List (Bytes × Bytes)) (rest : Bytes) (h : ∀ ch ∈ cs, Proofs.GoodChunk ch) :
+    Dechunk.start.feed (cs.flatMap (fun ch => encodeChunk ch.1 ch.2) ++ b!"0\r\n\r\n" ++ rest) =
+      (.done, cs.flatMap (·.2)) :=
+  Proofs.dechunk_roundtrip cs rest h
+
+/-- **Chunked decoding is incremental.** Feeding bytes in pieces as they arrive gives the same
+state and output as feeding them at once, so it does not matter how the upstream's bytes are
+split into reads. -/
+theorem dechunk_incremental (s : Dechunk) (a b : Bytes) :
+    s.feed (a ++ b) = ((((s.feed a).1).feed b).1, (s.feed a).2 ++ (((s.feed a).1).feed b).2) :=
+  Proofs.feed_append a b s
+
+/-- **A counted relay sends exactly the announced length.** With a known upstream length `n`, a
+GET relays exactly `n` bytes (`relayMode`), whatever reads they arrive in: the first `n` bytes of
+the upstream's body (`relayCounted`), and nothing of what follows; a HEAD relays nothing. -/
+theorem relay_counted (head : Bool) (n : Nat) (cs : List Bytes) :
+    relayMode head (.length n) = (if head then .nothing else .exactly n) ∧
+      relayCounted n cs = cs.flatten.take n :=
+  ⟨by cases head <;> rfl, Proofs.relayCounted_take n cs⟩
+
+/-- **Keep-alive after a proxied answer** only when the client can tell where the body ends
+(`Content-Length` or no body): a chunked or close-delimited relay closes the connection. -/
+theorem proxy_keep (ka : Nat) (req : Request) (code : Nat) (fr : UpFrame)
+    (h : keepAfter ka req code fr.delimited = true) : fr = .none ∨ ∃ n, fr = .length n := by
+  cases fr <;> simp_all [UpFrame.delimited, keepAfter]
+
+/-- Proxy vectors: a client's `Connection: x-secret` makes `X-Secret` hop-by-hop; the upstream
+gets its own `Host`, `Connection: close` and `Content-Length: 0` for an empty POST. -/
+theorem vector_proxy_fields :
+    upstreamFields b!"up:8080" b!"POST" [(b!"connection", b!"x-secret"), (b!"x-secret", b!"1"),
+      (b!"host", b!"evil"), (b!"accept", b!"*/*")] 0 =
+      [(b!"Host", b!"up:8080"), (b!"Connection", b!"close"), (b!"Content-Length", b!"0"),
+       (b!"accept", b!"*/*")] := by
+  decide +kernel
+
+/-- Upstream head vectors: a 1xx is interim; conflicting `Content-Length` values and
+`Transfer-Encoding` with `Content-Length` are refused; `HTTP/2` is refused. -/
+theorem vector_upstream_heads :
+    upstreamVerdict b!"HTTP/1.1 100 Continue" = .interim ∧
+    upstreamVerdict b!"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2" = .bad ∧
+    upstreamVerdict b!"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked" = .bad ∧
+    upstreamVerdict b!"HTTP/2 200 OK" = .bad ∧
+    upstreamVerdict b!"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked" =
+      .final 200 [(b!"transfer-encoding", b!"chunked")] .chunked := by
+  decide +kernel
+
+/-! ## 5. Redirects and logs (nginx-tests: `rewrite.t`, `access_log.t`) -/
+
+/-- A byte allowed in a log field: printable ASCII except `"`. -/
+def logOk (x : UInt8) : Bool := 32 ≤ x && x < 127 && x != 34
+
+/-- Every escaped byte is allowed in a log field (checked for all 256 bytes). -/
+theorem logEscapeByte_nat : ∀ n, n < 256 → ((logEscapeByte n.toUInt8).all logOk) = true := by
+  decide +kernel
+
+/-- **Log lines cannot be forged** (CWE-117). Escaped request bytes are printable ASCII without
+`"`: no CR or LF to start a new log line, no quote to end a field early. -/
+theorem logEscape_safe (b : Bytes) : ∀ c ∈ logEscape b, 32 ≤ c ∧ c < 127 ∧ c ≠ 34 := by
+  intro c hc
+  simp only [logEscape, List.mem_flatMap] at hc
+  obtain ⟨x, _, hx⟩ := hc
+  have h := Proofs.byte_of_nat (fun x => (logEscapeByte x).all logOk) logEscapeByte_nat x
+  simp only [List.all_eq_true] at h
+  have := h c hx
+  simp only [logOk, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne, ne_eq] at this
+  exact ⟨this.1.1, this.1.2, this.2⟩
+
+/-- Escaped bytes contain no line feed. -/
+theorem logEscape_no_lf (b : Bytes) : (logEscape b).count 10 = 0 :=
+  Proofs.count_lf_of_safe _ fun c hc h => by have := (logEscape_safe b c hc).1; subst h; exact absurd this (by decide)
+
+/-- **One request, one access-log line.** Whatever the request line, `Referer` and
+`User-Agent` carry, an access-log line has exactly one LF, at its end. -/
+theorem accessLine_one_line (peer time reqLine : Bytes) (status sent : Nat) (referer ua : Option Bytes) :
+    (accessLine peer time reqLine status sent referer ua).count 10 = 1 ∧
+    (accessLine peer time reqLine status sent referer ua).getLast? = some 10 := by
+  constructor
+  · cases referer <;> cases ua <;>
+      simp only [accessLine, List.count_append, logEscape_no_lf, Proofs.decDigits_no_lf] <;> decide
+  · unfold accessLine
+    rw [List.getLast?_append]
+    simp
+
+/-- **The redirection-cycle error message is one printable line.** The decoded `$uri` it quotes
+(which may hold `%0d%0a` decoded to CR LF) is escaped. -/
+theorem cycleLogLine_safe (uri : Bytes) : ∀ c ∈ cycleLogLine uri, 32 ≤ c ∧ c < 127 := by
+  intro c hc
+  simp only [cycleLogLine, List.mem_append] at hc
+  rcases hc with (h | h) | h
+  · revert c; decide
+  · exact ⟨(logEscape_safe uri c h).1, (logEscape_safe uri c h).2.1⟩
+  · revert c; decide
+
+/-- The port part of an absolute redirect is empty or `:` followed by digits. -/
+theorem portPart_spec (scheme : Bytes) (port : Nat) :
+    portPart scheme port = [] ∨ ∃ d, portPart scheme port = 58 :: d ∧ ∀ c ∈ d, isDigit c = true := by
+  unfold portPart
+  by_cases hp : (port == (if scheme == b!"https" then 443 else 80)) = true
+  · rw [if_pos hp]; exact Or.inl rfl
+  · rw [if_neg hp]
+    refine Or.inr ⟨_, rfl, fun c hc => ?_⟩
+    rcases Proofs.decDigits_go_digits _ _ _ c hc with h | h
+    · simp at h
+    · exact h
+
+/-- **Absolute redirects stay on the request's host** (RFC 9110 §10.2.2). A `Location` path
+(`/…`) becomes `scheme://host[:port]` followed by the path, with the host and scheme the request
+came in on (the host is R2-clean); anything else is kept as written. No CR or LF is added, and the
+result never starts with `//` (a scheme-relative URL to another host). -/
+theorem absLocation_spec (scheme host : Bytes) (port : Nat) (loc : Bytes) :
+    (loc.head? = some 47 → ∃ pp, (pp = [] ∨ ∃ d, pp = 58 :: d ∧ ∀ c ∈ d, isDigit c = true) ∧
+      absLocation scheme host port loc = scheme ++ b!"://" ++ host ++ pp ++ loc) ∧
+    (loc.head? ≠ some 47 → absLocation scheme host port loc = loc) ∧
+    ((∀ c ∈ scheme ++ host ++ loc, c ≠ 10 ∧ c ≠ 13) →
+      ∀ c ∈ absLocation scheme host port loc, c ≠ 10 ∧ c ≠ 13) ∧
+    (scheme ≠ [] → scheme.head? ≠ some 47 → (absLocation scheme host port loc).take 2 ≠ [47, 47]) := by
+  refine ⟨fun h => ?_, fun h => ?_, fun hc => ?_, fun hs hs2 => ?_⟩
+  · unfold absLocation
+    rw [if_pos (by simp [h])]
+    exact ⟨_, portPart_spec scheme port, rfl⟩
+  · unfold absLocation
+    rw [if_neg (by simpa using h)]
+  · unfold absLocation
+    split
+    · intro c hm
+      simp only [List.mem_append] at hm
+      rcases hm with (((h1 | h2) | h3) | h4) | h5
+      · exact hc c (by simp [h1])
+      · revert c; decide
+      · exact hc c (by simp [h3])
+      · rcases portPart_spec scheme port with h | ⟨d, hd, hdig⟩
+        · rw [h] at h4; simp at h4
+        · rw [hd] at h4
+          simp only [List.mem_cons] at h4
+          rcases h4 with rfl | h4
+          · decide
+          · have := hdig c h4
+            simp only [isDigit, Bool.and_eq_true, decide_eq_true_eq] at this
+            constructor <;> (intro h; subst h; simp at this)
+      · exact hc c (by simp [h5])
+    · exact fun c h => hc c (by simp [h])
+  · unfold absLocation
+    split
+    · obtain ⟨x, xs, rfl⟩ := List.exists_cons_of_ne_nil hs
+      simp only [List.head?_cons, ne_eq, Option.some.injEq] at hs2
+      cases xs with
+      | nil => simp [hs2]
+      | cons y ys => simp [hs2]
+    · rename_i hl
+      intro h2
+      have : loc.head? = some 47 := by
+        cases loc with
+        | nil => simp at h2
+        | cons a as => simp at h2 ⊢; exact h2.1
+      simp [this] at hl
 
 end LeanNginx.Spec

@@ -105,7 +105,7 @@ def frame (buf : ByteArray) (scanFrom maxBody : Nat) : Frame :=
   | none => if buf.size > maxHead then .tooLarge else .needHead (max s (buf.size - 2))
   | some (he, bs) =>
     if he > maxHead then .tooLarge
-    else match parseRequest (buf.extract s he).toList with
+    else match parseRequest (buf.extract s he).data.toList with
       | .error code => .bad code s he
       | .ok req =>
         if req.contentLength > maxBody then .tooBig req
@@ -173,13 +173,14 @@ def Step.andThen : Step → (Action → SStep) → SStep
   | .done a, f => f a
   | .stat p k, f => .stat p fun r => (k r).andThen f
 
+/-- The `:port` of an absolute URL: empty for the scheme's default port. -/
+def portPart (scheme : Bytes) (port : Nat) : Bytes :=
+  if port == (if scheme == b!"https" then 443 else 80) then [] else 58 :: decDigits port
+
 /-- `Location` of a redirect: a path (`/…`) is made absolute with the scheme, host and port the
 request came in on (the port only when it is not the scheme's default), as nginx does. -/
 def absLocation (scheme host : Bytes) (port : Nat) (loc : Bytes) : Bytes :=
-  let dflt := if scheme == b!"https" then 443 else 80
-  if loc.head? == some 47 then
-    scheme ++ b!"://" ++ host ++ (if port == dflt then [] else 58 :: decDigits port) ++ loc
-  else loc
+  if loc.head? == some 47 then scheme ++ b!"://" ++ host ++ portPart scheme port ++ loc else loc
 
 /-- The host a request is answered for (`$host`): the request's, else the server's first real
 name, else `localhost`. -/
