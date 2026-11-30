@@ -36,13 +36,22 @@ def takeWord : Bytes → Bytes × Bytes
     if wordEnd c then ([], c :: rest)
     else let (w, r) := takeWord rest; (c :: w, r)
 
-/-- Quoted string body after the opening quote `q`; handles `\"`, `\\`, `\n`, `\t`. -/
+/-- What a backslash followed by `c` stands for inside a quoted string, as in nginx's
+`ngx_conf_read_token`: `\"`, `\'` and `\\` are the byte itself, `\n`, `\t`, `\r` are control
+bytes, and any other escape is kept as written, backslash included (so a regex such as
+`"^/admin/\d+"` reaches the regex compiler unchanged). -/
+def unescape (c : UInt8) : Bytes :=
+  if c == 34 || c == 39 || c == 92 then [c]
+  else if c == 110 then [10] else if c == 116 then [9] else if c == 114 then [13]
+  else [92, c]
+
+/-- Quoted string body after the opening quote `q`; a backslash escapes the next byte
+(see `unescape`). -/
 def takeQuoted (q : UInt8) : Bytes → Option (Bytes × Bytes)
   | [] => none
   | 92 :: c :: rest => do
     let (w, r) ← takeQuoted q rest
-    let c' := if c == 110 then 10 else if c == 116 then 9 else if c == 114 then 13 else c
-    pure (c' :: w, r)
+    pure (unescape c ++ w, r)
   | c :: rest =>
     if c == q then some ([], rest)
     else do let (w, r) ← takeQuoted q rest; pure (c :: w, r)
@@ -323,14 +332,26 @@ def parseReturn (args : List Bytes) : Except String (Nat × Option Bytes) :=
     | none => .error s!"invalid return code \"{toStr a}\""
   | _ => .error "invalid number of arguments in \"return\" directive"
 
-/-! ### Elaboration -/
+/-! ### Elaboration
+
+Every level (`main`, `events`, `http`, `server`, `location`) is a fold of a *step* over the
+block's directives (`foldBody`). Each step first classifies the directive (`classify`): a
+directive leannginx implements (`Known`) and that is allowed in this block, a tuning knob with no
+effect (`silentDirectives`, `ignoredDirectives`), or an error (refused for security, misplaced,
+unknown). Nothing else is accepted, so a successful elaboration has looked at every directive.
+
+Single-valued directives (`root`, `alias`, `auth_basic`, `proxy_pass`, `try_files`, …) may be
+given once per block, like in nginx ("is duplicate"); `index`, `add_header`, `error_page`,
+`listen` and `server_name` accumulate; of several `return`s the first one wins (nginx's rewrite
+phase stops at the first). Two `location`s with the same URI and kind (`=`, or prefix/`^~`) are
+refused ("duplicate location"). -/
 
 /-- Tuning knobs of nginx's process model and buffers: accepted silently, no effect. -/
 def silentDirectives : List Bytes :=
-  [b!"worker_connections", b!"pid", b!"sendfile", b!"tcp_nopush",
+  [b!"pid", b!"sendfile", b!"tcp_nopush",
    b!"tcp_nodelay", b!"types_hash_max_size", b!"types_hash_bucket_size",
-   b!"server_names_hash_bucket_size", b!"server_names_hash_max_size", b!"multi_accept",
-   b!"use", b!"worker_rlimit_nofile", b!"client_body_buffer_size", b!"keepalive_requests",
+   b!"server_names_hash_bucket_size", b!"server_names_hash_max_size",
+   b!"worker_rlimit_nofile", b!"client_body_buffer_size", b!"keepalive_requests",
    b!"reset_timedout_connection", b!"open_file_cache", b!"client_header_timeout",
    b!"client_body_timeout", b!"send_timeout", b!"proxy_http_version", b!"proxy_buffering",
    b!"proxy_read_timeout", b!"proxy_connect_timeout", b!"proxy_send_timeout",
@@ -346,86 +367,6 @@ def ignoredDirectives : List Bytes :=
    b!"gzip_disable", b!"gzip_static", b!"charset", b!"proxy_redirect", b!"etag",
    b!"if_modified_since", b!"expires"]
 
-abbrev Elab := StateT (List String) (Except String)
-
-def warn (m : String) : Elab Unit := modify (· ++ [m])
-
-def needArgs (d : Directive) (lo hi : Nat) : Elab Unit := do
-  let n := d.args.length
-  unless lo ≤ n && n ≤ hi do
-    throw s!"invalid number of arguments in \"{toStr d.name}\" directive"
-
-def noBlock (d : Directive) : Elab Unit :=
-  if d.block.isSome then throw s!"directive \"{toStr d.name}\" has no opening \"\{\"" else pure ()
-
-/-- Settings directives valid at http, server and location level. Returns `none` if `d`
-is not one of them. -/
-def elabSetting (s : Settings) (d : Directive) : Elab (Option Settings) := do
-  let n := d.name
-  if n == b!"root" then
-    needArgs d 1 1; noBlock d; return some { s with root := d.args.head? }
-  if n == b!"index" then
-    needArgs d 1 64; noBlock d; return some { s with index := some d.args }
-  if n == b!"autoindex" then
-    noBlock d; let v ← liftM (onOff n d.args); return some { s with autoindex := some v }
-  if n == b!"add_header" then
-    needArgs d 2 3; noBlock d
-    match d.args with
-    | [_, _, flag] =>
-      throw s!"the \"{toStr flag}\" parameter of \"add_header\" is not supported: leannginx applies add_header only to 2xx/3xx responses, so headers would be silently missing on error responses. Use the two-argument form."
-    | k :: v :: _ =>
-      unless isToken k && validValue v do throw "invalid header in \"add_header\" directive"
-      if framingHeaders.contains (lowerB k) then
-        throw s!"\"add_header {toStr k}\" is not allowed: the server frames every response itself, and a second framing header would let a client or a proxy read the response stream differently"
-      return some { s with addHeaders := some (s.addHeaders.getD [] ++ [(k, v)]) }
-    | _ => throw "invalid number of arguments in \"add_header\" directive"
-  if n == b!"error_page" then
-    needArgs d 2 64; noBlock d
-    let uri := d.args.getLast!
-    let codes := d.args.dropLast
-    let mut pages := s.errorPages.getD []
-    for c in codes do
-      match parseNat? c with
-      | some k => if errorPageCodeOk k then pages := pages ++ [(k, uri)]
-                  else throw s!"value \"{toStr c}\" must be between 300 and 599 (and not 304, which has no body)"
-      | none => throw s!"invalid value \"{toStr c}\" (\"=code\" responses are not supported)"
-    return some { s with errorPages := some pages }
-  if n == b!"default_type" then
-    needArgs d 1 1; noBlock d; return some { s with defaultType := d.args.head? }
-  if n == b!"ssl_certificate" then
-    needArgs d 1 1; noBlock d; return some { s with sslCert := d.args.head? }
-  if n == b!"ssl_certificate_key" then
-    needArgs d 1 1; noBlock d; return some { s with sslKey := d.args.head? }
-  if n == b!"gzip" then
-    noBlock d; let v ← liftM (onOff n d.args); return some { s with gzip := some v }
-  if n == b!"gzip_vary" then
-    noBlock d; let v ← liftM (onOff n d.args); return some { s with gzipVary := some v }
-  if n == b!"gzip_types" then
-    needArgs d 1 256; noBlock d; return some { s with gzipTypes := some (d.args.map lowerB) }
-  if n == b!"gzip_min_length" then
-    needArgs d 1 1; noBlock d
-    match parseSize d.args.head! with
-    | some v => return some { s with gzipMinLength := some v }
-    | none => throw "\"gzip_min_length\" directive invalid value"
-  if n == b!"gzip_comp_level" then
-    needArgs d 1 1; noBlock d
-    match parseNat? d.args.head! with
-    | some v => if 1 ≤ v && v ≤ 9 then return some { s with gzipLevel := some v }
-                else throw "\"gzip_comp_level\" must be between 1 and 9"
-    | none => throw "\"gzip_comp_level\" directive invalid value"
-  if n == b!"auth_basic" then
-    needArgs d 1 1; noBlock d
-    let a := d.args.head!
-    return some { s with authBasic := some (if a == b!"off" then none else some a) }
-  if n == b!"auth_basic_user_file" then
-    needArgs d 1 1; noBlock d; return some { s with authUserFile := d.args.head? }
-  if n == b!"client_max_body_size" then
-    needArgs d 1 1; noBlock d
-    match parseSize d.args.head! with
-    | some v => return some { s with maxBody := some v }
-    | none => throw "\"client_max_body_size\" directive invalid value"
-  return none
-
 /-- Unsupported directives whose *silent* acceptance would turn off a protection the operator
 asked for. These fail `nginx -t` with an explanation, so the operator is never left trusting a
 defence that is not in effect (a stock nginx honours each of these). -/
@@ -439,148 +380,407 @@ def securityRejected : List (Bytes × String) :=
    (b!"server_name_in_redirect",
       "leannginx redirects always use the request Host; this directive would have no effect.")]
 
-def elabIgnored (d : Directive) : Elab Bool := do
-  if let some reason := securityRejected.lookup d.name then
-    throw s!"directive \"{toStr d.name}\" is not supported and silently accepting it would disable a protection: {reason}"
-  if silentDirectives.contains d.name then return true
-  if ignoredDirectives.contains d.name then
-    warn s!"directive \"{toStr d.name}\" is accepted but has no effect in leannginx"
-    return true
-  if d.name == b!"events" && d.block.isSome then return true
-  if d.name == b!"error_log" then return true
-  return false
+/-- The block a directive appears in. -/
+inductive Ctx where
+  | main | events | http | server | location
+  deriving Repr, DecidableEq, Inhabited
 
-def unknown (d : Directive) (ctx : String) : Elab α :=
-  throw s!"unknown directive \"{toStr d.name}\" (or not allowed in {ctx})"
+def Ctx.name : Ctx → String
+  | .main => "main" | .events => "events" | .http => "http" | .server => "server"
+  | .location => "location"
 
-def elabLocation (d : Directive) : Elab Location := do
-  let (kind, uri) ← match d.args with
-    | [u] =>
-      if u.head? == some 64 then throw "named locations (@name) are not supported"
-      pure (LocKind.pre, u)
-    | [m, u] =>
-      if m == b!"=" then pure (LocKind.exact, u)
-      else if m == b!"^~" then pure (LocKind.noRegex, u)
-      else if m == b!"~" || m == b!"~*" then
-        match compileRegex (m == b!"~*") u with
-        | .ok re => pure (LocKind.regex re, u)
-        | .error e => throw s!"{e} in location \"{toStr u}\""
-      else throw s!"invalid location modifier \"{toStr m}\""
-    | _ => throw "invalid number of arguments in \"location\" directive"
-  let isRegex := match kind with | .regex _ => true | _ => false
-  unless isRegex || uri.head? == some 47 do throw s!"location \"{toStr uri}\" must start with \"/\""
-  let some body := d.block | throw "directive \"location\" has no opening \"{\""
-  let mut l : Location := { kind, uri }
-  for c in body do
-    if let some s ← elabSetting l.s c then l := { l with s }; continue
-    if ← elabIgnored c then continue
-    let n := c.name
-    if n == b!"alias" then
-      needArgs c 1 1; noBlock c; l := { l with alias := c.args.head? }
-    else if n == b!"return" then
-      noBlock c; let r ← liftM (parseReturn c.args); l := { l with ret := some r }
-    else if n == b!"try_files" then
-      needArgs c 2 64; noBlock c; l := { l with tryFiles := some c.args }
-    else if n == b!"proxy_pass" then
-      needArgs c 1 1; noBlock c; let u ← liftM (parseUpstream c.args.head!)
+/-- The directives leannginx implements. -/
+inductive Known where
+  | root | index | autoindex | addHeader | errorPage | defaultType
+  | gzip | gzipVary | gzipTypes | gzipMinLength | gzipCompLevel
+  | authBasic | authBasicUserFile
+  | sslCertificate | sslCertificateKey | clientMaxBodySize
+  | alias | tryFiles | proxyPass
+  | ret
+  | listen | serverName | location
+  | server | types | accessLog | keepaliveTimeout | serverTokens
+  | http | events | workerProcesses
+  | errorLog
+  | workerConnections | use | multiAccept | acceptMutex | acceptMutexDelay | workerAioRequests
+  deriving Repr, DecidableEq, Inhabited
+
+def Known.name : Known → Bytes
+  | .root => b!"root" | .index => b!"index" | .autoindex => b!"autoindex"
+  | .addHeader => b!"add_header" | .errorPage => b!"error_page"
+  | .defaultType => b!"default_type" | .gzip => b!"gzip" | .gzipVary => b!"gzip_vary"
+  | .gzipTypes => b!"gzip_types" | .gzipMinLength => b!"gzip_min_length"
+  | .gzipCompLevel => b!"gzip_comp_level" | .authBasic => b!"auth_basic"
+  | .authBasicUserFile => b!"auth_basic_user_file" | .sslCertificate => b!"ssl_certificate"
+  | .sslCertificateKey => b!"ssl_certificate_key"
+  | .clientMaxBodySize => b!"client_max_body_size" | .alias => b!"alias"
+  | .tryFiles => b!"try_files" | .proxyPass => b!"proxy_pass" | .ret => b!"return"
+  | .listen => b!"listen" | .serverName => b!"server_name" | .location => b!"location"
+  | .server => b!"server" | .types => b!"types" | .accessLog => b!"access_log"
+  | .keepaliveTimeout => b!"keepalive_timeout" | .serverTokens => b!"server_tokens"
+  | .http => b!"http" | .events => b!"events" | .workerProcesses => b!"worker_processes"
+  | .errorLog => b!"error_log" | .workerConnections => b!"worker_connections"
+  | .use => b!"use" | .multiAccept => b!"multi_accept" | .acceptMutex => b!"accept_mutex"
+  | .acceptMutexDelay => b!"accept_mutex_delay"
+  | .workerAioRequests => b!"worker_aio_requests"
+
+def Known.all : List Known :=
+  [.root, .index, .autoindex, .addHeader, .errorPage, .defaultType, .gzip, .gzipVary,
+   .gzipTypes, .gzipMinLength, .gzipCompLevel, .authBasic, .authBasicUserFile,
+   .sslCertificate, .sslCertificateKey, .clientMaxBodySize, .alias, .tryFiles, .proxyPass,
+   .ret, .listen, .serverName, .location, .server, .types, .accessLog, .keepaliveTimeout,
+   .serverTokens, .http, .events, .workerProcesses, .errorLog, .workerConnections, .use,
+   .multiAccept, .acceptMutex, .acceptMutexDelay, .workerAioRequests]
+
+def Known.ofName (n : Bytes) : Option Known := Known.all.find? (·.name == n)
+
+/-- The blocks a directive may appear in. `client_max_body_size` is enforced only at `http`
+level (the shell checks the request body against the `http` value), so it is refused below;
+TLS certificates belong to servers, not locations. -/
+def Known.ctxs : Known → List Ctx
+  | .root | .index | .autoindex | .addHeader | .errorPage | .defaultType | .gzip | .gzipVary
+  | .gzipTypes | .gzipMinLength | .gzipCompLevel | .authBasic | .authBasicUserFile =>
+    [.http, .server, .location]
+  | .sslCertificate | .sslCertificateKey => [.http, .server]
+  | .clientMaxBodySize => [.http]
+  | .alias | .tryFiles | .proxyPass => [.location]
+  | .ret => [.server, .location]
+  | .listen | .serverName | .location => [.server]
+  | .server | .types | .accessLog | .keepaliveTimeout | .serverTokens => [.http]
+  | .http | .events | .workerProcesses => [.main]
+  | .errorLog => [.main, .http, .server, .location]
+  | .workerConnections | .use | .multiAccept | .acceptMutex | .acceptMutexDelay
+  | .workerAioRequests => [.events]
+
+def misplaced (k : Known) (ctx : Ctx) : String :=
+  match k, ctx with
+  | .clientMaxBodySize, _ =>
+    s!"\"client_max_body_size\" is not allowed in {ctx.name}: leannginx enforces it only in the \"http\" block, so a value here would be accepted but not enforced. Set it in \"http\" (it then applies to every server)."
+  | .location, .location => "nested locations are not supported by leannginx"
+  | _, _ => s!"\"{toStr k.name}\" directive is not allowed here (in {ctx.name})"
+
+/-- How directive `d` is treated in block `ctx`: `some k` = an implemented directive allowed
+here, `none` = accepted with no effect; anything else is an error. -/
+def classify (ctx : Ctx) (d : Directive) : Except String (Option Known) :=
+  match securityRejected.lookup d.name with
+  | some reason =>
+    .error s!"directive \"{toStr d.name}\" is not supported and silently accepting it would disable a protection: {reason}"
+  | none =>
+    match Known.ofName d.name with
+    | some k => if k.ctxs.contains ctx then .ok (some k) else .error (misplaced k ctx)
+    | none =>
+      if ctx != .events && (silentDirectives.contains d.name || ignoredDirectives.contains d.name) then
+        if d.block.isSome then .error s!"directive \"{toStr d.name}\" is not terminated by \";\""
+        else .ok none
+      else .error s!"unknown directive \"{toStr d.name}\" (or not allowed in {ctx.name})"
+
+/-- A block's directives, one step each, left to right (`List.foldlM` for `Except`). -/
+def foldBody {σ : Type} (step : σ → Directive → Except String σ) : σ → List Directive → Except String σ
+  | s, [] => .ok s
+  | s, d :: ds => match step s d with
+    | .ok s' => foldBody step s' ds
+    | .error e => .error e
+
+def needArgs (d : Directive) (lo hi : Nat) : Except String Unit :=
+  if lo ≤ d.args.length && d.args.length ≤ hi then .ok ()
+  else .error s!"invalid number of arguments in \"{toStr d.name}\" directive"
+
+def noBlock (d : Directive) : Except String Unit :=
+  if d.block.isSome then .error s!"directive \"{toStr d.name}\" has no opening \"\{\"" else .ok ()
+
+/-- The single argument of a directive without a block. -/
+def oneArg (d : Directive) : Except String Bytes :=
+  match d.args with
+  | [a] => if d.block.isSome then .error s!"directive \"{toStr d.name}\" has no opening \"\{\"" else .ok a
+  | _ => .error s!"invalid number of arguments in \"{toStr d.name}\" directive"
+
+/-- A single-valued directive: an error if this block already set it (nginx: "is duplicate"). -/
+def setOnce {α : Type} (d : Directive) (cur : Option α) (v : α) : Except String (Option α) :=
+  if cur.isSome then .error s!"\"{toStr d.name}\" directive is duplicate" else .ok (some v)
+
+/-- A path argument (`root`, `alias`) must not be empty. -/
+def pathArg (d : Directive) : Except String Bytes := do
+  let a ← oneArg d
+  if a.isEmpty then throw s!"\"{toStr d.name}\" path must not be empty" else pure a
+
+/-- `error_page` status codes. -/
+def errorPageCodes : List Bytes → Except String (List Nat)
+  | [] => .ok []
+  | c :: cs =>
+    match parseNat? c with
+    | some k =>
+      if errorPageCodeOk k then (k :: ·) <$> errorPageCodes cs
+      else .error s!"value \"{toStr c}\" must be between 300 and 599 (and not 304, which has no body)"
+    | none => .error s!"invalid value \"{toStr c}\" (\"=code\" responses are not supported)"
+
+/-- The value an `auth_basic` argument sets: `off` turns authentication off. -/
+def authArg (a : Bytes) : Option Bytes := if a == b!"off" then none else some a
+
+/-- A settings directive (valid at http, server and location level, see `Known.ctxs`). -/
+def elabSetting (k : Known) (d : Directive) (s : Settings) : Except String Settings :=
+  match k with
+  | .root => do
+    let a ← pathArg d; let v ← setOnce d s.root a; pure { s with root := v }
+  | .index => do
+    needArgs d 1 64; noBlock d; pure { s with index := some (s.index.getD [] ++ d.args) }
+  | .autoindex => do
+    noBlock d; let v ← onOff d.name d.args; let v ← setOnce d s.autoindex v
+    pure { s with autoindex := v }
+  | .addHeader => do
+    needArgs d 2 3; noBlock d
+    match d.args with
+    | [n, v] =>
+      if !(isToken n && validValue v) then throw "invalid header in \"add_header\" directive"
+      else if framingHeaders.contains (lowerB n) then
+        throw s!"\"add_header {toStr n}\" is not allowed: the server frames every response itself, and a second framing header would let a client or a proxy read the response stream differently"
+      else pure { s with addHeaders := some (s.addHeaders.getD [] ++ [(n, v)]) }
+    | [_, _, flag] =>
+      throw s!"the \"{toStr flag}\" parameter of \"add_header\" is not supported: leannginx applies add_header only to 2xx/3xx responses, so headers would be silently missing on error responses. Use the two-argument form."
+    | _ => throw "invalid number of arguments in \"add_header\" directive"
+  | .errorPage => do
+    needArgs d 2 64; noBlock d
+    let uri := d.args.getLast?.getD []
+    let codes ← errorPageCodes d.args.dropLast
+    pure { s with errorPages := some (s.errorPages.getD [] ++ codes.map (·, uri)) }
+  | .defaultType => do
+    let a ← oneArg d; let v ← setOnce d s.defaultType a; pure { s with defaultType := v }
+  | .sslCertificate => do
+    let a ← oneArg d; let v ← setOnce d s.sslCert a; pure { s with sslCert := v }
+  | .sslCertificateKey => do
+    let a ← oneArg d; let v ← setOnce d s.sslKey a; pure { s with sslKey := v }
+  | .gzip => do
+    noBlock d; let v ← onOff d.name d.args; let v ← setOnce d s.gzip v; pure { s with gzip := v }
+  | .gzipVary => do
+    noBlock d; let v ← onOff d.name d.args; let v ← setOnce d s.gzipVary v
+    pure { s with gzipVary := v }
+  | .gzipTypes => do
+    needArgs d 1 256; noBlock d; let v ← setOnce d s.gzipTypes (d.args.map lowerB)
+    pure { s with gzipTypes := v }
+  | .gzipMinLength => do
+    let a ← oneArg d
+    match parseSize a with
+    | some n => let v ← setOnce d s.gzipMinLength n; pure { s with gzipMinLength := v }
+    | none => throw "\"gzip_min_length\" directive invalid value"
+  | .gzipCompLevel => do
+    let a ← oneArg d
+    match parseNat? a with
+    | some n =>
+      if 1 ≤ n && n ≤ 9 then do let v ← setOnce d s.gzipLevel n; pure { s with gzipLevel := v }
+      else throw "\"gzip_comp_level\" must be between 1 and 9"
+    | none => throw "\"gzip_comp_level\" directive invalid value"
+  | .authBasic => do
+    let a ← oneArg d; let v ← setOnce d s.authBasic (authArg a); pure { s with authBasic := v }
+  | .authBasicUserFile => do
+    let a ← oneArg d; let v ← setOnce d s.authUserFile a; pure { s with authUserFile := v }
+  | .clientMaxBodySize => do
+    let a ← oneArg d
+    match parseSize a with
+    | some n => let v ← setOnce d s.maxBody n; pure { s with maxBody := v }
+    | none => throw "\"client_max_body_size\" directive invalid value"
+  | _ => .error s!"\"{toStr d.name}\" is not a settings directive"
+
+/-- `try_files … =code`: the code must be written out (no variables) and be a status an error
+page can be shown for (`errorPageCodeOk`: 300..599 except 304). -/
+def checkTryFiles (args : List Bytes) : Except String Unit :=
+  match args.getLast? with
+  | some (61 :: code) =>
+    match parseNat? code with
+    | some n => if errorPageCodeOk n then .ok ()
+                else .error s!"invalid code \"{toStr code}\" in \"try_files\" (it must be 300..599, not 304)"
+    | none => .error s!"invalid code \"{toStr code}\" in \"try_files\" (a literal status code is required)"
+  | _ => .ok ()
+
+/-- The `error_log` directive: checked, and recorded only at main level. -/
+def errorLogArgs (d : Directive) : Except String Unit := do needArgs d 1 2; noBlock d
+
+def locStep (isRegex : Bool) (l : Location) (d : Directive) : Except String Location := do
+  match ← classify .location d with
+  | none => pure l
+  | some k =>
+    match k with
+    | .alias => do
+      let a ← pathArg d; let v ← setOnce d l.alias a; pure { l with alias := v }
+    | .ret => do
+      noBlock d; let r ← parseReturn d.args; pure { l with ret := l.ret <|> some r }
+    | .tryFiles => do
+      needArgs d 2 64; noBlock d; checkTryFiles d.args
+      let v ← setOnce d l.tryFiles d.args; pure { l with tryFiles := v }
+    | .proxyPass => do
+      let a ← oneArg d; let u ← parseUpstream a
       if isRegex && u.uri.isSome then
         throw "\"proxy_pass\" cannot have a URI part in a location given by a regular expression"
-      l := { l with proxy := some u }
-    else if n == b!"location" then throw "nested locations are not supported by leannginx"
-    else unknown c "location"
-  if isRegex && l.alias.isSome then
+      let v ← setOnce d l.proxy u; pure { l with proxy := v }
+    | .errorLog => do errorLogArgs d; pure l
+    | k => do let s ← elabSetting k d l.s; pure { l with s }
+
+def LocKind.isRegex : LocKind → Bool | .regex _ => true | _ => false
+
+def locHead (args : List Bytes) : Except String (LocKind × Bytes) :=
+  match args with
+  | [u] =>
+    if u.head? == some 64 then .error "named locations (@name) are not supported"
+    else .ok (LocKind.pre, u)
+  | [m, u] =>
+    if m == b!"=" then .ok (LocKind.exact, u)
+    else if m == b!"^~" then .ok (LocKind.noRegex, u)
+    else if m == b!"~" || m == b!"~*" then
+      match compileRegex (m == b!"~*") u with
+      | .ok re => .ok (LocKind.regex re, u)
+      | .error e => .error s!"{e} in location \"{toStr u}\""
+    else .error s!"invalid location modifier \"{toStr m}\""
+  | _ => .error "invalid number of arguments in \"location\" directive"
+
+def elabLocation (d : Directive) : Except String Location := do
+  let (kind, uri) ← locHead d.args
+  unless kind.isRegex || uri.head? == some 47 do throw s!"location \"{toStr uri}\" must start with \"/\""
+  let some body := d.block | throw "directive \"location\" has no opening \"{\""
+  let l ← foldBody (locStep kind.isRegex) { kind, uri } body
+  if kind.isRegex && l.alias.isSome then
     throw "\"alias\" in a regex location needs captures, which leannginx does not support; use \"root\""
   if l.alias.isSome && l.s.root.isSome then throw "\"alias\" directive is duplicate, \"root\" directive was specified earlier"
   pure l
 
-def elabServer (d : Directive) : Elab Server := do
-  let some body := d.block | throw "directive \"server\" has no opening \"{\""
-  let mut sv : Server := {}
-  for c in body do
-    if let some s ← elabSetting sv.s c then sv := { sv with s }; continue
-    if ← elabIgnored c then continue
-    let n := c.name
-    if n == b!"listen" then
-      noBlock c; let l ← liftM (parseListen c.args); sv := { sv with listens := sv.listens ++ [l] }
-    else if n == b!"server_name" then
-      needArgs c 1 64; noBlock c
-      if c.args.any (·.head? == some 126) then throw "regex server names are not supported"
-      if c.args.any (fun a => !serverNameOk a) then
+/-- Locations nginx would refuse as duplicates have the same key: `=` locations share one
+namespace, prefix and `^~` locations another. Regex locations have none. -/
+def locKey (l : Location) : Option (Bool × Bytes) :=
+  match l.kind with
+  | .exact => some (true, l.uri)
+  | .pre | .noRegex => some (false, l.uri)
+  | .regex _ => none
+
+def serverStep (sv : Server) (d : Directive) : Except String Server := do
+  match ← classify .server d with
+  | none => pure sv
+  | some k =>
+    match k with
+    | .listen => do
+      noBlock d; let l ← parseListen d.args; pure { sv with listens := sv.listens ++ [l] }
+    | .serverName => do
+      needArgs d 1 64; noBlock d
+      if d.args.any (·.head? == some 126) then throw "regex server names are not supported"
+      if d.args.any (fun a => !serverNameOk a) then
         throw "only exact names, \"*.example.com\" and \".example.com\" are supported in \"server_name\" (a trailing wildcard such as \"www.example.*\" would never match)"
-      sv := { sv with names := sv.names ++ c.args.map lowerB }
-    else if n == b!"location" then
-      let l ← elabLocation c; sv := { sv with locations := sv.locations ++ [l] }
-    else if n == b!"return" then
-      noBlock c; let r ← liftM (parseReturn c.args); sv := { sv with ret := some r }
-    else unknown c "server"
-  if sv.listens.isEmpty then sv := { sv with listens := [{ addr := none, port := 80, default := false }] }
-  pure sv
+      pure { sv with names := sv.names ++ d.args.map lowerB }
+    | .location => do
+      let l ← elabLocation d
+      if (locKey l).isSome && sv.locations.any (fun l' => decide (locKey l' = locKey l)) then
+        throw s!"duplicate location \"{toStr l.uri}\""
+      pure { sv with locations := sv.locations ++ [l] }
+    | .ret => do
+      noBlock d; let r ← parseReturn d.args; pure { sv with ret := sv.ret <|> some r }
+    | .errorLog => do errorLogArgs d; pure sv
+    | k => do let s ← elabSetting k d sv.s; pure { sv with s }
 
-def elabTypes (d : Directive) : Elab (List (Bytes × Bytes)) := do
-  let some body := d.block | throw "directive \"types\" has no opening \"{\""
-  let mut out := []
-  for c in body do
+/-- A block-opening directive that takes no arguments (`http`, `events`, `server`, `types`). -/
+def blockBody (d : Directive) : Except String (List Directive) :=
+  if !d.args.isEmpty then .error s!"invalid number of arguments in \"{toStr d.name}\" directive"
+  else match d.block with
+    | some b => .ok b
+    | none => .error s!"directive \"{toStr d.name}\" has no opening \"\{\""
+
+def elabServer (d : Directive) : Except String Server := do
+  let body ← blockBody d
+  let sv ← foldBody serverStep {} body
+  pure (if sv.listens.isEmpty then { sv with listens := [{ addr := none, port := 80, default := false }] } else sv)
+
+/-- `types { type ext…; }` entries in text order, as (extension, type). -/
+def typesEntries : List Directive → Except String (List (Bytes × Bytes))
+  | [] => .ok []
+  | c :: cs => do
     noBlock c
-    for ext in c.args do out := out ++ [(lowerB ext, c.name)]
-  pure out
+    let rest ← typesEntries cs
+    pure (c.args.map (fun e => (lowerB e, c.name)) ++ rest)
 
-def elabHttp (d : Directive) : Elab HttpConf := do
-  let some body := d.block | throw "directive \"http\" has no opening \"{\""
-  let mut h : HttpConf := {}
-  for c in body do
-    if let some s ← elabSetting h.s c then h := { h with s }; continue
-    if ← elabIgnored c then continue
-    let n := c.name
-    if n == b!"server" then
-      let sv ← elabServer c; h := { h with servers := h.servers ++ [{ sv with idx := h.servers.length }] }
-    else if n == b!"types" then
-      let t ← elabTypes c; h := { h with types := t ++ h.types }
-    else if n == b!"access_log" then
-      needArgs c 1 4; noBlock c
-      h := { h with accessLog := if c.args.head! == b!"off" then none else c.args.head? }
-    else if n == b!"keepalive_timeout" then
-      needArgs c 1 2; noBlock c
-      match parseTime c.args.head! with
-      | some t => h := { h with keepaliveTimeout := t }
+def httpStep (h : HttpConf) (d : Directive) : Except String HttpConf := do
+  match ← classify .http d with
+  | none => pure h
+  | some k =>
+    match k with
+    | .server => do
+      let sv ← elabServer d
+      pure { h with servers := h.servers ++ [{ sv with idx := h.servers.length }] }
+    | .types => do
+      -- `HttpConf.types` is searched front to back (`List.lookup`); the *last* mapping of an
+      -- extension wins in nginx, so the table is kept newest first.
+      let t ← typesEntries (← blockBody d)
+      pure { h with types := t.reverse ++ h.types }
+    | .accessLog => do
+      needArgs d 1 4; noBlock d
+      pure { h with accessLog := match d.args with | a :: _ => if a == b!"off" then none else some a | [] => none }
+    | .keepaliveTimeout => do
+      needArgs d 1 2; noBlock d
+      match d.args.head? >>= parseTime with
+      | some t => pure { h with keepaliveTimeout := t }
       | none => throw "\"keepalive_timeout\" directive invalid value"
-    else if n == b!"server_tokens" then
-      noBlock c; let v ← liftM (onOff n c.args); h := { h with serverTokens := v }
-    else unknown c "http"
-  pure h
+    | .serverTokens => do
+      noBlock d; let v ← onOff d.name d.args; pure { h with serverTokens := v }
+    | .errorLog => do errorLogArgs d; pure h
+    | k => do let s ← elabSetting k d h.s; pure { h with s }
+
+def elabHttp (d : Directive) : Except String HttpConf := do
+  foldBody httpStep {} (← blockBody d)
+
+/-- `events { … }`: `worker_connections` sets the connection limit; the other directives nginx
+allows here tune its event loop and have no effect (`Known.ctxs`); anything else is refused. -/
+def eventsStep (wc : Option Nat) (e : Directive) : Except String (Option Nat) := do
+  match ← classify .events e with
+  | some .workerConnections => do
+    let a ← oneArg e
+    match parseNat? a with
+    | some n => if n ≥ 1 then setOnce e wc n
+                else throw "invalid value \"0\" in \"worker_connections\" directive"
+    | none => throw s!"invalid value \"{toStr a}\" in \"worker_connections\" directive"
+  | _ => do needArgs e 1 1; noBlock e; pure wc
+
+/-- State of the main level: the configuration so far and which singletons were seen. -/
+structure MainSt where
+  cfg : Config := {}
+  http : Bool := false
+  events : Bool := false
+  workers : Bool := false
+
+def mainStep (st : MainSt) (d : Directive) : Except String MainSt := do
+  match ← classify .main d with
+  | none => pure st
+  | some k =>
+    match k with
+    | .http => do
+      if st.http then throw "\"http\" directive is duplicate"
+      let h ← elabHttp d
+      pure { st with http := true, cfg := { st.cfg with http := h } }
+    | .events => do
+      if st.events then throw "\"events\" directive is duplicate"
+      let wc ← foldBody eventsStep none (← blockBody d)
+      pure { st with events := true,
+                     cfg := { st.cfg with workerConnections := wc.getD st.cfg.workerConnections } }
+    | .workerProcesses => do
+      let a ← oneArg d
+      if st.workers then throw "\"worker_processes\" directive is duplicate"
+      if a == b!"auto" then pure { st with workers := true, cfg := { st.cfg with workers := none } }
+      else match parseNat? a with
+        | some n =>
+          if n ≥ 1 then pure { st with workers := true, cfg := { st.cfg with workers := some n } }
+          else throw "invalid value \"0\" in \"worker_processes\" directive"
+        | none => throw s!"invalid value \"{toStr a}\" in \"worker_processes\" directive"
+    | .errorLog => do
+      errorLogArgs d; pure { st with cfg := { st.cfg with errorLog := d.args.head? } }
+    | _ => throw s!"\"{toStr d.name}\" directive is not allowed here (in main)"
+
+/-- Warnings for accepted directives that have no effect (`ignoredDirectives`), in text order,
+over the blocks elaboration walks (`http`, `server`, `location`). -/
+def configWarnings : List Directive → List String
+  | [] => []
+  | .mk n _ b :: rest =>
+    (if ignoredDirectives.contains n then
+      [s!"directive \"{toStr n}\" is accepted but has no effect in leannginx"] else []) ++
+    (match b with
+     | some body => if n == b!"http" || n == b!"server" || n == b!"location" then configWarnings body else []
+     | none => []) ++
+    configWarnings rest
 
 /-- Elaborate the directive tree (after `include` expansion). Returns the config and warnings. -/
-def elabConfig (ds : List Directive) : Except String (Config × List String) :=
-  (go ds).run []
-where
-  go (ds : List Directive) : Elab Config := do
-    let mut cfg : Config := {}
-    let mut seenHttp := false
-    for d in ds do
-      if d.name == b!"http" then
-        if seenHttp then throw "\"http\" directive is duplicate"
-        seenHttp := true
-        let h ← elabHttp d; cfg := { cfg with http := h }
-      else if d.name == b!"error_log" then
-        cfg := { cfg with errorLog := d.args.head? }
-      else if d.name == b!"worker_processes" then
-        needArgs d 1 1; noBlock d
-        let a := d.args.head!
-        if a == b!"auto" then cfg := { cfg with workers := none }
-        else match parseNat? a with
-          | some n => if n ≥ 1 then cfg := { cfg with workers := some n }
-                      else throw "invalid value \"0\" in \"worker_processes\" directive"
-          | none => throw s!"invalid value \"{toStr a}\" in \"worker_processes\" directive"
-      else if d.name == b!"events" && d.block.isSome then
-        for e in d.block.getD [] do
-          if e.name == b!"worker_connections" then
-            needArgs e 1 1; noBlock e
-            match parseNat? e.args.head! with
-            | some n => if n ≥ 1 then cfg := { cfg with workerConnections := n }
-                        else throw "invalid value \"0\" in \"worker_connections\" directive"
-            | none => throw s!"invalid value \"{toStr e.args.head!}\" in \"worker_connections\" directive"
-      else if ← elabIgnored d then continue
-      else unknown d "main"
-    unless seenHttp do throw "no \"http\" block in the configuration"
-    pure cfg
+def elabConfig (ds : List Directive) : Except String (Config × List String) := do
+  let st ← foldBody mainStep {} ds
+  if !st.http then throw "no \"http\" block in the configuration"
+  pure (st.cfg, configWarnings ds)
 
 end LeanNginx
