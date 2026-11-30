@@ -401,8 +401,8 @@ theorem regex_size_cap (ci : Bool) (p : Bytes) (r : Re) (h : compileRegex ci p =
 
 /-- **One matching step at most doubles the square of the size**: the derivative the matcher
 takes for each URI byte has at most `2 · size²` nodes. With `regex_size_cap`, the first step on
-any URI works on at most 2·10⁸ nodes. (A bound over many steps needs Brzozowski's finiteness
-theorem with `mkAlt`'s normalisation; it is argued in `Regex.lean`, not proved.) -/
+any URI works on at most 2·10⁸ nodes. (A bound over many steps needs the finiteness
+result of Brzozowski with `mkAlt`'s normalisation; it is argued in `Regex.lean`, not proved.) -/
 theorem regex_deriv_size (x : UInt8) (r : Re) : (r.deriv x).size ≤ 2 * r.size * r.size :=
   deriv_size x r
 
