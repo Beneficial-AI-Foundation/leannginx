@@ -3,6 +3,7 @@ import LeanNginx.Proofs.Auth
 import LeanNginx.Proofs.RegexLiteral
 import LeanNginx.Proofs.RegexRepeat
 import LeanNginx.Proofs.RegexSize
+import LeanNginx.Proofs.RegexCase
 import LeanNginx.Proofs.CryptVector.Drepper
 import LeanTLS.Spec.Kernel
 /-!
@@ -293,6 +294,20 @@ theorem regex_literal_anchored (p : Bytes) (hp : ∀ c ∈ p, isRegexMeta c = fa
   · rintro (rfl | rfl)
     · exact ⟨s, [], by simp, rfl, Or.inl rfl⟩
     · exact ⟨p, [10], rfl, rfl, Or.inr rfl⟩
+
+/-! ## Case-insensitive regexes (`location ~*`) -/
+
+/-- **`~*` ignores ASCII case, for every pattern**: a regex compiled case-insensitively matches a
+URI iff it matches the URI lower-cased. (Every class the parser builds under `~*` is closed under
+ASCII case, `parse_closed`, including ranges such as `[X-c]` that straddle the letters.) -/
+theorem regex_ci_lower (p : Bytes) (r : Re) (h : compileRegex true p = .ok r) (s : Bytes) :
+    Matches r s ↔ Matches r (lowerB s) :=
+  compileRegex_ci_lower p r h s
+
+/-- So two URIs that differ only in ASCII case select the same `~*` location. -/
+theorem regex_ci_same (p : Bytes) (r : Re) (h : compileRegex true p = .ok r) (s t : Bytes)
+    (hst : lowerB s = lowerB t) : Matches r s ↔ Matches r t := by
+  rw [regex_ci_lower p r h s, regex_ci_lower p r h t, hst]
 
 /-! ## Repetition and classes -/
 

@@ -26,7 +26,8 @@ and so is a pattern that compiles to more than `maxReSize` nodes.
 What is proved about the translation (`SpecAuthRegex.lean`): anchors (`regex_anchors`),
 top-level alternation (`regex_alternation`), literal patterns (`regex_literal*`), counted
 repetition (`regex_bounded`, …), the classes (`regex_escape_classes`, `regex_posix_classes`),
-refused escapes, and the size cap. Not proved: that every other construct means what PCRE
+case-insensitivity of `~*` (`regex_ci_lower`), refused escapes, the size cap, and a one-step
+derivative size bound (`regex_deriv_size`). Not proved: that every other construct means what PCRE
 means (checked by vectors), and a bound on the derivative size per byte (argued above).
 -/
 namespace LeanNginx

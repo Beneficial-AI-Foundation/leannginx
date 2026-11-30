@@ -586,6 +586,12 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.regex_literal_anchored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.regex_literal_anchored
 
+/-- info: 'LeanNginx.Spec.regex_ci_lower' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.regex_ci_lower
+
+/-- info: 'LeanNginx.Spec.regex_ci_same' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.regex_ci_same
+
 /-- info: 'LeanNginx.Spec.regex_star' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.regex_star
 
