@@ -568,8 +568,17 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.elabServer_authBasic' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.elabServer_authBasic
 
+/-- info: 'LeanNginx.Spec.elabLocation_return_first' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.elabLocation_return_first
+
+/-- info: 'LeanNginx.Spec.elabServer_return_first' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.elabServer_return_first
+
 /-- info: 'LeanNginx.Spec.elabConfig_auth_faithful' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.elabConfig_auth_faithful
+
+/-- info: 'LeanNginx.Spec.elabConfig_headers_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.elabConfig_headers_ok
 
 /-- info: 'LeanNginx.Spec.elabConfig_closed_world' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.elabConfig_closed_world

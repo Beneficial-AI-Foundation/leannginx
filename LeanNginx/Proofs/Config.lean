@@ -468,6 +468,10 @@ theorem orElse3_some {α : Type} (a b c : Option α) (x : α) (h : (a <|> (b <|>
     a = some x ∨ (a = none ∧ b = some x) ∨ (a = none ∧ b = none ∧ c = some x) := by
   cases a <;> cases b <;> cases c <;> simp_all [orElse_none_left] <;> first | rfl | (cases h; rfl)
 
+theorem mem_getD_orElse3 {α : Type} (a b c : Option (List α)) (e : α)
+    (h : e ∈ (a <|> (b <|> c)).getD []) : e ∈ a.getD [] ∨ e ∈ b.getD [] ∨ e ∈ c.getD [] := by
+  cases a <;> cases b <;> cases c <;> simp_all [orElse_none_left] <;> first | simp_all | skip
+
 theorem authBasic_name : Known.authBasic.name = b!"auth_basic" := rfl
 
 theorem fold_auth {σ : Type} (step : σ → Directive → Except String σ) (S : σ → Settings)
@@ -747,5 +751,156 @@ theorem httpBody_closed (body : List Directive) (hc hc' : HttpConf)
   rcases this.2.2 with ⟨_, sv, hsv, _⟩ | ⟨hn', _⟩
   · exact ⟨sv, hsv⟩
   · exact absurd hn hn'
+
+
+/-! ## `return`: the first one wins -/
+
+/-- The `return` a block's text sets: its first `return` directive. -/
+def retOf (body : List Directive) : Option (Nat × Option Bytes) :=
+  (body.find? (·.name == b!"return")).bind fun d => (parseReturn d.args).toOption
+
+theorem orElse_some_assoc {α : Type} (a : Option α) (r : α) (b : Option α) :
+    ((a <|> some r) <|> b) = (a <|> some r) := by
+  cases a <;> rfl
+
+theorem ret_name : Known.ret.name = b!"return" := rfl
+
+theorem locOwn_ret (r : Bool) (k : Known) (d : Directive) (l l' : Location)
+    (h : locOwn r k d l = .ok l') :
+    (k = .ret → ∃ x, parseReturn d.args = .ok x ∧ l'.ret = (l.ret <|> some x)) ∧
+    (k ≠ .ret → l'.ret = l.ret) := by
+  constructor
+  · rintro rfl
+    simp only [locOwn, ebind_ok, epure_ok] at h
+    obtain ⟨_, _, x, hx, rfl⟩ := h
+    exact ⟨x, hx, rfl⟩
+  · intro hk
+    revert h
+    cases k <;> simp [locOwn, notAllowed, ebind_ok, emap_ok, epure_ok, setOnce_ok, ethrow_ok,
+      -Bool.exists_bool] at hk ⊢
+    all_goals (repeat' constructor) <;> intros <;> subst_vars <;> try rfl
+    all_goals (rename_i hh; split at hh <;> simp [ethrow_ok, ebind_ok, epure_ok, emap_ok, setOnce_ok] at hh)
+    all_goals (obtain ⟨_, _, hh⟩ := hh; subst hh; rfl)
+
+theorem locStep_ret (r : Bool) (l : Location) (d : Directive) (l' : Location)
+    (h : locStep r l d = .ok l') :
+    (d.name = b!"return" → ∃ x, parseReturn d.args = .ok x ∧ l'.ret = (l.ret <|> some x)) ∧
+    (d.name ≠ b!"return" → l'.ret = l.ret) := by
+  obtain ⟨o, hc, h, _⟩ := step_classify _ _ _ _ h
+  have hk := classify_ok _ _ _ hc
+  cases o with
+  | none =>
+    simp only [epure_ok] at h; subst h
+    refine ⟨fun hn => ?_, fun _ => rfl⟩
+    have := hk.2.2 rfl
+    rw [hn, ← ret_name, Known.ofName_self] at this; cases this
+  | some k =>
+    obtain ⟨hn, _⟩ := hk.2.1 k rfl
+    simp only at h
+    split at h
+    · rename_i hs
+      rw [emap_ok] at h; obtain ⟨s, _, rfl⟩ := h
+      refine ⟨fun e => ?_, fun _ => rfl⟩
+      rw [← hn, ← ret_name] at e; rw [Known.name_inj _ _ e] at hs; cases hs
+    · rw [emap_ok] at h; obtain ⟨l2, h2, rfl⟩ := h
+      have := locOwn_ret r k d l l2 h2
+      refine ⟨fun e => this.1 ?_, fun e => this.2 ?_⟩
+      · rw [← hn, ← ret_name] at e; exact Known.name_inj _ _ e
+      · intro hk'; subst hk'; exact e hn.symm
+
+/-- In a location, the first `return` wins (later ones are checked, not used). -/
+theorem locFold_ret (r : Bool) :
+    ∀ (body : List Directive) (l l' : Location), foldBody (locStep r) l body = .ok l' →
+      l'.ret = (l.ret <|> retOf body)
+  | [], l, l', h => by simp [foldBody] at h; subst h; simp [retOf, orElse_none_right]
+  | d :: ds, l, l', h => by
+    obtain ⟨l1, h1, h2⟩ := (foldBody_cons _ l d ds l').mp h
+    rw [locFold_ret r ds l1 l' h2]
+    have hst := locStep_ret r l d l1 h1
+    by_cases hd : d.name = b!"return"
+    · obtain ⟨x, hx, he⟩ := hst.1 hd
+      have : retOf (d :: ds) = some x := by simp [retOf, hd, hx, Except.toOption]
+      rw [this, he, orElse_some_assoc]
+    · have : retOf (d :: ds) = retOf ds := by simp [retOf, hd]
+      rw [this, hst.2 hd]
+
+theorem serverOwn_ret (k : Known) (d : Directive) (sv sv' : Server)
+    (h : serverOwn k d sv = .ok sv') :
+    (k = .ret → ∃ x, parseReturn d.args = .ok x ∧ sv'.ret = (sv.ret <|> some x)) ∧
+    (k ≠ .ret → sv'.ret = sv.ret) := by
+  constructor
+  · rintro rfl
+    simp only [serverOwn, ebind_ok, epure_ok] at h
+    obtain ⟨_, _, x, hx, rfl⟩ := h
+    exact ⟨x, hx, rfl⟩
+  · intro hk
+    revert h
+    cases k <;> simp [serverOwn, notAllowed, ebind_ok, emap_ok, epure_ok, setOnce_ok, ethrow_ok,
+      -Bool.exists_bool] at hk ⊢
+    all_goals (repeat' constructor) <;> intros <;> subst_vars <;> try rfl
+    all_goals (rename_i hh; split at hh <;> (try split at hh) <;> simp [ethrow_ok, ebind_ok, epure_ok, emap_ok] at hh)
+    all_goals (subst hh; rfl)
+
+
+theorem serverStep_ret (sv : Server) (d : Directive) (sv' : Server)
+    (h : serverStep sv d = .ok sv') :
+    (d.name = b!"return" → ∃ x, parseReturn d.args = .ok x ∧ sv'.ret = (sv.ret <|> some x)) ∧
+    (d.name ≠ b!"return" → sv'.ret = sv.ret) := by
+  obtain ⟨o, hc, h, _⟩ := step_classify _ _ _ _ h
+  have hk := classify_ok _ _ _ hc
+  cases o with
+  | none =>
+    simp only [epure_ok] at h; subst h
+    refine ⟨fun hn => ?_, fun _ => rfl⟩
+    have := hk.2.2 rfl
+    rw [hn, ← ret_name, Known.ofName_self] at this; cases this
+  | some k =>
+    obtain ⟨hn, _⟩ := hk.2.1 k rfl
+    simp only at h
+    have hne : k ≠ .ret → d.name ≠ b!"return" := by
+      intro hk' e; rw [← hn, ← ret_name] at e; exact hk' (Known.name_inj _ _ e)
+    split at h
+    · rename_i hs
+      rw [emap_ok] at h; obtain ⟨s, _, rfl⟩ := h
+      exact ⟨fun e => absurd e (hne (by intro hr; subst hr; cases hs)), fun _ => rfl⟩
+    · split at h
+      · rename_i hl
+        subst hl
+        obtain ⟨l, _, _, rfl⟩ := addLocation_ok _ _ _ h
+        exact ⟨fun e => absurd e (hne (by intro hr; cases hr)), fun _ => rfl⟩
+      · rw [emap_ok] at h; obtain ⟨sv2, h2, rfl⟩ := h
+        have := serverOwn_ret k d sv sv2 h2
+        refine ⟨fun e => this.1 ?_, fun e => this.2 ?_⟩
+        · rw [← hn, ← ret_name] at e; exact Known.name_inj _ _ e
+        · intro hk'; subst hk'; exact e hn.symm
+
+/-- In a server, the first `return` wins. -/
+theorem serverFold_ret :
+    ∀ (body : List Directive) (sv sv' : Server), foldBody serverStep sv body = .ok sv' →
+      sv'.ret = (sv.ret <|> retOf body)
+  | [], sv, sv', h => by simp [foldBody] at h; subst h; simp [retOf, orElse_none_right]
+  | d :: ds, sv, sv', h => by
+    obtain ⟨sv1, h1, h2⟩ := (foldBody_cons _ sv d ds sv').mp h
+    rw [serverFold_ret ds sv1 sv' h2]
+    have hst := serverStep_ret sv d sv1 h1
+    by_cases hd : d.name = b!"return"
+    · obtain ⟨x, hx, he⟩ := hst.1 hd
+      have : retOf (d :: ds) = some x := by simp [retOf, hd, hx, Except.toOption]
+      rw [this, he, orElse_some_assoc]
+    · have : retOf (d :: ds) = retOf ds := by simp [retOf, hd]
+      rw [this, hst.2 hd]
+
+theorem elabServer_ret (d : Directive) (sv : Server) (h : elabServer d = .ok sv) :
+    ∃ body, d.block = some body ∧ sv.ret = retOf body := by
+  unfold elabServer at h
+  rw [ebind_ok] at h
+  obtain ⟨body, hb, h⟩ := h
+  obtain ⟨_, hblk⟩ := (blockBody_ok d body).mp hb
+  rw [ebind_ok] at h
+  obtain ⟨sv0, hf, h⟩ := h
+  rw [epure_ok] at h
+  refine ⟨body, hblk, ?_⟩
+  have := serverFold_ret body {} sv0 hf
+  split at h <;> (subst h; rw [this]; exact orElse_none_left _)
 
 end LeanNginx.Proofs

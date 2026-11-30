@@ -333,6 +333,23 @@ theorem elabServer_authBasic (d : Directive) (sv : Server) (h : elabServer d = .
   rw [hs, fold_auth _ Server.s serverStep_settings body {} sv0 hf]
   exact orElse_none_left _
 
+
+/-- **The first `return` of a location wins**, as in nginx (the rewrite phase stops at the first
+`return`): the elaborated `l.ret` is `retOf body`, the parsed first `return` of the block. Later
+`return`s are still checked (an invalid one fails `nginx -t`) but never used. -/
+theorem elabLocation_return_first (d : Directive) (l : Location) (h : elabLocation d = .ok l) :
+    ∃ body, d.block = some body ∧ l.ret = retOf body := by
+  obtain ⟨body, hb, kind, uri, _, hf⟩ := elabLocation_ok d l h
+  refine ⟨body, hb, ?_⟩
+  rw [locFold_ret _ body _ l hf]
+  exact orElse_none_left _
+
+/-- **The first server-level `return` wins**, likewise. -/
+theorem elabServer_return_first (d : Directive) (sv : Server) (h : elabServer d = .ok sv) :
+    ∃ body, d.block = some body ∧ sv.ret = retOf body :=
+  elabServer_ret d sv h
+
+
 /-! ## 5. The whole configuration -/
 
 /-- **Faithful elaboration of `auth_basic` (headline).** If `nginx -t` accepts a configuration,
@@ -379,6 +396,51 @@ theorem elabConfig_auth_faithful (ds : List Directive) (cfg : Config) (w : List 
     refine ⟨lb, hlb, ?_⟩
     show (l.s.authBasic <|> (sv.s.authBasic <|> st.cfg.http.s.authBasic)) = _
     rw [hlauth, hsauth, hauth]
+
+/-- **Every response header and error page an accepted configuration can produce is valid.** For
+every server and every location of it (or no location: `defaultLocation`), each effective
+`add_header` is a token name with a legal value and not a framing header, and each effective
+`error_page` code satisfies `errorPageCodeOk`. -/
+theorem elabConfig_headers_ok (ds : List Directive) (cfg : Config) (w : List String)
+    (h : elabConfig ds = .ok (cfg, w)) :
+    ∀ sv ∈ cfg.http.servers, ∀ l, (l ∈ sv.locations ∨ l = defaultLocation) →
+      (∀ e ∈ (effective cfg.http sv l).addHeaders.getD [], HeaderOk e) ∧
+      (∀ p ∈ (effective cfg.http sv l).errorPages.getD [], errorPageCodeOk p.1 = true) := by
+  obtain ⟨st, hst, hhttp, rfl, _⟩ := elabConfig_ok ds cfg w h
+  rcases mainFold_http ds {} st hst with ⟨e, _, _⟩ | ⟨_, _, hd, _, hh⟩
+  · rw [hhttp] at e; cases e
+  obtain ⟨hb, _, _, hf⟩ := elabHttp_ok hd _ hh
+  have hH := fold_headers _ HttpConf.s httpStep_settings hb {} _ (by simp) hf
+  have hE := fold_errorPages _ HttpConf.s httpStep_settings hb {} _ (by simp) hf
+  obtain ⟨svs, hsvs, he⟩ := httpFold_servers hb {} _ hf
+  intro sv hsv l hl
+  have hsv' : sv ∈ svs := by rw [he] at hsv; simpa using hsv
+  obtain ⟨sd, _, sv0, hsv0, hsveq⟩ := Forall2.mem_right hsvs sv hsv'
+  have hss : sv.s = sv0.s := (congrArg Server.s hsveq).trans rfl
+  have hsl : sv.locations = sv0.locations := (congrArg Server.locations hsveq).trans rfl
+  obtain ⟨sb, _, _, sv1, hf1, hs1, hl1⟩ := elabServer_ok sd sv0 hsv0
+  have hSH := fold_headers _ Server.s serverStep_settings sb {} sv1 (by simp) hf1
+  have hSE := fold_errorPages _ Server.s serverStep_settings sb {} sv1 (by simp) hf1
+  rw [← hs1, ← hss] at hSH hSE
+  have hL : (∀ e ∈ l.s.addHeaders.getD [], HeaderOk e) ∧
+      (∀ p ∈ l.s.errorPages.getD [], errorPageCodeOk p.1 = true) := by
+    rcases hl with hl | rfl
+    · obtain ⟨ls, hls, hle⟩ := serverFold_locs sb {} sv1 hf1
+      rw [hsl, hl1, hle] at hl
+      obtain ⟨ld, _, hld⟩ := Forall2.mem_right hls l (by simpa using hl)
+      obtain ⟨_, _, _, _, _, hfl⟩ := elabLocation_ok ld l hld
+      exact ⟨fold_headers _ Location.s (locStep_settings _) _ _ l (by simp) hfl,
+             fold_errorPages _ Location.s (locStep_settings _) _ _ l (by simp) hfl⟩
+    · exact ⟨by simp [defaultLocation], by simp [defaultLocation]⟩
+  refine ⟨fun e he => ?_, fun p hp => ?_⟩
+  · rcases mem_getD_orElse3 _ _ _ e he with h1 | h1 | h1
+    · exact hL.1 e h1
+    · exact hSH e h1
+    · exact hH e h1
+  · rcases mem_getD_orElse3 _ _ _ p hp with h1 | h1 | h1
+    · exact hL.2 p h1
+    · exact hSE p h1
+    · exact hE p h1
 
 /-- **Closed world for the whole configuration.** If `nginx -t` accepts a configuration, every
 directive at main level, in `events`, in `http`, in every `server` and in every `location` was
