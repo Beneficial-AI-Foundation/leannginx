@@ -11,8 +11,11 @@ Three layers, all pure:
    error messages for unknown or misplaced directives and bad arguments.
 
 `include` is expanded by the IO layer between 2 and 3. Directives that only tune nginx's
-internals (`worker_processes`, `sendfile`, …) are accepted and ignored so that stock
-configuration files load; they are reported as warnings.
+internals (`sendfile`, `ssl_protocols`, …) are accepted with no effect so that stock
+configuration files load (`silentDirectives`; those in `ignoredDirectives` with a warning).
+Every other directive is either implemented and allowed where it appears, or refused: nothing is
+silently dropped. `LeanNginx/SpecConfig.lean` proves this, and that the elaborated `auth_basic`
+of every location is the one its text sets.
 -/
 namespace LeanNginx
 
@@ -791,24 +794,24 @@ structure MainSt where
 
 /-- Main-level directives other than `http`. -/
 def mainOwn (k : Known) (d : Directive) (st : MainSt) : Except String MainSt :=
-    match k with
-    | .events => do
-      if st.events then throw "\"events\" directive is duplicate"
-      let wc ← foldBody eventsStep none (← blockBody d)
-      pure { st with events := true,
-                     cfg := { st.cfg with workerConnections := wc.getD st.cfg.workerConnections } }
-    | .workerProcesses => do
-      let a ← oneArg d
-      if st.workers then throw "\"worker_processes\" directive is duplicate"
-      if a == b!"auto" then pure { st with workers := true, cfg := { st.cfg with workers := none } }
-      else match parseNat? a with
-        | some n =>
-          if n ≥ 1 then pure { st with workers := true, cfg := { st.cfg with workers := some n } }
-          else throw "invalid value \"0\" in \"worker_processes\" directive"
-        | none => throw s!"invalid value \"{toStr a}\" in \"worker_processes\" directive"
-    | .errorLog => do
-      errorLogArgs d; pure { st with cfg := { st.cfg with errorLog := d.args.head? } }
-    | _ => notAllowed d .main
+  match k with
+  | .events => do
+    if st.events then throw "\"events\" directive is duplicate"
+    let wc ← foldBody eventsStep none (← blockBody d)
+    pure { st with events := true,
+                   cfg := { st.cfg with workerConnections := wc.getD st.cfg.workerConnections } }
+  | .workerProcesses => do
+    let a ← oneArg d
+    if st.workers then throw "\"worker_processes\" directive is duplicate"
+    if a == b!"auto" then pure { st with workers := true, cfg := { st.cfg with workers := none } }
+    else match parseNat? a with
+      | some n =>
+        if n ≥ 1 then pure { st with workers := true, cfg := { st.cfg with workers := some n } }
+        else throw "invalid value \"0\" in \"worker_processes\" directive"
+      | none => throw s!"invalid value \"{toStr a}\" in \"worker_processes\" directive"
+  | .errorLog => do
+    errorLogArgs d; pure { st with cfg := { st.cfg with errorLog := d.args.head? } }
+  | _ => notAllowed d .main
 
 /-- One main-level directive. Only `http` sets `st.http` and `st.cfg.http` (restored otherwise). -/
 def mainStep (st : MainSt) (d : Directive) : Except String MainSt := do

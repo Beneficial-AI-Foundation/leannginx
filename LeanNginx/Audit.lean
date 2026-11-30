@@ -523,6 +523,9 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.vector_closed_world' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_closed_world
 
+/-- info: 'LeanNginx.Spec.vector_hackme_config' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_hackme_config
+
 /-- info: 'LeanNginx.Spec.effective_nearest' does not depend on any axioms -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.effective_nearest
 

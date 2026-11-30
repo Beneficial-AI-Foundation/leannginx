@@ -129,6 +129,27 @@ theorem vector_closed_world :
   decide +kernel
 
 
+/-- The public hackme.click configuration (its `include mime.types` is expanded by the IO layer
+and left out here) is accepted, and its two guarded locations keep their realms while the others
+have none. -/
+theorem vector_hackme_config :
+    (firstLocs b!"worker_processes 1; events { worker_connections 1024; }
+http { default_type application/octet-stream; access_log logs/access.log; keepalive_timeout 65;
+  client_max_body_size 64k; gzip on; gzip_types text/css text/plain application/javascript; gzip_vary on;
+  server { listen 8080; server_name hackme.click; root html; index index.html;
+    add_header X-Content-Type-Options \"nosniff\"; add_header X-Frame-Options \"DENY\";
+    add_header Referrer-Policy \"no-referrer\"; add_header Content-Security-Policy \"default-src 'self'\";
+    location = / { try_files /q/$args.html /index.html; }
+    location /admin/ { auth_basic \"admin\"; auth_basic_user_file htpasswd; }
+    location /staff/ { auth_basic \"staff\"; auth_basic_user_file htpasswd-staff; try_files $uri $uri.html =404; }
+    location /files/ { autoindex on; }
+    location /docs/ { alias docs/; }
+    location ~* \\.(png|svg|ico)$ { add_header Cache-Control \"public, max-age=86400\"; }
+    location = /health { default_type text/plain; return 200 \"ok\\n\"; }
+    error_page 404 /404.html; } }").map (fun ls => ls.map (·.s.authBasic)) =
+      some [none, some (some b!"admin"), some (some b!"staff"), none, none, none, none] := by
+  decide +kernel
+
 /-! ## 2. Inheritance: `http` → `server` → `location` (nginx docs: "inherited from the previous
 configuration level if and only if there are no … directives defined on the current level") -/
 
