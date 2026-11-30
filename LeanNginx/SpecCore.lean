@@ -333,4 +333,259 @@ theorem vector_accept_encoding_q0 :
     acceptsGzip [(b!"accept-encoding", b!"br;q=0, *")] = true := by
   decide +kernel
 
+/-! ## 8. Variables and `return` (nginx `rewrite` module) -/
+
+/-- **A template without `$` is used as written** (`return 301 /new;`). -/
+theorem expand_plain (v : Vars) (t : Bytes) (h : 36 ∉ t) : expand v t = t :=
+  expandAux_plain v _ t h
+
+/-- **Every byte of an expansion comes from the template or from a variable's value.** Nothing
+else (in particular nothing from the request that is not a variable's value) reaches a `return`
+text or `Location`. -/
+theorem expand_from (v : Vars) (t : Bytes) :
+    ∀ c ∈ expand v t, c ∈ t ∨ ∃ n val, v.lookup n = some val ∧ c ∈ val :=
+  expandAux_from v _ t
+
+/-- **What `return` answers.** `return 444` closes the connection; `return code text` is a
+redirect to the expanded text for 301/302/303/307/308 and a response with the expanded text as
+body otherwise; `return code` alone answers with that status (and its error page). -/
+theorem retAction_spec (v : Vars) (c : Nat) (t : Option Bytes) :
+    retAction v (c, t) =
+      if c = 444 then .close else
+      match t with
+      | some t => if redirectCodes.contains c then .redirect c (expand v t) else .text c (expand v t)
+      | none => .error c := by
+  by_cases hc : c = 444
+  · subst hc; simp [retAction]
+  · simp only [hc, ↓reduceIte]
+    cases t with
+    | none => unfold retAction; split <;> simp_all
+    | some t => unfold retAction; split <;> simp_all
+
+theorem vector_expand_plain :
+    expand default b!"/new/path?x=1" = b!"/new/path?x=1" ∧
+    expand { (default : Vars) with uri := b!"/a", args := b!"q=1" } b!"https://h$uri$is_args$args" =
+      b!"https://h/a?q=1" := by
+  decide +kernel
+
+/-! ## 9. Directories (nginx `index`, `autoindex`) -/
+
+/-- **The whole directory rule.** For a directory request, the first `index` name (in order) that
+is a safe segment and exists as a regular file is served, by an internal redirect to that file's
+path; if there is none, the directory is listed when `autoindex` is on and forbidden (403) when
+it is off; if the directory itself does not exist, 404. -/
+theorem serveDir_rule (eff : Settings) (np : NPath) (base : Bytes) (segs idxs : List Bytes)
+    (o : Bytes → Option Kind) :
+    (serveDir eff np base segs idxs).run o =
+      match idxs.find? (fun i => segOk i && statFile (o (base ++ joinSegs (segs ++ [i])))) with
+      | some i => .internal ⟨np.segs ++ [i], false⟩ none
+      | none =>
+        match o (base ++ joinSegs segs) with
+        | some .dir => if eff.autoindex.getD false then .autoindex (base ++ joinSegs segs) else .error 403
+        | _ => .error 404 :=
+  serveDir_run eff np base segs o idxs
+
+/-! ## 10. MIME types (nginx `types`, `default_type`) -/
+
+/-- **The type is the table's entry for the extension, or `default_type`.** The extension is that
+of the last path segment, lower-cased; the table is `types` (or the built-in one when none is
+configured). -/
+theorem mimeFor_spec (types : List (Bytes × Bytes)) (dflt path : Bytes) :
+    let table := if types.isEmpty then builtinTypes else types
+    (table.lookup (extOf path) = none ∧ mimeFor types dflt path = dflt) ∨
+      table.lookup (extOf path) = some (mimeFor types dflt path) := by
+  unfold mimeFor
+  simp only
+  cases List.lookup (extOf path) (if types.isEmpty then builtinTypes else types) with
+  | none => exact Or.inl ⟨rfl, rfl⟩
+  | some m => exact Or.inr rfl
+
+/-- The extension a type is looked up by is lower case (`A.HTML` is `html`). -/
+theorem extOf_lowercase (path : Bytes) : lowerB (extOf path) = extOf path := extOf_lower path
+
+theorem vector_mime :
+    mimeFor [] b!"application/octet-stream" b!"/a/index.html" = b!"text/html" ∧
+    mimeFor [] b!"application/octet-stream" b!"/a/INDEX.HTML" = b!"text/html" ∧
+    mimeFor [] b!"application/octet-stream" b!"/a/x.tar.gz" = b!"application/gzip" ∧
+    mimeFor [] b!"application/octet-stream" b!"/a.d/README" = b!"application/octet-stream" ∧
+    mimeFor [] b!"application/octet-stream" b!"/a/x.unknown" = b!"application/octet-stream" ∧
+    mimeFor [(b!"html", b!"text/x-mine")] b!"d" b!"/a.html" = b!"text/x-mine" ∧
+    mimeFor [(b!"html", b!"text/x-mine")] b!"d" b!"/a.css" = b!"d" := by
+  decide +kernel
+
+/-! ## 11. File responses (RFC 9110 §8.8, §13, §14) -/
+
+/-- **Ranges only when asked, and only for this version.** The server sends a part of the file
+only if the request has a `Range` field and either no `If-Range` or an `If-Range` exactly equal
+(strong comparison) to the file's `ETag` or `Last-Modified`; the part is then what `Range` says. -/
+theorem chosenRange_requires (req : Request) (size : Nat) (tag lm : Bytes)
+    (h : chosenRange req size tag lm ≠ .full) :
+    ∃ r, header? req.headers b!"range" = some r ∧
+      (header? req.headers b!"if-range" = none ∨ header? req.headers b!"if-range" = some tag ∨
+        header? req.headers b!"if-range" = some lm) ∧
+      chosenRange req size tag lm = resolveRange size r := by
+  rcases chosenRange_cases req size tag lm with h1 | h1
+  · exact absurd h1 h
+  · exact h1
+
+/-- **Every 200/206 file response describes the file.** It carries `Content-Type` (the MIME type
+given), `Last-Modified` and `ETag` of the file. -/
+theorem fileResponse_content_headers (req : Request) (mime : Bytes) (size : Nat) (mtime : Int)
+    (hs : (fileResponse req mime size mtime).status = 200 ∨ (fileResponse req mime size mtime).status = 206) :
+    (b!"Content-Type", mime) ∈ (fileResponse req mime size mtime).headers ∧
+    (b!"Last-Modified", httpDate mtime) ∈ (fileResponse req mime size mtime).headers ∧
+    (b!"ETag", etag size mtime) ∈ (fileResponse req mime size mtime).headers := by
+  unfold fileResponse at *
+  simp only at *
+  by_cases hn : notModified req (etag size mtime) (httpDate mtime) = true
+  · simp [hn] at hs
+  · simp only [hn, Bool.false_eq_true, ↓reduceIte] at hs ⊢
+    apply rangeResponse_content
+    rcases hs with hs | hs <;> rw [hs] <;> decide
+
+/-- **A 206 says which bytes it carries.** Its body is bytes `a` to `b` of the file
+(`a ≤ b < size`) and its `Content-Range` is `bytes a-b/size`. -/
+theorem fileResponse_partial (req : Request) (mime : Bytes) (size : Nat) (mtime : Int)
+    (hs : (fileResponse req mime size mtime).status = 206) :
+    ∃ a b, a ≤ b ∧ b < size ∧ (fileResponse req mime size mtime).body = some (a, b + 1 - a) ∧
+      (b!"Content-Range", b!"bytes " ++ decDigits a ++ [45] ++ decDigits b ++ [47] ++ decDigits size) ∈
+        (fileResponse req mime size mtime).headers := by
+  unfold fileResponse at *
+  simp only at *
+  by_cases hn : notModified req (etag size mtime) (httpDate mtime) = true
+  · simp [hn] at hs
+  · simp only [hn, Bool.false_eq_true, ↓reduceIte] at hs ⊢
+    revert hs
+    have hb := chosenRange_bounds req size (etag size mtime) (httpDate mtime)
+    generalize chosenRange req size (etag size mtime) (httpDate mtime) = rr at hb
+    intro hs
+    cases rr with
+    | full => simp [rangeResponse] at hs
+    | unsat => simp [rangeResponse] at hs
+    | part a b =>
+      obtain ⟨h1, h2⟩ := hb a b rfl
+      exact ⟨a, b, h1, h2, rfl, by simp [rangeResponse]⟩
+
+/-- **304 exactly when the client's copy is current** (`notModified`, R21). -/
+theorem fileResponse_304 (req : Request) (mime : Bytes) (size : Nat) (mtime : Int) :
+    (fileResponse req mime size mtime).status = 304 ↔
+      notModified req (etag size mtime) (httpDate mtime) = true := by
+  unfold fileResponse
+  simp only
+  split
+  · simp_all
+  · rename_i hn
+    simp only [hn, Bool.false_eq_true, iff_false]
+    cases chosenRange req size (etag size mtime) (httpDate mtime) <;> simp [rangeResponse]
+
+/-- **ETags are plain.** An `ETag` is `"`, lower-case hex digits and `-` only: nothing a client or
+cache could misparse, and no file name in it. -/
+theorem etag_chars (size : Nat) (mtime : Int) :
+    ∀ c ∈ etag size mtime, c = 34 ∨ c = 45 ∨ isDigit c = true ∨ (97 ≤ c ∧ c ≤ 102) := by
+  intro c hc
+  unfold etag at hc
+  simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hc
+  rcases hc with (((h | h) | h) | h) | h
+  · exact Or.inl h
+  · exact Or.inr (Or.inr (hexDigitsB_chars _ c h))
+  · exact Or.inr (Or.inl h)
+  · exact Or.inr (Or.inr (hexDigitsB_chars _ c h))
+  · exact Or.inl h
+
+/-- **HTTP dates are IMF-fixdate sized.** For every time from 1970 to the end of year 9999,
+`httpDate` is 29 bytes ending in ` GMT` (RFC 9110 §5.6.7: `Sun, 06 Nov 1994 08:49:37 GMT`). -/
+theorem httpDate_length (t : Int) (h0 : 0 ≤ t) (h1 : t < 253402300800) :
+    (httpDate t).length = 29 ∧ ∃ p, httpDate t = p ++ b!" GMT" := by
+  refine ⟨httpDate_length' t h0 h1, ?_⟩
+  unfold httpDate
+  exact ⟨_, rfl⟩
+
+/-- The civil date of a day count up to 9999-12-31 has month 1–12, day 1–31 and year 1600–9999. -/
+theorem civil_ranges (days : Nat) (h : days < 2932897) :
+    1 ≤ (civil days).2.1 ∧ (civil days).2.1 ≤ 12 ∧ 1 ≤ (civil days).2.2 ∧ (civil days).2.2 ≤ 31 ∧
+      1600 ≤ (civil days).1 ∧ (civil days).1 ≤ 9999 :=
+  civil_bounds days h
+
+theorem vector_http_date_end : httpDate 253402300799 = b!"Fri, 31 Dec 9999 23:59:59 GMT" := by
+  decide +kernel
+
+/-! ## 12. Listings (nginx `autoindex`) -/
+
+/-- **Links decode back to the file name.** The link of a listed entry, percent-decoded, is the
+entry's name. -/
+theorem percentEncodeSeg_roundtrip (b : Bytes) : percentDecode (percentEncodeSeg b) = some b :=
+  percentDecode_percentEncodeSeg b
+
+/-- **A link cannot leave its attribute.** The `href` of a listed entry has no `"`, `&`, `<` or
+`>` (`&` used to be left as is, which HTML reads as the start of a character reference). -/
+theorem autoindexHref_attr_safe (e : Entry) :
+    ∀ c ∈ autoindexHref e, c ≠ 34 ∧ c ≠ 38 ∧ c ≠ 60 ∧ c ≠ 62 :=
+  autoindexHref_inert e
+
+/-- **The listing page's markup is fixed.** The page is the fixed head with the HTML-escaped
+`$uri` as title and heading, then one row per listed entry (an entry of the directory whose name
+does not start with `.`), then the fixed tail. Each row is `<a href="LINK">NAME</a>` followed by
+bytes without `"`, `&`, `<`, `>` (spaces, date, size, CRLF), where LINK is the entry's
+`autoindexHref` (attribute-safe, `autoindexHref_attr_safe`) and NAME is HTML-escaped. So no file
+name and no `$uri` can add markup to the page (CWE-79). -/
+theorem autoindexPage_shape (uri : Bytes) (es : List Entry) :
+    ∃ rows : List Bytes,
+      autoindexPage uri es =
+        b!"<html>\r\n<head><title>" ++ b!"Index of " ++ htmlEscape uri ++
+          b!"</title></head>\r\n<body>\r\n<h1>" ++ b!"Index of " ++ htmlEscape uri ++
+          b!"</h1><hr><pre><a href=\"../\">../</a>\r\n" ++ rows.flatten ++
+          b!"</pre><hr></body>\r\n</html>\r\n" ∧
+      ∀ row ∈ rows, ∃ e ∈ es, e.name.head? ≠ some 46 ∧ ∃ shown tail,
+        row = b!"<a href=\"" ++ autoindexHref e ++ b!"\">" ++ htmlEscape shown ++ b!"</a>" ++ tail ∧
+        ∀ c ∈ tail, c ≠ 34 ∧ c ≠ 38 ∧ c ≠ 60 ∧ c ≠ 62 := by
+  refine ⟨_, autoindexPage_eq uri es, ?_⟩
+  intro row hrow
+  obtain ⟨e, he, rfl⟩ := List.mem_map.mp hrow
+  have he' := List.mem_mergeSort.mp he
+  obtain ⟨hes, hdot⟩ := List.mem_filter.mp he'
+  refine ⟨e, hes, by simpa using hdot, autoindexRow_shape e⟩
+
+theorem vector_autoindex_amp :
+    autoindexHref ⟨b!"a&b", false, 0, 0⟩ = b!"a%26b" := by
+  decide +kernel
+
+/-! ## 13. Virtual hosts -/
+
+/-- **Fallback server.** When no server on the port names the host (exactly or by wildcard), or
+the request names none, the `default_server` on that port answers, else the first server on it. -/
+theorem selectServer_fallback (servers : List Server) (port : Nat) (host : Option Bytes)
+    (hno : ∀ h, host = some h →
+      (∀ s ∈ serversOn servers port, h ∉ s.names) ∧ bestWildcard h (serversOn servers port) = none) :
+    selectServer servers port host =
+      ((serversOn servers port).find? (·.listens.any fun l => l.port == port && l.default) <|>
+        (serversOn servers port).head?) := by
+  unfold selectServer
+  cases host with
+  | none => simp
+  | some h =>
+    obtain ⟨hn, hw⟩ := hno h rfl
+    have hf : (serversOn servers port).find? (fun x => decide (h ∈ x.names)) = none := by
+      rw [List.find?_eq_none]
+      intro s hs e
+      exact hn s hs (by simpa using e)
+    simp [hf, hw]
+
+/-- **The longest wildcard wins.** The server `bestWildcard` picks has a matching wildcard name at
+least as long as that of every other candidate. -/
+theorem bestWildcard_longest (h : Bytes) (cands : List Server) (s : Server)
+    (hb : bestWildcard h cands = some s) : ∀ s' ∈ cands, wildScore h s' ≤ wildScore h s :=
+  bestWildcard_max' h cands s hb
+
+/-! ## 14. Persistent connections (RFC 9112 §9.3) -/
+
+/-- **Keep-alive, completely.** With the `Connection` tokens of the request (all fields, split at
+`,`, trimmed, lower-cased): an HTTP/1.1 request keeps the connection open unless a token is
+`close`; an HTTP/1.0 request keeps it open only if a token is `keep-alive`. -/
+theorem keepAlive_iff (r : Request) :
+    r.keepAlive = true ↔
+      let toks := ((headerVals r.headers b!"connection").map lowerB).flatMap
+        fun v => (splitOnByte 44 v).map trimWS
+      (r.minor = 1 ∧ b!"close" ∉ toks) ∨ (r.minor ≠ 1 ∧ b!"keep-alive" ∈ toks) :=
+  keepAlive_iff' r
+
 end LeanNginx.Spec

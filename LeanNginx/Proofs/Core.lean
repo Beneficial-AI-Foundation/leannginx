@@ -516,3 +516,452 @@ theorem acceptsGzip_star' (hs : List (Bytes × Bytes))
     simp only [List.any_eq_false, beq_iff_eq]
     exact hno
   simp [this]
+
+/-! ## Variable expansion -/
+
+theorem takeVarName_sub : ∀ b : Bytes, ∀ c ∈ (takeVarName b).2, c ∈ b
+  | [] => by simp [takeVarName]
+  | x :: rest => by
+    intro c hc
+    simp only [takeVarName] at hc
+    split at hc
+    · exact List.mem_cons_of_mem _ (takeVarName_sub rest c hc)
+    · exact hc
+
+theorem expandAux_plain (v : Vars) : ∀ fuel (b : Bytes), 36 ∉ b → expandAux v fuel b = b
+  | 0, b, _ => by simp [expandAux]
+  | fuel + 1, [], _ => by simp [expandAux]
+  | fuel + 1, c :: rest, h => by
+    have hc : c ≠ 36 := fun e => h (e ▸ List.mem_cons_self)
+    have ih := expandAux_plain v fuel rest (fun hm => h (List.mem_cons_of_mem _ hm))
+    unfold expandAux
+    split
+    · simp at *
+    · simp at *
+    · simp_all
+    · simp_all
+    · simp_all
+
+theorem expandAux_from (v : Vars) : ∀ fuel (b : Bytes), ∀ c ∈ expandAux v fuel b,
+    c ∈ b ∨ ∃ n val, v.lookup n = some val ∧ c ∈ val
+  | 0, b, c, hc => by simp [expandAux] at hc; exact Or.inl hc
+  | fuel + 1, b, c, hc => by
+    unfold expandAux at hc
+    split at hc
+    · rename_i heq; cases heq
+    · simp at hc
+    · rename_i rest heq
+      cases heq
+      simp only at hc
+      split at hc
+      · rename_i r' val hr hl
+        rcases List.mem_append.mp hc with h1 | h1
+        · exact Or.inr ⟨_, _, hl, h1⟩
+        · rcases expandAux_from v fuel r' c h1 with h2 | h2
+          · refine Or.inl (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ ?_))
+            exact takeVarName_sub rest c (by rw [hr]; exact List.mem_cons_of_mem _ h2)
+          · exact Or.inr h2
+      · rcases List.mem_cons.mp hc with rfl | h1
+        · exact Or.inl List.mem_cons_self
+        rcases List.mem_cons.mp h1 with rfl | h1
+        · exact Or.inl (List.mem_cons_of_mem _ List.mem_cons_self)
+        rcases expandAux_from v fuel rest c h1 with h2 | h2
+        · exact Or.inl (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ h2))
+        · exact Or.inr h2
+    · rename_i rest _ heq
+      cases heq
+      simp only at hc
+      split at hc
+      · rename_i val hl
+        split at hc
+        · rcases List.mem_cons.mp hc with rfl | h1
+          · exact Or.inl List.mem_cons_self
+          rcases expandAux_from v fuel rest c h1 with h2 | h2
+          · exact Or.inl (List.mem_cons_of_mem _ h2)
+          · exact Or.inr h2
+        · rcases List.mem_append.mp hc with h1 | h1
+          · exact Or.inr ⟨_, _, hl, h1⟩
+          · rcases expandAux_from v fuel _ c h1 with h2 | h2
+            · exact Or.inl (List.mem_cons_of_mem _ (takeVarName_sub rest c h2))
+            · exact Or.inr h2
+      · rcases List.mem_cons.mp hc with rfl | h1
+        · exact Or.inl List.mem_cons_self
+        rcases expandAux_from v fuel rest c h1 with h2 | h2
+        · exact Or.inl (List.mem_cons_of_mem _ h2)
+        · exact Or.inr h2
+    · rename_i x rest _ _ heq
+      cases heq
+      rcases List.mem_cons.mp hc with rfl | h1
+      · exact Or.inl List.mem_cons_self
+      rcases expandAux_from v fuel rest c h1 with h2 | h2
+      · exact Or.inl (List.mem_cons_of_mem _ h2)
+      · exact Or.inr h2
+
+/-! ## Directory requests -/
+
+/-- Does `stat` report a regular file? -/
+def statFile : Option Kind → Bool
+  | some (.file _ _) => true
+  | _ => false
+
+theorem serveDir_run (eff : Settings) (np : NPath) (base : Bytes) (segs : List Bytes)
+    (o : Bytes → Option Kind) : ∀ idxs, (serveDir eff np base segs idxs).run o =
+      match idxs.find? (fun i => segOk i && statFile (o (base ++ joinSegs (segs ++ [i])))) with
+      | some i => .internal ⟨np.segs ++ [i], false⟩ none
+      | none =>
+        match o (base ++ joinSegs segs) with
+        | some .dir => if eff.autoindex.getD false then .autoindex (base ++ joinSegs segs) else .error 403
+        | _ => .error 404
+  | [] => by
+    simp only [serveDir, Step.run, List.find?_nil]
+    cases o (base ++ joinSegs segs) with
+    | none => rfl
+    | some k => cases k <;> rfl
+  | idx :: rest => by
+    have ih := serveDir_run eff np base segs o rest
+    simp only [serveDir]
+    by_cases hok : segOk idx = true
+    · simp only [hok, ↓reduceIte, Step.run, List.find?_cons, Bool.true_and]
+      cases hk : o (base ++ joinSegs (segs ++ [idx])) with
+      | none => simpa [statFile] using ih
+      | some k =>
+        cases k with
+        | file s m => simp [statFile]; rfl
+        | dir => simpa [statFile] using ih
+    · simp only [hok, Bool.false_eq_true, ↓reduceIte, List.find?_cons, Bool.false_and]
+      exact ih
+
+/-! ## MIME types -/
+
+theorem extOf_lower (path : Bytes) : lowerB (extOf path) = extOf path := by
+  unfold extOf
+  simp only
+  split
+  · rfl
+  · rfl
+  · exact lowerB_idem _
+
+/-! ## Ranges and file responses -/
+
+theorem chosenRange_cases (req : Request) (size : Nat) (tag lm : Bytes) :
+    chosenRange req size tag lm = .full ∨
+    ∃ r, header? req.headers b!"range" = some r ∧
+      (header? req.headers b!"if-range" = none ∨ header? req.headers b!"if-range" = some tag ∨
+        header? req.headers b!"if-range" = some lm) ∧
+      chosenRange req size tag lm = resolveRange size r := by
+  unfold chosenRange
+  cases hr : header? req.headers b!"range" with
+  | none => simp
+  | some r =>
+    cases hi : header? req.headers b!"if-range" with
+    | none => simp
+    | some ir =>
+      simp only
+      by_cases h1 : ir = tag
+      · subst h1; simp
+      · by_cases h2 : ir = lm
+        · subst h2; simp
+        · simp [h1, h2]
+
+theorem chosenRange_bounds (req : Request) (size : Nat) (tag lm : Bytes) (a b : Nat)
+    (h : chosenRange req size tag lm = .part a b) : a ≤ b ∧ b < size := by
+  rcases chosenRange_cases req size tag lm with h1 | ⟨r, _, _, h1⟩
+  · rw [h1] at h; cases h
+  · rw [h1] at h; exact resolveRange_bounds _ _ _ _ h
+
+/-! ## Hex digits and ETags -/
+
+theorem hexDigit_ok : ∀ d, d < 16 →
+    let c := (if d < 10 then 48 + d else 87 + d).toUInt8
+    isDigit c = true ∨ (97 ≤ c ∧ c ≤ 102) := by
+  decide +kernel
+
+theorem hexDigitsB_go_chars : ∀ fuel n (acc : Bytes), ∀ c ∈ hexDigitsB.go fuel n acc,
+    c ∈ acc ∨ isDigit c = true ∨ (97 ≤ c ∧ c ≤ 102)
+  | 0, n, acc, c, hc => Or.inl hc
+  | fuel + 1, n, acc, c, hc => by
+    simp only [hexDigitsB.go] at hc
+    have hd := hexDigit_ok (n % 16) (Nat.mod_lt _ (by decide))
+    split at hc
+    · rcases List.mem_cons.mp hc with rfl | h
+      · exact Or.inr hd
+      · exact Or.inl h
+    · rcases hexDigitsB_go_chars fuel (n / 16) _ c hc with h | h
+      · rcases List.mem_cons.mp h with rfl | h
+        · exact Or.inr hd
+        · exact Or.inl h
+      · exact Or.inr h
+
+theorem hexDigitsB_chars (n : Nat) : ∀ c ∈ hexDigitsB n, isDigit c = true ∨ (97 ≤ c ∧ c ≤ 102) := by
+  intro c hc
+  rcases hexDigitsB_go_chars _ _ _ c hc with h | h
+  · simp at h
+  · exact h
+
+/-! ## Dates -/
+
+theorem decDigits_len1 (n : Nat) (h : n < 10) : (decDigits n).length = 1 := by
+  rw [decDigits_small n h]; rfl
+
+theorem decDigits_len_succ (n : Nat) (h : 10 ≤ n) :
+    (decDigits n).length = (decDigits (n / 10)).length + 1 := by
+  rw [decDigits_step n h]; simp
+
+theorem pad2_len (n : Nat) (h : n < 100) : (pad2 n).length = 2 := by
+  unfold pad2
+  split
+  · simp [decDigits_len1 n (by omega)]
+  · rw [decDigits_len_succ n (by omega), decDigits_len1 (n / 10) (by omega)]
+
+theorem decDigits_len4 (n : Nat) (h1 : 1000 ≤ n) (h2 : n < 10000) : (decDigits n).length = 4 := by
+  rw [decDigits_len_succ n (by omega), decDigits_len_succ (n / 10) (by omega),
+    decDigits_len_succ (n / 10 / 10) (by omega), decDigits_len1 (n / 10 / 10 / 10) (by omega)]
+
+theorem civil_bounds (days : Nat) (h : days < 2932897) :
+    1 ≤ (civil days).2.1 ∧ (civil days).2.1 ≤ 12 ∧ 1 ≤ (civil days).2.2 ∧ (civil days).2.2 ≤ 31 ∧
+      1600 ≤ (civil days).1 ∧ (civil days).1 ≤ 9999 := by
+  simp only [civil]
+  split <;> split <;> omega
+
+theorem dayNames_len : ∀ i, i < 7 → (dayNames.getD i []).length = 3 := by decide
+
+theorem monthNames_len : ∀ i, i < 12 → (monthNames.getD i []).length = 3 := by decide
+
+theorem httpDate_length' (t : Int) (h0 : 0 ≤ t) (h1 : t < 253402300800) :
+    (httpDate t).length = 29 := by
+  have hs : t.toNat < 253402300800 := by omega
+  have hc := civil_bounds (t.toNat / 86400) (by omega)
+  unfold httpDate
+  simp only [List.length_append, List.length_cons, List.length_nil,
+    dayNames_len _ (Nat.mod_lt _ (by decide)), monthNames_len _ (by omega : (civil (t.toNat / 86400)).2.1 - 1 < 12),
+    pad2_len _ (by omega : (civil (t.toNat / 86400)).2.2 < 100),
+    decDigits_len4 _ (by omega : 1000 ≤ (civil (t.toNat / 86400)).1) (by omega),
+    pad2_len (t.toNat % 86400 / 3600) (by omega), pad2_len (t.toNat % 86400 % 3600 / 60) (by omega),
+    pad2_len (t.toNat % 86400 % 60) (by omega)]
+
+/-! ## Links in listings -/
+
+theorem segSafe_ne_pct_nat : ∀ n, n < 256 → segSafeByte n.toUInt8 = true → n ≠ 37 := by
+  decide +kernel
+
+theorem segSafe_ne_pct (c : UInt8) (h : segSafeByte c = true) : c ≠ 37 := by
+  intro e
+  have := segSafe_ne_pct_nat c.toNat c.toNat_lt (by simpa using h)
+  subst e; exact this rfl
+
+theorem percentDecode_percentEncodeSeg : ∀ b, percentDecode (percentEncodeSeg b) = some b
+  | [] => rfl
+  | c :: rest => by
+    have ih := percentDecode_percentEncodeSeg rest
+    unfold percentEncodeSeg
+    split
+    · rename_i hs
+      rw [percentDecode_cons _ _ (segSafe_ne_pct c hs), ih]; rfl
+    · have h1 : c.toNat / 16 < 16 := by have := c.toNat_lt; omega
+      have h2 : c.toNat % 16 < 16 := Nat.mod_lt _ (by decide)
+      simp only [percentDecode, bind, Option.bind, hexVal_hexUpper _ h1, hexVal_hexUpper _ h2, ih, pure]
+      congr
+      have : c.toNat / 16 * 16 + c.toNat % 16 = c.toNat := by omega
+      rw [this]; simp
+
+theorem segSafe_attr_ok_nat : ∀ n, n < 256 → segSafeByte n.toUInt8 = true →
+    n ≠ 34 ∧ n ≠ 38 ∧ n ≠ 60 ∧ n ≠ 62 := by
+  decide +kernel
+
+theorem hexUpper_attr : ∀ n, n < 16 → hexUpper n ≠ 34 ∧ hexUpper n ≠ 38 ∧ hexUpper n ≠ 60 ∧ hexUpper n ≠ 62 := by
+  decide +kernel
+
+theorem percentEncodeSeg_attr (b : Bytes) : ∀ c ∈ percentEncodeSeg b, c ≠ 34 ∧ c ≠ 38 ∧ c ≠ 60 ∧ c ≠ 62 := by
+  induction b with
+  | nil => simp [percentEncodeSeg]
+  | cons c rest ih =>
+    intro x hx
+    simp only [percentEncodeSeg] at hx
+    split at hx
+    · rename_i hc
+      rcases List.mem_cons.mp hx with rfl | hx
+      · have := segSafe_attr_ok_nat x.toNat x.toNat_lt (by simpa using hc)
+        refine ⟨?_, ?_, ?_, ?_⟩ <;> intro e <;> subst e <;> simp at this
+      · exact ih x hx
+    · have h1 := hexUpper_attr (c.toNat / 16) (by have := c.toNat_lt; omega)
+      have h2 := hexUpper_attr (c.toNat % 16) (Nat.mod_lt _ (by omega))
+      simp only [List.mem_cons] at hx
+      rcases hx with rfl | rfl | rfl | hx
+      · decide
+      · exact h1
+      · exact h2
+      · exact ih x hx
+
+/-! ## Keep-alive -/
+
+theorem keepAlive_iff' (r : Request) :
+    r.keepAlive = true ↔
+      let toks := ((headerVals r.headers b!"connection").map lowerB).flatMap
+        fun v => (splitOnByte 44 v).map trimWS
+      (r.minor = 1 ∧ b!"close" ∉ toks) ∨ (r.minor ≠ 1 ∧ b!"keep-alive" ∈ toks) := by
+  unfold Request.keepAlive
+  by_cases hm : r.minor = 1
+  · simp [hm, List.mem_flatMap, List.any_eq_true]
+  · simp [hm, List.mem_flatMap, List.any_eq_true]
+    constructor
+    · rintro ⟨x, hx, y, hy, he⟩; exact ⟨_, ⟨x, hx, rfl⟩, y, hy, he⟩
+    · rintro ⟨_, ⟨x, hx, rfl⟩, y, hy, he⟩; exact ⟨x, hx, y, hy, he⟩
+
+/-! ## Server selection -/
+
+theorem wildFold_max (h : Bytes) : ∀ (l : List Server) (acc : Option (Server × Nat)) (b : Server) (k : Nat),
+    (∀ b' k', acc = some (b', k') → k' = wildScore h b') →
+    l.foldl (bestWildcard.wildStep h) acc = some (b, k) →
+    k = wildScore h b ∧ (∀ s ∈ l, wildScore h s ≤ k) ∧ (∀ b' k', acc = some (b', k') → k' ≤ k)
+  | [], acc, b, k, hinv, hf => by
+    simp only [List.foldl_nil] at hf
+    subst hf
+    exact ⟨hinv b k rfl, by simp, fun b' k' e => by cases e; exact Nat.le_refl _⟩
+  | x :: xs, acc, b, k, hinv, hf => by
+    simp only [List.foldl_cons] at hf
+    have hinv' : ∀ b' k', bestWildcard.wildStep h acc x = some (b', k') → k' = wildScore h b' := by
+      intro b' k' e
+      unfold bestWildcard.wildStep at e
+      simp only at e
+      split at e
+      · exact hinv b' k' e
+      · split at e
+        · cases e; rfl
+        · split at e
+          · cases e; rfl
+          · cases e; exact hinv _ _ rfl
+    obtain ⟨hk, hall, hacc⟩ := wildFold_max h xs _ b k hinv' hf
+    -- the step keeps the best so far and takes `x` only when it is better
+    have hstep : wildScore h x ≤ k ∧ ∀ b' k', acc = some (b', k') → k' ≤ k := by
+      unfold bestWildcard.wildStep at hacc
+      simp only at hacc
+      by_cases hz : wildScore h x = 0
+      · simp only [hz, beq_self_eq_true, ↓reduceIte] at hacc
+        exact ⟨by omega, hacc⟩
+      · have hz' : (wildScore h x == 0) = false := by simpa using hz
+        simp only [hz', Bool.false_eq_true, ↓reduceIte] at hacc
+        cases acc with
+        | none => exact ⟨hacc x _ rfl, fun _ _ e => by cases e⟩
+        | some p =>
+          obtain ⟨b0, kb⟩ := p
+          simp only at hacc
+          by_cases hlt : kb < wildScore h x
+          · simp only [hlt, ↓reduceIte] at hacc
+            have := hacc x _ rfl
+            exact ⟨this, fun b' k' e => by cases e; omega⟩
+          · simp only [hlt, ↓reduceIte] at hacc
+            have := hacc b0 kb rfl
+            exact ⟨by omega, fun b' k' e => by cases e; exact this⟩
+    refine ⟨hk, ?_, hstep.2⟩
+    intro s hs
+    rcases List.mem_cons.mp hs with rfl | hs
+    · exact hstep.1
+    · exact hall s hs
+
+theorem bestWildcard_max' (h : Bytes) (cands : List Server) (s : Server)
+    (hb : bestWildcard h cands = some s) : ∀ s' ∈ cands, wildScore h s' ≤ wildScore h s := by
+  unfold bestWildcard at hb
+  cases hf : cands.foldl (bestWildcard.wildStep h) none with
+  | none => simp [hf] at hb
+  | some p =>
+    obtain ⟨b, k⟩ := p
+    simp only [hf, Option.map_some, Option.some.injEq] at hb
+    subst hb
+    obtain ⟨hk, hall, _⟩ := wildFold_max h cands none b k (fun _ _ e => by cases e) hf
+    rw [← hk]; exact hall
+
+/-! ## File responses -/
+
+theorem rangeResponse_content (mime : Bytes) (size : Nat) (tag lm : Bytes) (rr : RangeRes)
+    (hs : (rangeResponse mime size tag lm rr).status ≠ 416) :
+    (b!"Content-Type", mime) ∈ (rangeResponse mime size tag lm rr).headers ∧
+    (b!"Last-Modified", lm) ∈ (rangeResponse mime size tag lm rr).headers ∧
+    (b!"ETag", tag) ∈ (rangeResponse mime size tag lm rr).headers := by
+  cases rr <;> simp_all [rangeResponse]
+
+/-! ## Listing pages -/
+
+/-- A byte that cannot start or end markup or an attribute: not `"`, `&`, `<`, `>`. -/
+abbrev Inert (c : UInt8) : Prop := c ≠ 34 ∧ c ≠ 38 ∧ c ≠ 60 ∧ c ≠ 62
+
+theorem inert_of_nat (P : UInt8 → Bool) (h : ∀ n, n < 256 → P n.toUInt8 = true →
+    n ≠ 34 ∧ n ≠ 38 ∧ n ≠ 60 ∧ n ≠ 62) (c : UInt8) (hc : P c = true) : Inert c := by
+  have := h c.toNat c.toNat_lt (by simpa using hc)
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> intro e <;> subst e <;> simp at this
+
+theorem digit_inert (c : UInt8) (h : isDigit c = true) : Inert c :=
+  inert_of_nat isDigit (by decide +kernel) c h
+
+theorem decDigits_inert (n : Nat) : ∀ c ∈ decDigits n, Inert c := by
+  intro c hc
+  rcases decDigits_go_digits _ n [] c hc with h | h
+  · simp at h
+  · exact digit_inert c h
+
+theorem pad2_inert (n : Nat) : ∀ c ∈ pad2 n, Inert c := by
+  unfold pad2
+  split
+  · intro c hc
+    rcases List.mem_cons.mp hc with rfl | hc
+    · decide
+    · exact decDigits_inert n c hc
+  · exact decDigits_inert n
+
+theorem monthNames_inert (i : Nat) : ∀ c ∈ monthNames.getD i [], Inert c := by
+  by_cases hi : i < 12
+  · have : ∀ i, i < 12 → ∀ c ∈ monthNames.getD i [], c ≠ 34 ∧ c ≠ 38 ∧ c ≠ 60 ∧ c ≠ 62 := by
+      decide
+    exact this i hi
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by simp [monthNames]; omega)]
+    simp
+
+theorem listingDate_inert (t : Int) : ∀ c ∈ listingDate t, Inert c := by
+  intro c hc
+  unfold listingDate at hc
+  simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hc
+  rcases hc with ((((((((h | h) | h) | h) | h) | h) | h) | h) | h)
+  · exact pad2_inert _ c h
+  · subst h; decide
+  · exact monthNames_inert _ c h
+  · subst h; decide
+  · exact decDigits_inert _ c h
+  · subst h; decide
+  · exact pad2_inert _ c h
+  · subst h; decide
+  · exact pad2_inert _ c h
+
+theorem autoindexHref_inert (e : Entry) : ∀ c ∈ autoindexHref e, Inert c := by
+  intro c hc
+  unfold autoindexHref at hc
+  rcases List.mem_append.mp hc with h | h
+  · exact percentEncodeSeg_attr _ c h
+  · split at h
+    · simp at h; subst h; decide
+    · simp at h
+
+theorem autoindexPage_eq (uri : Bytes) (es : List Entry) :
+    autoindexPage uri es =
+      b!"<html>\r\n<head><title>" ++ b!"Index of " ++ htmlEscape uri ++
+        b!"</title></head>\r\n<body>\r\n<h1>" ++ b!"Index of " ++
+        htmlEscape uri ++ b!"</h1><hr><pre><a href=\"../\">../</a>\r\n" ++
+        (((es.filter fun e => e.name.head? != some 46).mergeSort entryLe).map autoindexRow).flatten ++
+        b!"</pre><hr></body>\r\n</html>\r\n" := by
+  unfold autoindexPage
+  simp only [List.append_assoc, List.flatMap_def]
+
+theorem autoindexRow_shape (e : Entry) : ∃ shown tail, autoindexRow e =
+    b!"<a href=\"" ++ autoindexHref e ++ b!"\">" ++ htmlEscape shown ++ b!"</a>" ++ tail ∧
+    ∀ c ∈ tail, Inert c := by
+  unfold autoindexRow
+  simp only
+  refine ⟨_, _, by simp only [List.append_assoc]; rfl, ?_⟩
+  intro c hc
+  simp only [List.mem_append] at hc
+  rcases hc with h | h | h | h | h
+  · rw [(List.mem_replicate.mp h).2]; decide
+  · exact listingDate_inert _ c h
+  · rw [(List.mem_replicate.mp h).2]; decide
+  · split at h
+    · simp at h; subst h; decide
+    · exact decDigits_inert _ c h
+  · simp [crlf] at h; rcases h with rfl | rfl <;> decide
