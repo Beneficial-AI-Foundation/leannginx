@@ -258,4 +258,185 @@ theorem classify_security (ctx : Ctx) (d : Directive)
     have := this _ hn
     rw [hsec] at this; cases this
 
+
+/-- **Accepted means: not refused for security, and either implemented and allowed in this block
+or a listed no-effect knob without a block.** `classify` succeeds only on such directives, so
+every elaborated block is made of them (the theorems below). -/
+theorem classify_accepted (ctx : Ctx) (d : Directive) (r : Option Known) (h : classify ctx d = .ok r) :
+    Accepted ctx d :=
+  (classify_ok ctx d r h).1
+
+/-- **A location body is closed**: if `elabLocation` succeeds, every directive in the block was
+accepted in a location (implemented and allowed there, or a no-effect knob); nothing unknown,
+misplaced or security-relevant was skipped. -/
+theorem elabLocation_closed_world (d : Directive) (l : Location) (h : elabLocation d = .ok l) :
+    ∃ body, d.block = some body ∧ ∀ c ∈ body, Accepted .location c :=
+  elabLocation_closed d l h
+
+/-- **A location's `auth_basic` is the one written in its block**: the elaborated
+`l.s.authBasic` is `authOf body` (the value of the block's `auth_basic` directive, `none` if it
+has none). -/
+theorem elabLocation_authBasic (d : Directive) (l : Location) (h : elabLocation d = .ok l) :
+    ∃ body, d.block = some body ∧ l.s.authBasic = authOf body :=
+  elabLocation_auth d l h
+
+/-- **A block that elaborates has at most one `auth_basic`** (a second one is "duplicate"), so
+"the" `auth_basic` of a block, `authOf`, is well defined. Holds at every level. -/
+theorem fold_auth_at_most_once {σ : Type} (step : σ → Directive → Except String σ) (S : σ → Settings)
+    (hs : SettingsStep step S) :
+    ∀ (body : List Directive) (x x' : σ), foldBody step x body = .ok x' →
+      ((S x).authBasic.isSome → body.countP (·.name == b!"auth_basic") = 0) ∧
+      body.countP (·.name == b!"auth_basic") ≤ 1
+  | [], _, _, _ => by simp
+  | d :: ds, x, x', h => by
+    obtain ⟨x1, h1, h2⟩ := (foldBody_cons step x d ds x').mp h
+    have ih := fold_auth_at_most_once step S hs ds x1 x' h2
+    by_cases hd : d.name = b!"auth_basic"
+    · rcases hs x d x1 h1 with ⟨k, hn, hk⟩ | ⟨_, hns⟩
+      · have : k = .authBasic := Known.name_inj _ _ (hn.trans (hd.trans authBasic_name.symm))
+        subst this
+        obtain ⟨a, _, _, hnone, hx1⟩ := (elabSetting_auth_iff d (S x) (S x1)).mp hk
+        have h0 := ih.1 (by rw [hx1]; rfl)
+        refine ⟨fun hsome => (by simp [hnone] at hsome), ?_⟩
+        simp [List.countP_cons, hd, h0]
+      · have := hns .authBasic (by rw [hd, ← authBasic_name, Known.ofName_self])
+        cases this
+    · have hc : (d :: ds).countP (·.name == b!"auth_basic") = ds.countP (·.name == b!"auth_basic") := by
+        simp [List.countP_cons, hd]
+      rw [hc]
+      refine ⟨fun hsome => ih.1 ?_, ih.2⟩
+      rcases hs x d x1 h1 with ⟨k, hn, hk⟩ | ⟨he, _⟩
+      · have hka : k ≠ .authBasic := by
+          intro e; subst e; exact hd (hn.symm.trans authBasic_name)
+        rw [elabSetting_authBasic k d _ _ hka hk]; exact hsome
+      · rw [he]; exact hsome
+
+/-- **Locations come out one per `location` block, in text order, and none is a duplicate.** If
+`elabServer` succeeds, its locations are exactly the elaborations of the body's `location`
+directives, position by position (R4's "first matching regex wins" relies on this order), and
+no two of them share a `locKey` (same URI in the `=` namespace, or in the prefix/`^~` one). -/
+theorem elabServer_locations (d : Directive) (sv : Server) (h : elabServer d = .ok sv) :
+    ∃ body, d.block = some body ∧ (∀ c ∈ body, Accepted .server c) ∧
+      Forall2 (fun c l => elabLocation c = .ok l) (locDirs body) sv.locations ∧
+      (sv.locations.filterMap locKey).Nodup := by
+  obtain ⟨body, _, hb, sv0, hf, _, hl⟩ := elabServer_ok d sv h
+  obtain ⟨ls, hls, he⟩ := serverFold_locs body {} sv0 hf
+  refine ⟨body, hb, fun c hc => (serverBody_closed body _ _ hf c hc).1, ?_, ?_⟩
+  · rw [hl, he]; exact hls
+  · rw [hl]; exact serverFold_nodup body {} sv0 (by simp) hf
+
+/-- The `auth_basic` a server sets for its locations is the one written in its own block. -/
+theorem elabServer_authBasic (d : Directive) (sv : Server) (h : elabServer d = .ok sv) :
+    ∃ body, d.block = some body ∧ sv.s.authBasic = authOf body := by
+  obtain ⟨body, _, hb, sv0, hf, hs, _⟩ := elabServer_ok d sv h
+  refine ⟨body, hb, ?_⟩
+  rw [hs, fold_auth _ Server.s serverStep_settings body {} sv0 hf]
+  exact orElse_none_left _
+
+/-! ## 5. The whole configuration -/
+
+/-- **Faithful elaboration of `auth_basic` (headline).** If `nginx -t` accepts a configuration,
+it has exactly one `http` block, its servers are the elaborations of the `server` blocks in text
+order, each server's locations are the elaborations of its `location` blocks in text order, and
+for every location the effective `auth_basic` (the one `routeAuth` enforces) is the one written
+in the location's block, else in the server's block, else in the `http` block. A request that
+matches no location (`defaultLocation`) gets the server's, else the http block's. -/
+theorem elabConfig_auth_faithful (ds : List Directive) (cfg : Config) (w : List String)
+    (h : elabConfig ds = .ok (cfg, w)) :
+    ∃ hd hb, httpDirs ds = [hd] ∧ hd.block = some hb ∧
+      Forall2 (fun sd sv => ∃ sb, sd.block = some sb ∧
+          (effective cfg.http sv defaultLocation).authBasic = (authOf sb <|> authOf hb) ∧
+          Forall2 (fun ld l => ∃ lb, ld.block = some lb ∧
+              (effective cfg.http sv l).authBasic = (authOf lb <|> (authOf sb <|> authOf hb)))
+            (locDirs sb) sv.locations)
+        (serverDirs hb) cfg.http.servers := by
+  obtain ⟨st, hst, hhttp, rfl, _⟩ := elabConfig_ok ds cfg w h
+  rcases mainFold_http ds {} st hst with ⟨e, _, _⟩ | ⟨_, _, hd, hds, hh⟩
+  · rw [hhttp] at e; cases e
+  obtain ⟨hb, _, hblk, hf⟩ := elabHttp_ok hd _ hh
+  have hauth : st.cfg.http.s.authBasic = authOf hb := by
+    rw [fold_auth _ HttpConf.s httpStep_settings hb {} _ hf]; exact orElse_none_left _
+  obtain ⟨svs, hsvs, he⟩ := httpFold_servers hb {} _ hf
+  refine ⟨hd, hb, hds, hblk, ?_⟩
+  have he' : st.cfg.http.servers = svs := by rw [he]; rfl
+  rw [he']
+  refine Forall2.imp ?_ hsvs
+  rintro sd sv ⟨sv0, hsv0, hsv⟩
+  have hss : sv.s = sv0.s := (congrArg Server.s hsv).trans rfl
+  have hsl : sv.locations = sv0.locations := (congrArg Server.locations hsv).trans rfl
+  obtain ⟨sb, _, hsb, sv1, hf1, hs1, hl1⟩ := elabServer_ok sd sv0 hsv0
+  have hsauth : sv.s.authBasic = authOf sb := by
+    rw [hss, hs1, fold_auth _ Server.s serverStep_settings sb {} sv1 hf1]; exact orElse_none_left _
+  obtain ⟨ls, hls, hle⟩ := serverFold_locs sb {} sv1 hf1
+  refine ⟨sb, hsb, ?_, ?_⟩
+  · show (none <|> (sv.s.authBasic <|> st.cfg.http.s.authBasic)) = _
+    rw [orElse_none_left, hsauth, hauth]
+  · have : sv.locations = ls := by rw [hsl, hl1, hle]; rfl
+    rw [this]
+    refine Forall2.imp ?_ hls
+    intro ld l hl
+    obtain ⟨lb, hlb, hlauth⟩ := elabLocation_auth ld l hl
+    refine ⟨lb, hlb, ?_⟩
+    show (l.s.authBasic <|> (sv.s.authBasic <|> st.cfg.http.s.authBasic)) = _
+    rw [hlauth, hsauth, hauth]
+
+/-- **Closed world for the whole configuration.** If `nginx -t` accepts a configuration, every
+directive at main level, in `events`, in `http`, in every `server` and in every `location` was
+accepted in that block (`Accepted`): implemented and allowed there, or a listed no-effect knob.
+No unknown, misplaced or security-refused directive survives anywhere. -/
+theorem elabConfig_closed_world (ds : List Directive) (cfg : Config) (w : List String)
+    (h : elabConfig ds = .ok (cfg, w)) :
+    (∀ d ∈ ds, Accepted .main d) ∧
+    (∀ d ∈ ds, d.name = b!"events" → ∃ eb, d.block = some eb ∧ ∀ e ∈ eb, Accepted .events e) ∧
+    ∃ hd hb, httpDirs ds = [hd] ∧ hd.block = some hb ∧ (∀ c ∈ hb, Accepted .http c) ∧
+      ∀ sd ∈ serverDirs hb, ∃ sb, sd.block = some sb ∧ (∀ c ∈ sb, Accepted .server c) ∧
+        ∀ ld ∈ locDirs sb, ∃ lb, ld.block = some lb ∧ ∀ c ∈ lb, Accepted .location c := by
+  obtain ⟨st, hst, hhttp, rfl, _⟩ := elabConfig_ok ds cfg w h
+  refine ⟨fun d hd => ?_, fun d hd hn => ?_, ?_⟩
+  · obtain ⟨t, t', ht⟩ := foldBody_each _ ds _ _ hst d hd
+    exact (mainStep_ok _ _ _ ht).1
+  · obtain ⟨t, t', ht⟩ := foldBody_each _ ds _ _ hst d hd
+    obtain ⟨wc, hwc⟩ := (mainStep_ok _ _ _ ht).2.2 hn
+    rw [ebind_ok] at hwc
+    obtain ⟨eb, heb, hf⟩ := hwc
+    refine ⟨eb, ((blockBody_ok d eb).mp heb).2, fun e he => ?_⟩
+    obtain ⟨u, u', hu⟩ := foldBody_each _ eb _ _ hf e he
+    exact eventsStep_accepted _ _ _ hu
+  · rcases mainFold_http ds {} st hst with ⟨e, _, _⟩ | ⟨_, _, hd, hds, hh⟩
+    · rw [hhttp] at e; cases e
+    obtain ⟨hb, _, hblk, hf⟩ := elabHttp_ok hd _ hh
+    refine ⟨hd, hb, hds, hblk, fun c hc => (httpBody_closed hb _ _ hf c hc).1, ?_⟩
+    intro sd hsd
+    obtain ⟨hmem, hn⟩ := (mem_serverDirs hb sd).mp hsd
+    obtain ⟨sv, hsv⟩ := (httpBody_closed hb _ _ hf sd hmem).2 hn
+    obtain ⟨sb, _, hsb, sv0, hf0, _, _⟩ := elabServer_ok sd sv hsv
+    refine ⟨sb, hsb, fun c hc => (serverBody_closed sb _ _ hf0 c hc).1, ?_⟩
+    intro ld hld
+    obtain ⟨hlm, hln⟩ := (mem_locDirs sb ld).mp hld
+    obtain ⟨l, hl⟩ := (serverBody_closed sb _ _ hf0 ld hlm).2 hln
+    exact elabLocation_closed ld l hl
+
+/-- **No access-control directive is ever silently ignored**: a configuration with `allow`,
+`deny`, `satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`, `proxy_set_header`, …
+(`securityNames`, `securityRejected`) in any `location` of any `server` of its `http` block is
+refused by `nginx -t`. -/
+theorem elabConfig_rejects_security_in_location (ds : List Directive) (hd : Directive)
+    (hb sb lb : List Directive) (sd ld c : Directive)
+    (hhd : hd ∈ ds) (hhn : hd.name = b!"http") (hhb : hd.block = some hb)
+    (hsd : sd ∈ hb) (hsn : sd.name = b!"server") (hsb : sd.block = some sb)
+    (hld : ld ∈ sb) (hln : ld.name = b!"location") (hlb : ld.block = some lb)
+    (hc : c ∈ lb) (hcn : c.name ∈ securityNames ∨ c.name ∈ securityRejected.map Prod.fst) :
+    ∀ r, elabConfig ds ≠ .ok r := by
+  rintro ⟨cfg, w⟩ h
+  obtain ⟨_, _, hd', hb', hds, hblk, _, hall⟩ := elabConfig_closed_world ds cfg w h
+  have : hd ∈ httpDirs ds := by simp [httpDirs, hhd, hhn]
+  rw [hds, List.mem_singleton] at this
+  subst this
+  rw [hhb] at hblk; cases hblk
+  obtain ⟨sb', hsb', _, hlocs⟩ := hall sd ((mem_serverDirs _ sd).mpr ⟨hsd, hsn⟩)
+  rw [hsb] at hsb'; cases hsb'
+  obtain ⟨lb', hlb', hacc⟩ := hlocs ld ((mem_locDirs _ ld).mpr ⟨hld, hln⟩)
+  rw [hlb] at hlb'; cases hlb'
+  exact classify_security .location c hcn (hacc c hc)
+
 end LeanNginx.Spec
