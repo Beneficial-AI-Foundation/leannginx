@@ -313,16 +313,19 @@ def entryLe (a b : Entry) : Bool :=
 /-- The link to a listed entry: its name as one encoded segment (`/` added for a directory). -/
 def autoindexHref (e : Entry) : Bytes := percentEncodeSeg e.name ++ (if e.isDir then [47] else [])
 
+/-- One line of a listing: the link, the (escaped, shortened) name, the date and the size. -/
+def autoindexRow (e : Entry) : Bytes :=
+  let n := if e.isDir then e.name ++ [47] else e.name
+  let shown := if n.length > 50 then n.take 47 ++ b!"..>" else n
+  b!"<a href=\"" ++ autoindexHref e ++ b!"\">" ++ htmlEscape shown ++ b!"</a>" ++
+    List.replicate (51 - shown.length) 32 ++ listingDate e.mtime ++
+    (let sz := if e.isDir then b!"-" else decDigits e.size; List.replicate (20 - min 20 sz.length) 32 ++ sz) ++ crlf
+
 /-- nginx-style `Index of /dir/` page. Names are URL-encoded in links and HTML-escaped as text. -/
 def autoindexPage (uri : Bytes) (es : List Entry) : Bytes :=
   let es := (es.filter fun e => e.name.head? != some 46).mergeSort entryLe
   let title := b!"Index of " ++ htmlEscape uri
-  let row (e : Entry) : Bytes :=
-    let n := if e.isDir then e.name ++ [47] else e.name
-    let shown := if n.length > 50 then n.take 47 ++ b!"..>" else n
-    b!"<a href=\"" ++ autoindexHref e ++ b!"\">" ++ htmlEscape shown ++ b!"</a>" ++
-      List.replicate (51 - shown.length) 32 ++ listingDate e.mtime ++
-      (let sz := if e.isDir then b!"-" else decDigits e.size; List.replicate (20 - min 20 sz.length) 32 ++ sz) ++ crlf
+  let row := autoindexRow
   b!"<html>\r\n<head><title>" ++ title ++ b!"</title></head>\r\n<body>\r\n<h1>" ++ title ++
     b!"</h1><hr><pre><a href=\"../\">../</a>\r\n" ++ es.flatMap row ++ b!"</pre><hr></body>\r\n</html>\r\n"
 
