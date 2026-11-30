@@ -3,7 +3,7 @@
 This records how the specs of leannginx were checked for coverage in the second review
 (30 November 2026), and the result. The contract is `LeanNginx/Requirements.lean` (R1–R33); the
 theorems below are in `LeanNginx/Spec*.lean` (namespace `LeanNginx.Spec`). Every theorem is pinned
-by the axiom audit (`./audit.sh`, 359 theorems).
+by the axiom audit (`./audit.sh`, 361 theorems).
 
 ## Method
 
@@ -169,12 +169,12 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `errorFinal`, `allowFor`, `addFor`, `addHeaderCodes` | HAS | `serveRequest_405_allow`, `serveRequest_errorPage_headers` (R32), `filePlan_gzip` |
 | `frame`, `Frame.rejectCode`, `skipNL`, `isNL`, `maxHead`, `bodyLimit` | HAS | `frame_ready`, `frame_incremental`, `frame_reject` (R30), `frame_needHead_append`, `noEndBefore_zero`, `bodyLimit_spec` |
 | `keepAfter`, `connHeader`, `closesStream` | HAS | `keepAfter_spec` (R30), `proxy_keep` |
-| `absLocation`, `portPart` | HAS | `absLocation_spec` (R33), `portPart_spec` |
+| `hostShape`, `regNameByte`, `v6Byte`, `portOk` | HAS | `hostOk_shape`, `vector_host_shape` (issue #8) |
 | `filePlan`, `gzipHeaders` | HAS | `filePlan_error`, `filePlan_plain`, `filePlan_gzip`, `gzipHeaders_spec` |
 | `logEscape`, `logEscapeByte`, `accessLine`, `cycleLogLine` | HAS | `logEscape_safe`, `logEscape_no_lf`, `accessLine_one_line`, `cycleLogLine_safe` (R32) |
 | `cycleFinal`, `maxHops` | HAS | `serveLoop_exhausted` (R29) |
 | `continueWire`, `plainOnTlsFinal`, `plainOnTlsPage`, `baseHeaders` | HAS | `continueWire_bytes`, `plainOnTls_400`, `baseHeaders_spec` |
-| `hostFor` | WORTH | `$host` and the host of absolute redirects: the request's (R2-clean) or a configured name; no theorem connects it to `absLocation_spec`'s CR/LF premise |
+| `hostFor` | WORTH | `$host`: the request's host (RFC 3986 shape by `hostOk_shape`) or a configured name. Redirects no longer use it (`hopOf_redirect_location`, issue #8); no theorem of its own |
 | `Step.andThen`, `SStep.run`, `ServeCtx.loc`, `.eff`, `.vars` | SKIP | plumbing the loop theorems are stated with |
 
 ## Proxy
@@ -195,7 +195,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 
 | Function | Label | Where the decision lives now |
 |---|---|---|
-| `handle` | EXTRACT | `serveRequest` (R29), `cycleFinal`/`cycleLogLine` (R29, R32), `absLocation` (R33) |
+| `handle` | EXTRACT | `serveRequest` (R29), `cycleFinal`/`cycleLogLine` (R29, R32), `hopOf_redirect_location` (R33: `Location` sent as routed, never from `Host`) |
 | `connLoop`, `readFrame`, `readBody` | EXTRACT | `frame` (R30), `keepAfter`/`connHeader` (R30), `continueWire`, `plainOnTlsFinal` |
 | `proxyRequest`, `readUpHead`, `relayBody`, `relayExact`, `relayAll`, `relayDechunk` | EXTRACT | `upstreamHead`, `upstreamVerdict`, `clientFields`, `relayMode`, `Dechunk`, `upstreamErrorCode` (R31) |
 | `sendFile`, `sendFileRange` | EXTRACT | `filePlan`, `fileResponse` (R20); the range is reached by reading (no seek in Lean 4.35) |

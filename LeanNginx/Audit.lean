@@ -166,6 +166,12 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.vector_bad_host' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_bad_host
 
+/-- info: 'LeanNginx.Spec.hostOk_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.hostOk_shape
+
+/-- info: 'LeanNginx.Spec.vector_host_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_host_shape
+
 /-- info: 'LeanNginx.Spec.vector_host_required' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_host_required
 
@@ -934,11 +940,8 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.cycleLogLine_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.cycleLogLine_safe
 
-/-- info: 'LeanNginx.Spec.portPart_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.portPart_spec
-
-/-- info: 'LeanNginx.Spec.absLocation_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.absLocation_spec
+/-- info: 'LeanNginx.Spec.hopOf_redirect_location' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.hopOf_redirect_location
 
 /-- info: 'LeanNginx.Spec.continueWire_bytes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.continueWire_bytes

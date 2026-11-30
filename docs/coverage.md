@@ -46,8 +46,8 @@ Source: <https://nginx.org/en/docs/dirindex.html> (1009 entries; 765 in HTTP and
 | proved (a requirement or spec theorem states its effect) | 16 |
 | partly proved (inheritance or part of the effect) | 10 |
 | implemented, not proved (IO shell) | 8 |
-| accepted, no effect (tuning knobs) | 54 |
-| refused for security (`nginx -t` fails, R28) | 34 |
+| accepted, no effect (tuning knobs) | 56 |
+| refused for security (`nginx -t` fails, R28) | 32 |
 | not implemented (`nginx -t` fails, R28) | 643 |
 
 About **2% of the directives are proved and about 4.5% are implemented** in some form. Counting

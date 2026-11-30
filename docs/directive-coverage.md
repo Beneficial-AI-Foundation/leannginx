@@ -25,7 +25,7 @@ What the statuses mean:
 
 | Scope | entries | proved | partly proved | implemented, not proved | accepted, no effect | refused (security) | not implemented |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| HTTP and core modules | 765 | 16 | 10 | 8 | 54 | 34 | 643 |
+| HTTP and core modules | 765 | 16 | 10 | 8 | 56 | 32 | 643 |
 
 Out of scope: 244 more entries in `stream`, `mail` and other non-HTTP modules (all refused).
 
@@ -38,7 +38,7 @@ measure: `location` or `proxy_pass` is worth far more than `gzip_vary`.
 
 | Module | entries | proved | partly | shell | no effect | refused (security) | not implemented |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| [ngx_http_core_module](https://nginx.org/en/docs/http/ngx_http_core_module.html) | 84 | 8 | 3 | 3 | 17 | 7 | 46 |
+| [ngx_http_core_module](https://nginx.org/en/docs/http/ngx_http_core_module.html) | 84 | 8 | 3 | 3 | 19 | 5 | 46 |
 | [ngx_http_ssl_module](https://nginx.org/en/docs/http/ngx_http_ssl_module.html) | 33 | 0 | 2 | 0 | 13 | 4 | 14 |
 | [ngx_core_module](https://nginx.org/en/docs/ngx_core_module.html) | 31 | 0 | 0 | 5 | 7 | 1 | 18 |
 | [ngx_http_gzip_module](https://nginx.org/en/docs/http/ngx_http_gzip_module.html) | 9 | 1 | 4 | 0 | 4 | 0 | 0 |
@@ -144,6 +144,7 @@ measure: `location` or `proxy_pass` is worth far more than `gzip_vary`.
 | `server_tokens` | ngx_http_core_module | implemented, not proved | used for the `Server` header and error pages; no theorem |
 | `worker_connections` | ngx_core_module | implemented, not proved | shell, enforced per worker |
 | `worker_processes` | ngx_core_module | implemented, not proved | shell + c/reuseport.c (SO_REUSEPORT workers) |
+| `absolute_redirect` | ngx_http_core_module | accepted, no effect | accepted with a warning (R28 lists it as no-effect) |
 | `accept_mutex` | ngx_core_module | accepted, no effect | parsed, no effect |
 | `accept_mutex_delay` | ngx_core_module | accepted, no effect | parsed, no effect |
 | `charset` | ngx_http_charset_module | accepted, no effect | accepted with a warning (R28 lists it as no-effect) |
@@ -174,6 +175,7 @@ measure: `location` or `proxy_pass` is worth far more than `gzip_vary`.
 | `reset_timedout_connection` | ngx_http_core_module | accepted, no effect | tuning knob, accepted silently (R28 lists it as no-effect) |
 | `send_timeout` | ngx_http_core_module | accepted, no effect | tuning knob, accepted silently (R28 lists it as no-effect) |
 | `sendfile` | ngx_http_core_module | accepted, no effect | tuning knob, accepted silently (R28 lists it as no-effect) |
+| `server_name_in_redirect` | ngx_http_core_module | accepted, no effect | accepted with a warning (R28 lists it as no-effect) |
 | `server_names_hash_bucket_size` | ngx_http_core_module | accepted, no effect | tuning knob, accepted silently (R28 lists it as no-effect) |
 | `server_names_hash_max_size` | ngx_http_core_module | accepted, no effect | tuning knob, accepted silently (R28 lists it as no-effect) |
 | `ssl_buffer_size` | ngx_http_ssl_module | accepted, no effect | tuning knob, accepted silently (R28 lists it as no-effect) |
@@ -201,7 +203,7 @@ measure: `location` or `proxy_pass` is worth far more than `gzip_vary`.
 
 ## Refused for security
 
-`absolute_redirect`, `add_trailer`, `allow`, `auth_jwt`, `auth_request`, `deny`, `disable_symlinks`, `geo`, `if`, `internal`, `limit_conn`, `limit_except`, `limit_rate`, `limit_req`, `map`, `proxy_hide_header`, `proxy_pass_header`, `proxy_set_header`, `proxy_ssl_verify`, `real_ip_header`, `rewrite`, `satisfy`, `secure_link`, `server_name_in_redirect`, `set`, `set_real_ip_from`, `ssl_client_certificate`, `ssl_crl`, `ssl_verify_client`, `ssl_verify_depth`, `upstream`, `user`, `valid_referers`
+`add_trailer`, `allow`, `auth_jwt`, `auth_request`, `deny`, `disable_symlinks`, `geo`, `if`, `internal`, `limit_conn`, `limit_except`, `limit_rate`, `limit_req`, `map`, `proxy_hide_header`, `proxy_pass_header`, `proxy_set_header`, `proxy_ssl_verify`, `real_ip_header`, `rewrite`, `satisfy`, `secure_link`, `set`, `set_real_ip_from`, `ssl_client_certificate`, `ssl_crl`, `ssl_verify_client`, `ssl_verify_depth`, `upstream`, `user`, `valid_referers`
 
 ## Not implemented (HTTP and core modules)
 

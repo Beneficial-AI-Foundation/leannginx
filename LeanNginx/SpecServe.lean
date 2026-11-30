@@ -783,68 +783,15 @@ theorem cycleLogLine_safe (uri : Bytes) : ∀ c ∈ cycleLogLine uri, 32 ≤ c �
   · exact ⟨(logEscape_safe uri c h).1, (logEscape_safe uri c h).2.1⟩
   · revert c; decide
 
-/-- The port part of an absolute redirect is empty or `:` followed by digits. -/
-theorem portPart_spec (scheme : Bytes) (port : Nat) :
-    portPart scheme port = [] ∨ ∃ d, portPart scheme port = 58 :: d ∧ ∀ c ∈ d, isDigit c = true := by
-  unfold portPart
-  by_cases hp : (port == (if scheme == b!"https" then 443 else 80)) = true
-  · rw [if_pos hp]; exact Or.inl rfl
-  · rw [if_neg hp]
-    refine Or.inr ⟨_, rfl, fun c hc => ?_⟩
-    rcases Proofs.decDigits_go_digits _ _ _ c hc with h | h
-    · simp at h
-    · exact h
-
-/-- **Absolute redirects stay on the request's host** (RFC 9110 §10.2.2). A `Location` path
-(`/…`) becomes `scheme://host[:port]` followed by the path, with the host and scheme the request
-came in on (the host is R2-clean); anything else is kept as written. No CR or LF is added, and the
-result never starts with `//` (a scheme-relative URL to another host). -/
-theorem absLocation_spec (scheme host : Bytes) (port : Nat) (loc : Bytes) :
-    (loc.head? = some 47 → ∃ pp, (pp = [] ∨ ∃ d, pp = 58 :: d ∧ ∀ c ∈ d, isDigit c = true) ∧
-      absLocation scheme host port loc = scheme ++ b!"://" ++ host ++ pp ++ loc) ∧
-    (loc.head? ≠ some 47 → absLocation scheme host port loc = loc) ∧
-    ((∀ c ∈ scheme ++ host ++ loc, c ≠ 10 ∧ c ≠ 13) →
-      ∀ c ∈ absLocation scheme host port loc, c ≠ 10 ∧ c ≠ 13) ∧
-    (scheme ≠ [] → scheme.head? ≠ some 47 → (absLocation scheme host port loc).take 2 ≠ [47, 47]) := by
-  refine ⟨fun h => ?_, fun h => ?_, fun hc => ?_, fun hs hs2 => ?_⟩
-  · unfold absLocation
-    rw [if_pos (by simp [h])]
-    exact ⟨_, portPart_spec scheme port, rfl⟩
-  · unfold absLocation
-    rw [if_neg (by simpa using h)]
-  · unfold absLocation
-    split
-    · intro c hm
-      simp only [List.mem_append] at hm
-      rcases hm with (((h1 | h2) | h3) | h4) | h5
-      · exact hc c (by simp [h1])
-      · revert c; decide
-      · exact hc c (by simp [h3])
-      · rcases portPart_spec scheme port with h | ⟨d, hd, hdig⟩
-        · rw [h] at h4; simp at h4
-        · rw [hd] at h4
-          simp only [List.mem_cons] at h4
-          rcases h4 with rfl | h4
-          · decide
-          · have := hdig c h4
-            simp only [isDigit, Bool.and_eq_true, decide_eq_true_eq] at this
-            constructor <;> (intro h; subst h; simp at this)
-      · exact hc c (by simp [h5])
-    · exact fun c h => hc c (by simp [h])
-  · unfold absLocation
-    split
-    · obtain ⟨x, xs, rfl⟩ := List.exists_cons_of_ne_nil hs
-      simp only [List.head?_cons, ne_eq, Option.some.injEq] at hs2
-      cases xs with
-      | nil => simp [hs2]
-      | cons y ys => simp [hs2]
-    · rename_i hl
-      intro h2
-      have : loc.head? = some 47 := by
-        cases loc with
-        | nil => simp at h2
-        | cons a as => simp at h2 ⊢; exact h2.1
-      simp [this] at hl
+/-- **A redirect's `Location` is exactly what routing produced** (issue #8): the configured
+`return` text or the directory path plus `/`, sent as written. Nothing from the request's `Host`
+is added, so a client cannot put another host into a redirect (RFC 9110 §10.2.2 allows a relative
+reference). -/
+theorem hopOf_redirect_location (c : ServeCtx) (np : NPath) (q : Option Bytes) (m : Bytes)
+    (err : Option (Nat × List (Bytes × Bytes))) (code : Nat) (loc : Bytes) :
+    ∃ (body : Bytes) (hs : List (Bytes × Bytes)), hopOf c np q m err (.redirect code loc) =
+      .final (.simple code b!"text/html" body ((b!"Location", loc) :: hs)) :=
+  ⟨_, _, rfl⟩
 
 /-! ## 6. Small wire decisions the shell makes through the pure layer -/
 

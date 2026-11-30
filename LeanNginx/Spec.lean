@@ -127,6 +127,33 @@ theorem vector_versions : parseRequest b!"GET / HTTP/2.0\r\nHost: a" = .error 50
 theorem vector_bad_host : parseRequest b!"GET / HTTP/1.1\r\nHost: ../x" = .error 400 ∧
     parseRequest b!"GET / HTTP/1.1\r\nHost: a\r\nHost: b" = .error 400 := by decide +kernel
 
+/-- **A `Host` value has the RFC 3986 shape, or the request is 400** (issue #8): a reg-name or a
+bracketed IPv6 literal, optionally followed by a numeric port. Every accepted `Host` passed
+`hostShape`; misplaced `:`, `[` or `]` and non-numeric ports are refused, not rewritten. -/
+theorem hostOk_shape (h : Bytes) (hh : hostOk h = true) : hostShape h = true := by
+  simp only [hostOk, Bool.and_eq_true] at hh
+  exact hh.2
+
+/-- The `Host` values of issue #8: malformed authorities are 400; well-formed ones (with a numeric
+port, a trailing dot, an IPv6 literal) are accepted and reduced to the host name. -/
+theorem vector_host_shape :
+    (parseRequest b!"GET / HTTP/1.1\r\nHost: example.com:notaport").toOption = none ∧
+    (parseRequest b!"GET / HTTP/1.1\r\nHost: [foo]bar").toOption = none ∧
+    (parseRequest b!"GET / HTTP/1.1\r\nHost: [::1").toOption = none ∧
+    (parseRequest b!"GET / HTTP/1.1\r\nHost: []").toOption = none ∧
+    (parseRequest b!"GET / HTTP/1.1\r\nHost: a:b:c").toOption = none ∧
+    (parseRequest b!"GET / HTTP/1.1\r\nHost: a]b").toOption = none ∧
+    (parseRequest b!"GET / HTTP/1.1\r\nHost: :8080").toOption = none ∧
+    (parseRequest b!"GET / HTTP/1.1\r\nHost: a:123456").toOption = none ∧
+    (parseRequest b!"GET http://a:x/ HTTP/1.1\r\nHost: a").toOption = none ∧
+    (parseRequest b!"GET / HTTP/1.1\r\nHost: Hackme.click:443").toOption.map (·.host) =
+      some (some b!"hackme.click") ∧
+    (parseRequest b!"GET / HTTP/1.1\r\nHost: evil.example.com.").toOption.map (·.host) =
+      some (some b!"evil.example.com") ∧
+    (parseRequest b!"GET / HTTP/1.1\r\nHost: [::1]:8080").toOption.map (·.host) =
+      some (some b!"[::1]") := by
+  decide +kernel
+
 /-- **HTTP/1.1 requires a `Host` field**, even in absolute form (RFC 9112 §3.2). An HTTP/1.1
 request with no `Host` header is 400 whether or not an absolute-form target carries a host. -/
 theorem vector_host_required :
@@ -835,7 +862,7 @@ CR, LF, quote, `<`, `@` or space can reach a `Location` header through it. -/
 theorem hostName_chars (h : Bytes) (hh : hostOk h = true) : ∀ c ∈ hostName h, hostByteOk c = true := by
   have hall : ∀ c ∈ h, hostByteOk c = true := by
     simp only [hostOk, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true] at hh
-    exact hh.1.1.2
+    exact hh.1.1.1.2
   have hl := Proofs.lowerB_hostByteOk h hall
   have key : ∀ np : Bytes, (∀ x ∈ np, hostByteOk x = true) →
       ∀ x ∈ (if np.getLast? == some 46 then np.dropLast else np), hostByteOk x = true := by
