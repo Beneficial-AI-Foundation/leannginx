@@ -522,7 +522,48 @@ def errorPageCodes : List Bytes → Except String (List Nat)
 /-- The value an `auth_basic` argument sets: `off` turns authentication off. -/
 def authArg (a : Bytes) : Option Bytes := if a == b!"off" then none else some a
 
-/-- A settings directive (valid at http, server and location level, see `Known.ctxs`). -/
+/-- The arguments of `add_header name value`: a token name, a value of legal field bytes, and
+not a framing header. -/
+def headerArgs (d : Directive) : Except String (Bytes × Bytes) := do
+  needArgs d 2 3; noBlock d
+  match d.args with
+  | [n, v] =>
+    if !(isToken n && validValue v) then throw "invalid header in \"add_header\" directive"
+    else if framingHeaders.contains (lowerB n) then
+      throw s!"\"add_header {toStr n}\" is not allowed: the server frames every response itself, and a second framing header would let a client or a proxy read the response stream differently"
+    else pure (n, v)
+  | [_, _, flag] =>
+    throw s!"the \"{toStr flag}\" parameter of \"add_header\" is not supported: leannginx applies add_header only to 2xx/3xx responses, so headers would be silently missing on error responses. Use the two-argument form."
+  | _ => throw "invalid number of arguments in \"add_header\" directive"
+
+/-- A size argument (`10k`, `1m`). -/
+def sizeArg (d : Directive) : Except String Nat := do
+  let a ← oneArg d
+  match parseSize a with
+  | some n => pure n
+  | none => throw s!"\"{toStr d.name}\" directive invalid value"
+
+/-- `gzip_comp_level`: 1..9. -/
+def levelArg (d : Directive) : Except String Nat := do
+  let a ← oneArg d
+  match parseNat? a with
+  | some n => if 1 ≤ n && n ≤ 9 then pure n else throw "\"gzip_comp_level\" must be between 1 and 9"
+  | none => throw "\"gzip_comp_level\" directive invalid value"
+
+/-- `on`/`off` without a block. -/
+def flagArg (d : Directive) : Except String Bool := do
+  noBlock d; onOff d.name d.args
+
+/-- `error_page code… uri`: the (code, uri) pairs. -/
+def errorPageArgs (d : Directive) : Except String (List (Nat × Bytes)) := do
+  needArgs d 2 64; noBlock d
+  let uri := d.args.getLast?.getD []
+  let codes ← errorPageCodes d.args.dropLast
+  pure (codes.map (·, uri))
+
+/-- A settings directive (valid at http, server and location level, see `Known.ctxs`). Each
+branch checks the arguments, then sets one field: once per block for single-valued ones
+(`setOnce`), appending for `index`, `add_header` and `error_page`. -/
 def elabSetting (k : Known) (d : Directive) (s : Settings) : Except String Settings :=
   match k with
   | .root => do
@@ -530,24 +571,11 @@ def elabSetting (k : Known) (d : Directive) (s : Settings) : Except String Setti
   | .index => do
     needArgs d 1 64; noBlock d; pure { s with index := some (s.index.getD [] ++ d.args) }
   | .autoindex => do
-    noBlock d; let v ← onOff d.name d.args; let v ← setOnce d s.autoindex v
-    pure { s with autoindex := v }
+    let a ← flagArg d; let v ← setOnce d s.autoindex a; pure { s with autoindex := v }
   | .addHeader => do
-    needArgs d 2 3; noBlock d
-    match d.args with
-    | [n, v] =>
-      if !(isToken n && validValue v) then throw "invalid header in \"add_header\" directive"
-      else if framingHeaders.contains (lowerB n) then
-        throw s!"\"add_header {toStr n}\" is not allowed: the server frames every response itself, and a second framing header would let a client or a proxy read the response stream differently"
-      else pure { s with addHeaders := some (s.addHeaders.getD [] ++ [(n, v)]) }
-    | [_, _, flag] =>
-      throw s!"the \"{toStr flag}\" parameter of \"add_header\" is not supported: leannginx applies add_header only to 2xx/3xx responses, so headers would be silently missing on error responses. Use the two-argument form."
-    | _ => throw "invalid number of arguments in \"add_header\" directive"
+    let hv ← headerArgs d; pure { s with addHeaders := some (s.addHeaders.getD [] ++ [hv]) }
   | .errorPage => do
-    needArgs d 2 64; noBlock d
-    let uri := d.args.getLast?.getD []
-    let codes ← errorPageCodes d.args.dropLast
-    pure { s with errorPages := some (s.errorPages.getD [] ++ codes.map (·, uri)) }
+    let ps ← errorPageArgs d; pure { s with errorPages := some (s.errorPages.getD [] ++ ps) }
   | .defaultType => do
     let a ← oneArg d; let v ← setOnce d s.defaultType a; pure { s with defaultType := v }
   | .sslCertificate => do
@@ -555,34 +583,22 @@ def elabSetting (k : Known) (d : Directive) (s : Settings) : Except String Setti
   | .sslCertificateKey => do
     let a ← oneArg d; let v ← setOnce d s.sslKey a; pure { s with sslKey := v }
   | .gzip => do
-    noBlock d; let v ← onOff d.name d.args; let v ← setOnce d s.gzip v; pure { s with gzip := v }
+    let a ← flagArg d; let v ← setOnce d s.gzip a; pure { s with gzip := v }
   | .gzipVary => do
-    noBlock d; let v ← onOff d.name d.args; let v ← setOnce d s.gzipVary v
-    pure { s with gzipVary := v }
+    let a ← flagArg d; let v ← setOnce d s.gzipVary a; pure { s with gzipVary := v }
   | .gzipTypes => do
     needArgs d 1 256; noBlock d; let v ← setOnce d s.gzipTypes (d.args.map lowerB)
     pure { s with gzipTypes := v }
   | .gzipMinLength => do
-    let a ← oneArg d
-    match parseSize a with
-    | some n => let v ← setOnce d s.gzipMinLength n; pure { s with gzipMinLength := v }
-    | none => throw "\"gzip_min_length\" directive invalid value"
+    let n ← sizeArg d; let v ← setOnce d s.gzipMinLength n; pure { s with gzipMinLength := v }
   | .gzipCompLevel => do
-    let a ← oneArg d
-    match parseNat? a with
-    | some n =>
-      if 1 ≤ n && n ≤ 9 then do let v ← setOnce d s.gzipLevel n; pure { s with gzipLevel := v }
-      else throw "\"gzip_comp_level\" must be between 1 and 9"
-    | none => throw "\"gzip_comp_level\" directive invalid value"
+    let n ← levelArg d; let v ← setOnce d s.gzipLevel n; pure { s with gzipLevel := v }
   | .authBasic => do
     let a ← oneArg d; let v ← setOnce d s.authBasic (authArg a); pure { s with authBasic := v }
   | .authBasicUserFile => do
     let a ← oneArg d; let v ← setOnce d s.authUserFile a; pure { s with authUserFile := v }
   | .clientMaxBodySize => do
-    let a ← oneArg d
-    match parseSize a with
-    | some n => let v ← setOnce d s.maxBody n; pure { s with maxBody := v }
-    | none => throw "\"client_max_body_size\" directive invalid value"
+    let n ← sizeArg d; let v ← setOnce d s.maxBody n; pure { s with maxBody := v }
   | _ => .error s!"\"{toStr d.name}\" is not a settings directive"
 
 /-- `try_files … =code`: the code must be written out (no variables) and be a status an error
