@@ -18,6 +18,10 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TMP/rsa.key" -out "$TMP/rsa.
   -subj /CN=rsa.test -addext "subjectAltName=DNS:rsa.test" 2>/dev/null
 python3 -c "print('<p>compress me</p>' * 2000)" > "$TMP/page.html"
 echo "smoke:$(openssl passwd -5 hunter2)" > "$TMP/users"
+# Drepper's SHA-256-crypt vector as glibc writes it (rounds=1000), and the same hash claiming
+# rounds=10: glibc would write rounds=1000 for that setting, so nginx never matches it.
+echo 'r1000:$5$rounds=1000$roundstoolow$yfvwcWrQ8l/K0DAWyuPMDNHpIVlTQebY9l/gL972bIC' >> "$TMP/users"
+echo 'r10:$5$rounds=10$roundstoolow$yfvwcWrQ8l/K0DAWyuPMDNHpIVlTQebY9l/gL972bIC' >> "$TMP/users"
 mkdir -p "$TMP/site/q" "$TMP/site/secret" "$TMP/ls"
 echo "games" > "$TMP/site/q/games.html"; echo "secret page" > "$TMP/site/secret/s.html"
 echo "custom 401" > "$TMP/site/e401.html"; echo "custom 405" > "$TMP/site/e405.html"
@@ -56,6 +60,10 @@ http {
     location /p405/ { root $TMP/site; error_page 405 /e405.html; }
     location = /e405.html { root $TMP/site; }
     location /cyc/ { try_files /nope \$uri; }
+    location ~ "^/re/\d+\$" { return 200 "re\n"; }
+    location ~ ^/admin\$ { return 200 "admin\n"; }
+    location ~ ^/px/[[:digit:]]+\$ { return 200 "posix\n"; }
+    location = /ru { return 200 "\$request_uri\n"; }
     error_page 404 /404.html;
   }
   server { listen 127.0.0.1:$PORT; server_name *.vhost.test; return 200 "vhost \$host\n"; }
@@ -197,6 +205,20 @@ check "error_page 405 Allow"   "405 1 1" "$(echo "$R405" | head -1 | cut -d' ' -
 check "redirect cycle 500"     500 "$(code "$B/cyc/a%0d%0aINJECTED")"
 check "error log escaped"      "0 1" "$(grep -c '^INJECTED' "$TMP/err.log") $(grep -c 'x0D.x0AINJECTED' "$TMP/err.log" | awk '{print ($1>0)}')"
 check "absolute redirect"      "http://127.0.0.1:$PORT/files/sub%20dir/" "$(curl -s -o /dev/null -w '%{redirect_url}' -H "Host: 127.0.0.1:$PORT" $B/files/sub%20dir)"
+# second review fixes (2026-11-30): config lexer, request parsing, regex, gzip, ranges, auth
+check "quoted regex escape"    "re 404" "$(curl -s $B/re/42) $(code $B/re/d)"
+check "regex \$ before final LF" "admin" "$(curl -s "$B/admin%0A")"
+check "regex \$ not before 2 LF" 404 "$(code "$B/admin%0A%0A")"
+check "POSIX class"            "posix 404" "$(curl -s $B/px/123) $(code $B/px/12a)"
+check "request_uri origin form" "/ru?x" "$(printf 'GET http://127.0.0.1/ru?x HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d' | tr -d '\r\n')"
+check "duplicate Authorization" 400 "$(raw 'GET / HTTP/1.1\r\nHost: a\r\nAuthorization: Basic eDp5\r\nAuthorization: Basic eTp6\r\n\r\n')"
+check "gzip;q=0 refuses gzip"  "" "$(curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip;q=0, *' $B/gz/page.html | grep -i content-encoding)"
+check "invalid range ignored"  200 "$(code -H 'Range: bytes=20-10' $B/files/hello.txt)"
+check "crypt rounds=1000 ok"   "from upstream" "$(curl -s -u 'r1000:the minimum number is still observed' $B/private/u.txt)"
+check "crypt rounds=10 refused" 401 "$(code -u 'r10:the minimum number is still observed' $B/private/u.txt)"
+check "reject duplicate location" 1 "$(rejconf 'location /a { } location /a { auth_basic x; }')"
+check "reject body size in location" 1 "$(rejconf 'location /a { client_max_body_size 1k; }')"
+check "reject allow/deny"      "1 1" "$(rejconf 'location /a { allow 127.0.0.1; }') $(rejconf 'location /a { deny all; }')"
 # keepalive_timeout 0: every response says Connection: close (a second server on the same port)
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 printf 'http { keepalive_timeout 0; access_log off; server { listen 127.0.0.1:%s; return 200 "ka\\n"; } }\n' $PORT > "$TMP/ka0.conf"
