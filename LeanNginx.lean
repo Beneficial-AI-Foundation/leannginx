@@ -15,6 +15,8 @@ import LeanNginx.SpecConfig
 import LeanNginx.Proofs.Config
 import LeanNginx.SpecCore
 import LeanNginx.Proofs.Core
+import LeanNginx.SpecAuthRegex
+import LeanNginx.Crypt
 import LeanNginx.Requirements
 import LeanNginx.Proofs.Regex
 import LeanNginx.Regex
