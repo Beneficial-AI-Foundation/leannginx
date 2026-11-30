@@ -204,7 +204,13 @@ R405=$(printf 'POST /p405/x HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nConnecti
 check "error_page 405 Allow"   "405 1 1" "$(echo "$R405" | head -1 | cut -d' ' -f2) $(echo "$R405" | grep -c '^Allow: GET, HEAD$') $(echo "$R405" | grep -c 'custom 405')"
 check "redirect cycle 500"     500 "$(code "$B/cyc/a%0d%0aINJECTED")"
 check "error log escaped"      "0 1" "$(grep -c '^INJECTED' "$TMP/err.log") $(grep -c 'x0D.x0AINJECTED' "$TMP/err.log" | awk '{print ($1>0)}')"
-check "absolute redirect"      "http://127.0.0.1:$PORT/files/sub%20dir/" "$(curl -s -o /dev/null -w '%{redirect_url}' -H "Host: 127.0.0.1:$PORT" $B/files/sub%20dir)"
+# issue #8: redirects are relative, so the client's Host never reaches Location; malformed Host is 400
+check "relative redirect"      "/files/sub%20dir/" "$(curl -s -D - -o /dev/null -H 'Host: evil.example.com' $B/files/sub%20dir | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
+check "return 301 relative"    "/" "$(curl -s -D - -o /dev/null -H 'Host: evil.example.com' $B/old/x | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
+check "Host bad port 400"      400 "$(code -H 'Host: example.com:notaport' $B/)"
+check "Host bad brackets 400"  "400 400 400" "$(code -H 'Host: [foo]bar' $B/) $(code -H 'Host: [::1' $B/) $(code -H 'Host: []' $B/)"
+check "Host ok forms 200"      "200 200 200" "$(code -H 'Host: a.example:8080' $B/) $(code -H 'Host: a.example.' $B/) $(code -H 'Host: [::1]:80' $B/)"
+check "accept absolute_redirect" 0 "$(printf 'http{absolute_redirect off;server_name_in_redirect on;server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?)"
 # second review fixes (2026-11-30): config lexer, request parsing, regex, gzip, ranges, auth
 check "quoted regex escape"    "re 404" "$(curl -s $B/re/42) $(code $B/re/d)"
 check "regex \$ before final LF" "admin" "$(curl -s "$B/admin%0A")"

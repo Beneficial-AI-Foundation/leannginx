@@ -82,7 +82,7 @@ What these requirements do **not** cover, so that nobody reads more into them th
 1. **The IO shell (`Main.lean`).** It is not verified; it moves bytes and asks the pure layer
    for every decision. The loop over internal redirects and `error_page` (R29), request framing
    and keep-alive (R30), the proxy's heads and body framing (R31), error answers and log lines
-   (R32) and absolute redirects (R33) are pure functions with specs. Left to the shell: socket
+   (R32) and redirects (R33) are pure functions with specs. Left to the shell: socket
    I/O, timeouts (read deadlines, `send_timeout` per write call, proxy connect and read timeouts
    of 60 s), reading files (including reaching the start of a planned range by reading and
    discarding, since Lean 4.35 has no seek; the range's bounds are R20), the small-file cache,
@@ -891,10 +891,10 @@ this server unless the configuration says otherwise.** Routing answers with a re
 `return` with a redirect code (301, 302, 303, 307, 308), whose `Location` is its text with
 variables expanded (R25: neither `$server_name` nor `$request_uri` can name a host the client
 chose), or for a directory requested without its trailing slash, redirected to the same path plus
-`/` (percent-encoded; R3: it starts with exactly one `/`) with the request's own query. A path
-`Location` is made absolute with the scheme and host the request came in on (and the port when it
-is not the default); anything else is kept as written. Making it absolute adds no CR or LF and
-never yields `//…` (a scheme-relative URL to another host).
+`/` (percent-encoded; R3: it starts with exactly one `/`) with the request's own query. The
+`Location` header is that value as written: a path stays a relative reference (RFC 9110 §10.2.2),
+so nothing from the request's `Host` reaches a `Location` unless the configuration writes `$host`
+(as with nginx's `absolute_redirect off`; issue #8).
 Source: RFC 9110 §10.2.2, §15.4; nginx `return`, `absolute_redirect`; CWE-601. primary-spec -/
 theorem R33_redirects :
     (∀ (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
@@ -905,14 +905,11 @@ theorem R33_redirects :
         redirectCodes.contains c = true ∧ loc = expand v t) ∨
       (sv.ret = none ∧ l.ret = none ∧ c = 301 ∧
         loc = withQuery (percentEncode (np.uri ++ [47])) req.query)) ∧
-    (∀ (scheme host : Bytes) (port : Nat) (loc : Bytes),
-      (loc.head? = some 47 → ∃ pp, (pp = [] ∨ ∃ d, pp = 58 :: d ∧ ∀ c ∈ d, isDigit c = true) ∧
-        absLocation scheme host port loc = scheme ++ b!"://" ++ host ++ pp ++ loc) ∧
-      (loc.head? ≠ some 47 → absLocation scheme host port loc = loc) ∧
-      ((∀ c ∈ scheme ++ host ++ loc, c ≠ 10 ∧ c ≠ 13) →
-        ∀ c ∈ absLocation scheme host port loc, c ≠ 10 ∧ c ≠ 13) ∧
-      (scheme ≠ [] → scheme.head? ≠ some 47 → (absLocation scheme host port loc).take 2 ≠ [47, 47])) :=
+    (∀ (c : ServeCtx) (np : NPath) (q : Option Bytes) (m : Bytes)
+      (err : Option (Nat × List (Bytes × Bytes))) (code : Nat) (loc : Bytes),
+      ∃ (body : Bytes) (hs : List (Bytes × Bytes)), hopOf c np q m err (.redirect code loc) =
+        .final (.simple code b!"text/html" body ((b!"Location", loc) :: hs))) :=
   ⟨fun h sv req v np o c loc hr => Spec.route_redirect_origin h sv req v np o c loc hr,
-    Spec.absLocation_spec⟩
+    Spec.hopOf_redirect_location⟩
 
 end LeanNginx.Requirements

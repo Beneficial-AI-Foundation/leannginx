@@ -11,7 +11,8 @@ What the IO shell (`Main.lean`) used to decide itself, as pure functions with sp
   program (`SStep`); the shell answers its `stat` questions once (`Main.runServe`) and gets a
   `Final`: what to send, never a decision left to make.
 * `filePlan`, `gzipHeaders`: status, headers and byte range of a file answer.
-* `absLocation`: a redirect's `Location`.
+* Redirects: the `Location` is sent as routing produced it (a relative path, or the configured
+  text), never built from the request's `Host` (issue #8).
 * `frame`: where a request ends in the receive buffer (head, `Content-Length` body, the next
   request), and `keepAfter`/`connHeader`: whether the connection stays open, and the
   `Connection` header that says so.
@@ -173,15 +174,6 @@ def Step.andThen : Step → (Action → SStep) → SStep
   | .done a, f => f a
   | .stat p k, f => .stat p fun r => (k r).andThen f
 
-/-- The `:port` of an absolute URL: empty for the scheme's default port. -/
-def portPart (scheme : Bytes) (port : Nat) : Bytes :=
-  if port == (if scheme == b!"https" then 443 else 80) then [] else 58 :: decDigits port
-
-/-- `Location` of a redirect: a path (`/…`) is made absolute with the scheme, host and port the
-request came in on (the port only when it is not the scheme's default), as nginx does. -/
-def absLocation (scheme host : Bytes) (port : Nat) (loc : Bytes) : Bytes :=
-  if loc.head? == some 47 then scheme ++ b!"://" ++ host ++ portPart scheme port ++ loc else loc
-
 /-- The host a request is answered for (`$host`): the request's, else the server's first real
 name, else `localhost`. -/
 def hostFor (req : Request) (sv : Server) : Bytes :=
@@ -195,7 +187,7 @@ structure ServeCtx where
   /-- `$request_uri`, `$host`, `$remote_addr`, …; `uri`, `args` and `request_method` are set per
   hop. -/
   v0 : Vars
-  /-- The port the request came in on (for absolute redirects). -/
+  /-- The port the request came in on. -/
   port : Nat
   users : Bytes → List (Bytes × Bytes)
   authz : Option Bytes
@@ -246,7 +238,7 @@ def hopOf (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes)
     | some (code, ex) => .final (.listing dir np.uri code ex)
   | .redirect code loc =>
     .final (.simple code b!"text/html" (errorPage code c.h.serverTokens)
-      ((b!"Location", absLocation c.v0.scheme c.v0.host c.port loc) ::
+      ((b!"Location", loc) ::
         (allowFor code ++ addFor ((c.eff np).addHeaders.getD []) code)))
   | .text code t =>
     .final (.simple code ((c.eff np).defaultType.getD b!"text/plain") t

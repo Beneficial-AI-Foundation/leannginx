@@ -368,7 +368,10 @@ def silentDirectives : List Bytes :=
 def ignoredDirectives : List Bytes :=
   [b!"log_format", b!"gzip_proxied", b!"gzip_http_version", b!"gzip_buffers",
    b!"gzip_disable", b!"gzip_static", b!"charset", b!"proxy_redirect", b!"etag",
-   b!"if_modified_since", b!"expires"]
+   b!"if_modified_since", b!"expires",
+   -- redirects are always relative (issue #8), as with `absolute_redirect off`, so neither
+   -- directive can make a redirect carry the client's `Host`
+   b!"absolute_redirect", b!"server_name_in_redirect"]
 
 /-- Unsupported directives whose *silent* acceptance would turn off a protection the operator
 asked for. These fail `nginx -t` with an explanation, so the operator is never left trusting a
@@ -377,11 +380,7 @@ def securityRejected : List (Bytes × String) :=
   [(b!"proxy_set_header",
       "leannginx does not rewrite upstream request headers, so a rule meant to sanitize a client-controlled header (e.g. clearing X-Forwarded-For or Authorization before the backend sees it) would do nothing. Remove it, or do not proxy with leannginx."),
    (b!"user",
-      "leannginx does not drop privileges, so running it as root to bind ports 80/443 would stay root. Run it as a non-root user instead."),
-   (b!"absolute_redirect",
-      "leannginx always builds absolute redirects from the request Host, so \"absolute_redirect off\" (set to stop Host-header redirect poisoning) would have no effect."),
-   (b!"server_name_in_redirect",
-      "leannginx redirects always use the request Host; this directive would have no effect.")]
+      "leannginx does not drop privileges, so running it as root to bind ports 80/443 would stay root. Run it as a non-root user instead.")]
 
 /-- The block a directive appears in. -/
 inductive Ctx where

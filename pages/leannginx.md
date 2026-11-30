@@ -5,7 +5,7 @@ leannginx reads nginx configuration files and serves web pages over HTTP and HTT
 ```stats
 {
   "items": [
-    { "value": "33", "label": "Requirements in the contract", "hint": "359 theorems checked by lake build; no sorry, no native_decide" },
+    { "value": "33", "label": "Requirements in the contract", "hint": "361 theorems checked by lake build; no sorry, no native_decide" },
     { "value": "~110", "label": "Lines of hand-written C", "hint": "one SO_REUSEPORT + socket-abort shim; the rest is Lean" },
     { "value": "110", "label": "End-to-end checks", "hint": "HTTP, HTTPS, gzip, regex, proxy, hostile requests and configurations" },
     { "value": "~9.7k", "label": "Requests per second", "hint": "keep-alive, 50 clients, laptop" }
@@ -152,7 +152,7 @@ Verification is what made one of the optimisations safe. LeanTLS's Poly1305 now 
 - **The Lean kernel**, which checks the proofs.
 - **The Lean compiler, the C compiler, the runtime and libuv** (under `Std.Async`).
 - **lean-zip's `bv_decide` proofs**, which trust Lean's compiled proof checker; only the gzip theorem depends on them, and the axiom audit enforces that.
-- **`Main.lean` and the TLS connection loop**, which are not specified. `scripts/smoke.sh` checks them end to end with 110 checks, including hostile requests, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2 client being refused, gzip, regex locations and 500 parallel downloads.
+- **`Main.lean` and the TLS connection loop**, which are not specified. `scripts/smoke.sh` checks them end to end with 115 checks, including hostile requests, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2 client being refused, gzip, regex locations and 500 parallel downloads.
 - **Side channels.** LeanTLS's arithmetic is not constant-time.
 - **The file system.** Symbolic links are followed, as in nginx's default.
 

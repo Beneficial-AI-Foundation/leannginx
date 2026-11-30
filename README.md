@@ -202,7 +202,7 @@ toolchain, which lean-zip does not build with yet.
 ## What's proved
 
 In the five `LeanNginx/Spec*.lean` files: 326 theorems, restated as the 33 requirements of
-[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 359 are pinned by the axiom audit.
+[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 361 are pinned by the axiom audit.
 They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`),
 except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compiled checker that
 `bv_decide` uses. Below is the original overview; the requirements file has the full list, and
@@ -288,7 +288,7 @@ ETags, server names, variables, config lexing/parsing, `listen` and size/time ar
 **Not covered by specs:** `Main.lean` (sockets, file reads, timeouts, the file cache, `include`
 expansion; the decisions it acts on, including the redirect loop, framing, keep-alive and the
 proxy's heads, are specified) and the TLS connection loop in `LeanTLS/Server.lean`.
-`scripts/smoke.sh` checks them end to end (110 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
+`scripts/smoke.sh` checks them end to end (115 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
 client being refused, gzip and regex locations).
 
 The IO shell also has limits that the specs cannot state: the request head (and the TLS

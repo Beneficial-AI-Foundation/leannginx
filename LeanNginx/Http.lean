@@ -70,8 +70,37 @@ def hasDotDot : Bytes → Bool
   | _ :: rest => hasDotDot rest
   | [] => false
 
+/-- A reg-name byte (RFC 3986 §3.2.2, the DNS subset nginx accepts): letter, digit, `-`, `.`, `_`. -/
+def regNameByte (c : UInt8) : Bool := isAlpha c || isDigit c || c == 45 || c == 46 || c == 95
+
+/-- A byte inside an IPv6 literal's brackets: hex digit, `:` or `.` (embedded IPv4). -/
+def v6Byte (c : UInt8) : Bool :=
+  isDigit c || (97 ≤ c && c ≤ 102) || (65 ≤ c && c ≤ 70) || c == 58 || c == 46
+
+/-- A port: one to five decimal digits (RFC 3986 §3.2.3). -/
+def portOk (p : Bytes) : Bool := !p.isEmpty && p.length ≤ 5 && p.all isDigit
+
+/-- The shape of a `Host` value (RFC 9110 §7.2, RFC 3986 §3.2): `[v6]` or a reg-name, optionally
+followed by `:port`. A `:`, `[` or `]` anywhere else, a non-numeric port, or brackets that do not
+wrap an IPv6 literal make the request 400 instead of being rewritten (issue #8). -/
+def hostShape (h : Bytes) : Bool :=
+  match h with
+  | 91 :: rest =>
+    match splitFirst 93 rest with
+    | (v6, some after) =>
+      !v6.isEmpty && v6.all v6Byte &&
+        (match after with
+         | [] => true
+         | 58 :: p => portOk p
+         | _ => false)
+    | (_, none) => false
+  | _ =>
+    match splitFirst 58 h with
+    | (name, none) => !name.isEmpty && name.all regNameByte
+    | (name, some p) => !name.isEmpty && name.all regNameByte && portOk p
+
 def hostOk (h : Bytes) : Bool :=
-  !h.isEmpty && h.all hostByteOk && !hasDotDot h && h.head? != some 46
+  !h.isEmpty && h.all hostByteOk && !hasDotDot h && h.head? != some 46 && hostShape h
 
 /-- Drop a `:port` suffix (not for bracketed IPv6 literals' inner colons) and one trailing dot. -/
 def hostName (h : Bytes) : Bytes :=
