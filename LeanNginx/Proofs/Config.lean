@@ -903,4 +903,137 @@ theorem elabServer_ret (d : Directive) (sv : Server) (h : elabServer d = .ok sv)
   have := serverFold_ret body {} sv0 hf
   split at h <;> (subst h; rw [this]; exact orElse_none_left _)
 
+/-! ## Lexer and parser round trip -/
+
+/-- Escape a word for a double-quoted string: `"` and `\` get a backslash. -/
+def escQ (w : Bytes) : Bytes := w.flatMap fun c => if c == 34 || c == 92 then [92, c] else [c]
+
+theorem takeQuoted_escQ (rest : Bytes) : ∀ w : Bytes, takeQuoted 34 (escQ w ++ 34 :: rest) = some (w, rest)
+  | [] => by simp [escQ, takeQuoted]
+  | c :: w => by
+    by_cases hc : c = 34 ∨ c = 92
+    · have h1 : escQ (c :: w) ++ 34 :: rest = 92 :: c :: (escQ w ++ 34 :: rest) := by
+        simp [escQ, hc]
+      rw [h1, takeQuoted, takeQuoted_escQ rest w]
+      rcases hc with rfl | rfl <;> rfl
+    · have h1 : escQ (c :: w) ++ 34 :: rest = c :: (escQ w ++ 34 :: rest) := by
+        simp [escQ, hc]
+      rw [h1]
+      have h92 : c ≠ 92 := fun e => hc (.inr e)
+      have h34 : c ≠ 34 := fun e => hc (.inl e)
+      unfold takeQuoted
+      split
+      · rename_i heq; simp at heq
+      · rename_i heq; simp at heq; exact absurd heq.1 h92
+      · rename_i heq; simp at heq; obtain ⟨rfl, rfl⟩ := heq
+        simp [h34, takeQuoted_escQ rest w]
+
+/-- A token as text: words always quoted. -/
+def renderTok : Tok → Bytes
+  | .word w => 34 :: (escQ w ++ [34])
+  | .semi => [59]
+  | .lbrace => [123]
+  | .rbrace => [125]
+
+/-- Tokens as text, each followed by a space. -/
+def renderToks : List Tok → Bytes
+  | [] => []
+  | t :: ts => renderTok t ++ 32 :: renderToks ts
+
+theorem renderToks_length : ∀ ts : List Tok, 2 * ts.length ≤ (renderToks ts).length
+  | [] => by simp [renderToks]
+  | t :: ts => by
+    have ih := renderToks_length ts
+    have : 1 ≤ (renderTok t).length := by cases t <;> simp [renderTok]
+    simp only [renderToks, List.length_append, List.length_cons]
+    omega
+
+theorem lexAux_space (n : Nat) (r : Bytes) : lexAux (n + 1) (32 :: r) = lexAux n r := by
+  simp [lexAux, isSpaceB]
+
+theorem lexAux_renderToks : ∀ (ts : List Tok) (n : Nat), 2 * ts.length ≤ n →
+    lexAux (n + 1) (renderToks ts) = .ok ts
+  | [], n, _ => by simp [renderToks, lexAux]
+  | t :: ts, n, hn => by
+    obtain ⟨m, rfl⟩ : ∃ m, n = m + 2 := ⟨n - 2, by simp at hn; omega⟩
+    have ih := lexAux_renderToks ts m (by simp at hn; omega)
+    cases t with
+    | word w =>
+      simp only [renderToks, renderTok, List.cons_append, List.append_assoc]
+      rw [show m + 2 + 1 = (m + 2) + 1 from rfl, lexAux]
+      simp [isSpaceB, takeQuoted_escQ, lexAux_space, ih]; rfl
+    | semi => simp [renderToks, renderTok, lexAux, isSpaceB, ih]; rfl
+    | lbrace => simp [renderToks, renderTok, lexAux, isSpaceB, ih]; rfl
+    | rbrace => simp [renderToks, renderTok, lexAux, isSpaceB, ih]; rfl
+
+/-- **Lexer round trip**: rendering tokens (words quoted and escaped) and lexing gives them back. -/
+theorem lex_renderToks (ts : List Tok) : lex (renderToks ts) = .ok ts :=
+  lexAux_renderToks ts _ (renderToks_length ts)
+
+mutual
+/-- The tokens of a directive: name and arguments as words, then `;` or a block. -/
+def dirToks : Directive → List Tok
+  | .mk n a none => .word n :: (a.map .word ++ [.semi])
+  | .mk n a (some b) => .word n :: (a.map .word ++ .lbrace :: (dirsToks b ++ [.rbrace]))
+def dirsToks : List Directive → List Tok
+  | [] => []
+  | d :: ds => dirToks d ++ dirsToks ds
+end
+
+theorem takeArgs_words (a : List Bytes) (t : Tok) (x : List Tok) (ht : ∀ w, t ≠ .word w) :
+    takeArgs (a.map .word ++ t :: x) = (a, t :: x) := by
+  induction a with
+  | nil => cases t <;> simp_all [takeArgs]
+  | cons w a ih => simp [takeArgs, ih]
+
+theorem parseBlock_dirsToks : ∀ (fuel : Nat) (ds : List Directive), (dirsToks ds).length < fuel →
+    (∀ rest, parseBlock fuel false (dirsToks ds ++ .rbrace :: rest) = .ok (ds, rest)) ∧
+    parseBlock fuel true (dirsToks ds) = .ok (ds, [])
+  | 0, _, h => absurd h (Nat.not_lt_zero _)
+  | fuel + 1, [], _ => by simp [dirsToks, parseBlock]
+  | fuel + 1, d :: ds, h => by
+    obtain ⟨n, a, b⟩ := d
+    cases b with
+    | none =>
+      have hl : (dirsToks ds).length < fuel := by
+        simp [dirsToks, dirToks] at h; omega
+      have ih := parseBlock_dirsToks fuel ds hl
+      constructor
+      · intro rest
+        simp only [dirsToks, dirToks, List.cons_append, List.append_assoc]
+        rw [parseBlock]
+        simp only [takeArgs_words a .semi _ (by simp), List.nil_append, ih.1 rest]
+        rfl
+      · simp only [dirsToks, dirToks, List.cons_append, List.append_assoc]
+        rw [parseBlock]
+        simp only [takeArgs_words a .semi _ (by simp), List.nil_append, ih.2]
+        rfl
+    | some b =>
+      have hl : (dirsToks ds).length < fuel := by
+        simp [dirsToks, dirToks] at h; omega
+      have hb : (dirsToks b).length < fuel := by
+        simp [dirsToks, dirToks] at h; omega
+      have ih := parseBlock_dirsToks fuel ds hl
+      have ihb := parseBlock_dirsToks fuel b hb
+      constructor
+      · intro rest
+        simp only [dirsToks, dirToks, List.cons_append, List.append_assoc]
+        rw [parseBlock]
+        simp only [takeArgs_words a .lbrace _ (by simp), List.nil_append, ihb.1]
+        simp only [bind, Except.bind, ih.1 rest]; rfl
+      · simp only [dirsToks, dirToks, List.cons_append, List.append_assoc]
+        rw [parseBlock]
+        simp only [takeArgs_words a .lbrace _ (by simp), List.nil_append, ihb.1]
+        simp only [bind, Except.bind, ih.2]; rfl
+
+/-- A configuration as text: every word quoted. -/
+def renderConf (ds : List Directive) : Bytes := renderToks (dirsToks ds)
+
+/-- **Parser round trip**: every directive tree, rendered as text, parses back to itself. -/
+theorem parseDirectives_render (ds : List Directive) : parseDirectives (renderConf ds) = .ok ds := by
+  simp only [parseDirectives, renderConf, lex_renderToks]
+  show (parseBlock ((dirsToks ds).length + 1) true (dirsToks ds) >>= _) = _
+  rw [(parseBlock_dirsToks _ ds (Nat.lt_succ_self _)).2]
+  rfl
+
 end LeanNginx.Proofs

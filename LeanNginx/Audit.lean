@@ -585,3 +585,12 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Spec.elabConfig_rejects_security_in_location' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.elabConfig_rejects_security_in_location
+
+/-- info: 'LeanNginx.Spec.takeQuoted_escaped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.takeQuoted_escaped
+
+/-- info: 'LeanNginx.Spec.lex_roundtrip' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.lex_roundtrip
+
+/-- info: 'LeanNginx.Spec.parseDirectives_roundtrip' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseDirectives_roundtrip

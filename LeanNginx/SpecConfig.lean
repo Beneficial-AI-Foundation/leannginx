@@ -501,4 +501,23 @@ theorem elabConfig_rejects_security_in_location (ds : List Directive) (hd : Dire
   rw [hlb] at hlb'; cases hlb'
   exact classify_security .location c hcn (hacc c hc)
 
+/-! ## 6. Lexer and parser round trip -/
+
+/-- **A quoted string decodes to exactly the word that was escaped into it**: `escQ` puts a
+backslash before `"` and `\`, and `takeQuoted` undoes exactly that, stopping at the first
+unescaped quote (so text after the closing quote is never part of the word). -/
+theorem takeQuoted_escaped (w rest : Bytes) : takeQuoted 34 (escQ w ++ 34 :: rest) = some (w, rest) :=
+  takeQuoted_escQ rest w
+
+/-- **Lexer round trip**: any token list, rendered with every word quoted and escaped, lexes back
+to itself. -/
+theorem lex_roundtrip (ts : List Tok) : lex (renderToks ts) = .ok ts :=
+  lex_renderToks ts
+
+/-- **Parser round trip**: every directive tree, rendered as configuration text, parses back to
+the same tree. The parser loses nothing and invents nothing for well-formed input; with the
+elaboration theorems above, what `nginx -t` accepts is what the text says. -/
+theorem parseDirectives_roundtrip (ds : List Directive) : parseDirectives (renderConf ds) = .ok ds :=
+  parseDirectives_render ds
+
 end LeanNginx.Spec
