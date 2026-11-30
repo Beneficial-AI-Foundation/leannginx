@@ -60,7 +60,7 @@ position. `Accepted ctx d` – directive `d` may stand in a block of kind `ctx`:
 for security and is either implemented and allowed there, or a listed no-effect knob without a
 block. `securityNames`, `securityRejected` – access-control and header-rewriting directives of
 stock nginx that are not implemented (`allow`, `deny`, `satisfy`, `limit_except`, `if`,
-`rewrite`, `proxy_set_header`, `ssl_verify_client`, `include`, …). `framingHeaders` –
+`rewrite`, `proxy_set_header`, `ssl_verify_client`, …). `framingHeaders` –
 `content-length`, `transfer-encoding`, `connection`. `locKey l` – the key under which nginx calls
 two locations duplicates (`=` URIs, prefix/`^~` URIs; regexes have none). `escQ w` – `w` with a
 backslash before every `"` and `\`.
@@ -115,8 +115,9 @@ What these requirements do **not** cover, so that nobody reads more into them th
    implemented and allowed where it stands, or a listed no-effect knob, and the access-control
    directives it does not implement are refused. What is not proved is that each accepted
    directive *behaves* as in nginx beyond what the requirements here state (R27 states it for
-   `auth_basic`, the location list and quoted strings). `include` is refused; the lexer and
-   elaborator work on one file.
+   `auth_basic`, the location list and quoted strings). `include` is expanded by the shell (file
+   IO, globs, at most 10 levels deep) before elaboration; the theorems are about the expanded
+   directive tree, so an `include` the shell left in place would be refused.
 7. **Trusted base:** the Lean kernel and compiler, the C shim `c/reuseport.c`, libuv, and the
    LeanTLS and lean-zip libraries (their own specs apply; SHA-256 is pinned by the kernel-checked
    FIPS 180-4 vectors `sha_fips_*`, and SHA-256-crypt by Drepper's `rounds=1000` vector, R16).
@@ -680,7 +681,7 @@ accepts a configuration, every directive in it (at main level, in `events`, `htt
 listed no-effect knob (`worker_processes`, `sendfile`, …). No unknown or misplaced directive is
 skipped. The access-control and header-rewriting directives of stock nginx that are not
 implemented (`allow`, `deny`, `satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`,
-`auth_request`, `proxy_set_header`, `include`, …) are on no no-effect list, are refused in every
+`auth_request`, `proxy_set_header`, …) are on no no-effect list, are refused in every
 block, and a configuration with one in any location is refused: an operator who writes
 `deny all;` never gets a server that silently lets everyone in. Every effective `add_header` is a
 token name with a legal value and never a framing field (`Content-Length`, `Transfer-Encoding`,
