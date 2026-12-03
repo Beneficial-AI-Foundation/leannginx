@@ -239,12 +239,47 @@ def authDenied (eff : Settings) (users : Bytes → List (Bytes × Bytes)) (authz
   | some (some _) => !basicOk (users (eff.authUserFile.getD [])) authz
   | _ => false
 
-/-- The `WWW-Authenticate` challenge sent with a 401 from `auth_basic`. Quotes and control bytes
-are dropped from the realm, so the header value stays one well-formed field. -/
+/-- RFC 9110 §5.6.4 `qdtext`: HTAB, SP, `!`, `#`–`[`, `]`–`~`, obs-text (no `"`, no backslash). -/
+def qdtextB (c : UInt8) : Bool :=
+  c == 9 || c == 32 || c == 33 || (35 ≤ c && c ≤ 91) || (93 ≤ c && c ≤ 126) || 128 ≤ c
+
+/-- RFC 9110 §5.6.4: the byte after the backslash of a `quoted-pair` (HTAB, SP, VCHAR, obs-text). -/
+def quotedPairB (c : UInt8) : Bool := c == 9 || (32 ≤ c && c ≤ 126) || 128 ≤ c
+
+/-- The inside of an RFC 9110 `quoted-string` (between the two `DQUOTE`s): `*( qdtext /
+quoted-pair )`. Used by the specs to state that a generated quoted-string is well-formed. -/
+def qsBody : Bytes → Bool
+  | [] => true
+  | c :: rest =>
+    if c == 92 then
+      match rest with
+      | d :: rest' => quotedPairB d && qsBody rest'
+      | [] => false
+    else qdtextB c && qsBody rest
+
+/-- What a recipient reads from the inside of a quoted-string: each `quoted-pair` `\x` is `x`. -/
+def qsUnescape : Bytes → Bytes
+  | [] => []
+  | c :: rest =>
+    if c == 92 then
+      match rest with
+      | d :: rest' => d :: qsUnescape rest'
+      | [] => [c]
+    else c :: qsUnescape rest
+
+/-- The realm as the inside of a quoted-string (RFC 9110 §5.6.4, §11.5): quotes and control
+bytes are dropped, and a backslash is sent as the quoted-pair `\\`. Without that, a realm ending in
+`\` would turn the closing quote into a quoted-pair and leave the string unterminated (nginx sends
+the realm as written). -/
+def realmQuoted (realm : Bytes) : Bytes :=
+  (realm.filter (fun c => c != 34 && fieldByteOk c)).flatMap fun c => if c == 92 then [92, 92] else [c]
+
+/-- The `WWW-Authenticate` challenge sent with a 401 from `auth_basic`: `Basic realm="…"` with
+the realm as a quoted-string (`realmQuoted`), so the header value stays one well-formed field. -/
 def authChallenge (eff : Settings) : List (Bytes × Bytes) :=
   match eff.authBasic with
   | some (some realm) =>
-    [(b!"WWW-Authenticate", b!"Basic realm=\"" ++ realm.filter (fun c => c != 34 && fieldByteOk c) ++ b!"\"")]
+    [(b!"WWW-Authenticate", b!"Basic realm=\"" ++ realmQuoted realm ++ b!"\"")]
   | _ => []
 
 /-- Extra response headers an error carries beyond the base/`add_header` set: a

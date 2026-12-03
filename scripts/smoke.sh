@@ -62,6 +62,7 @@ http {
     location /up2/ { proxy_pass http://127.0.0.1:$UP/; add_header X-Smoke proxied; }
     location /secret2/ { root $TMP/site; auth_basic "smoke2"; auth_basic_user_file $TMP/users; error_page 401 /e401.html; }
     location = /e401.html { root $TMP/site; }
+    location /secret3/ { root $TMP/site; auth_basic "smoke3\\\\"; auth_basic_user_file $TMP/users; }
     location /p405/ { root $TMP/site; error_page 405 /e405.html; }
     location = /e405.html { root $TMP/site; }
     location /cyc/ { try_files /nope \$uri; }
@@ -233,6 +234,11 @@ check "proxy reset: one head"  1 "$(printf 'GET /up2/reset HTTP/1.1\r\nHost: a\r
 check "proxy add_header"       "proxied" "$(curl -s -D - -o /dev/null $B/up2/u.txt | tr -d '\r' | awk -F': ' 'tolower($1)=="x-smoke"{print $2}')"
 check "error_page 401"         "401 custom 401" "$(curl -s -w '%{http_code} ' -o "$TMP/o" $B/secret2/x; cat "$TMP/o")"
 check "error_page 401 challenge" 1 "$(curl -s -D - -o /dev/null $B/secret2/x | grep -ci '^www-authenticate: Basic realm="smoke2"')"
+# RFC 9110 §11.5: a realm ending in a backslash is sent as a quoted-pair, not as an escaped quote
+check "realm backslash quoted" 1 "$(curl -s -D - -o /dev/null $B/secret3/x | tr -d '\r' | grep -cF 'WWW-Authenticate: Basic realm="smoke3\\"')"
+# RFC 9110 §5.6.1.2: empty list elements in Connection are ignored; §4.2.2: https targets refused
+check "Connection empty elems" "close" "$(printf 'GET /health HTTP/1.1\r\nHost: a\r\nConnection: , ,close,\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | awk -F': ' 'tolower($1)=="connection"{print $2}')"
+check "https target 400"       400 "$(printf 'GET https://a/health HTTP/1.1\r\nHost: a\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | head -1 | cut -d' ' -f2)"
 R405=$(printf 'POST /p405/x HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r')
 check "error_page 405 Allow"   "405 1 1" "$(echo "$R405" | head -1 | cut -d' ' -f2) $(echo "$R405" | grep -c '^Allow: GET, HEAD$') $(echo "$R405" | grep -c 'custom 405')"
 check "redirect cycle 500"     500 "$(code "$B/cyc/a%0d%0aINJECTED")"

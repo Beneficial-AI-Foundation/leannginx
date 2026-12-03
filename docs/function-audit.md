@@ -61,15 +61,15 @@ name in passing (for example a type in a binder) does not count as HAS.
 | Function | Label | Theorems |
 |---|---|---|
 | `parseRequest` | HAS | R1, R2: `parseRequest_head_lines`, `_fields`, `_names_lower`, `_singletons`, `_http11_host`, `_content_length`, `_no_content_length`, `_no_transfer_encoding`, `_values_no_crlf`, `_host_safe`, `_query_ok`, `_target_bound` |
-| `parseVersion`, `parseTarget`, `parseField`, `headLines` | HAS | `parseRequest_head_lines` (R1), `vector_minor_versions` |
+| `parseVersion`, `parseTarget`, `parseField`, `headLines` | HAS | `parseRequest_head_lines` (R1), `vector_minor_versions`, `parseTarget_forms`, `parseRequest_target_forms` (R40a), `parseField_trimmed` (R40b) |
 | `parseContentLength`, `parseHost`, `hostOk'`, `singletonsOk`, `stripCR`, `fieldByteOk`, `hasDotDot` | TRANSITIVE | the `parseRequest_*` theorems |
 | `hostName`, `hostOk`, `hostByteOk` | HAS | `hostName_chars` |
 | `Request.originTarget` | HAS | `parseRequest_originTarget_rooted`, `_origin` (R25) |
-| `Request.keepAlive` | HAS | `keepAlive_iff`, `keepAlive_cases`; used by `keepAfter_spec` (R30) |
+| `Request.keepAlive` | HAS | `keepAlive_iff`, `keepAlive_cases`; used by `keepAfter_spec` (R30); `keepAlive_ignores_empty` (R40b) |
 | `Request.wants100Continue` | HAS | `wants100_only_http11` (R26) |
 | `findHeadEnd`, `findHeadEndFrom`, `headEndAt` | HAS | `findHeadEnd_first`; `frame_ready` (R30) |
 | `headerVals`, `header?`, `singletonFields`, `validValue`, `maxTarget` | SKIP | lookups and constants the specs are stated with |
-| `parseFields` | TRANSITIVE | `parseUpstreamHead_spec` |
+| `parseFields` | HAS | `parseFields_trimmed`, `parseFields_ws_none` (R40b); `parseUpstreamHead_spec` |
 
 ## Regex
 
@@ -108,7 +108,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `serverNameOk` | HAS | `vector_server_select` (vector: trailing wildcards refused) |
 | `parseListen`, `parseSize`, `parseTime` | HAS | `vector_listen`, `vector_sizes` (vectors) |
 | `typesEntries` | HAS | `vector_types_last_wins` (vector) |
-| `parseUpstream` | WORTH | the `proxy_pass` URL parser has no theorem; its result is used as given by `route_proxy_target` (R17) |
+| `parseUpstream` | WORTH | the `proxy_pass` URL parser has no full theorem; `parseUpstream_uri_rooted` (R40d) states that its URI part starts with `/`; otherwise its result is used as given by `route_proxy_target` (R17) |
 | `needArgs`, `noBlock`, `oneArg`, `pathArg`, `sizeArg`, `levelArg`, `flagArg`, `onOff`, `notAllowed`, `misplaced`, `blockBody`, `foldBody`, `*Own` | TRANSITIVE | the `elab*` theorems (argument checks: a wrong argument only refuses the configuration) |
 | `configWarnings`, `errorLogArgs` | SKIP | warning text and a no-effect directive |
 | `Known.all`, `Known.ctxs`, `Known.isSetting`, `Ctx.name` | SKIP | tables the closed-world theorems quantify over |
@@ -119,7 +119,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 |---|---|---|
 | `selectLocation`, `matchesLoc`, `isPrefixLoc`, `regexHit`, `longest` | HAS | `selectLocation_sound`, `_exact`, `_longest`, `_regex`, `_prefix_no_regex`, `_noRegex_wins` (R4, R5) |
 | `selectServer`, `serversOn`, `bestWildcard`, `wildScore`, `nameMatches`, `isSuffixB` | HAS | `selectServer_port`, `_exact`, `_wildcard`, `_fallback`, `bestWildcard_longest`, `nameMatches_*` (R24) |
-| `route`, `serveStatic`, `serveDir` | HAS | `route_confined`, `route_serves_under`, `route_serves_root_file`, `route_serves_alias_file`, `route_outside_irrelevant`, `route_lists_only_if_enabled`, `route_error_code`, `route_redirect_origin`, `serveDir_rule` (R7–R11, R19, R33) |
+| `route`, `serveStatic`, `serveDir` | HAS | `route_confined`, `route_serves_under`, `route_serves_root_file`, `route_serves_alias_file`, `route_outside_irrelevant`, `route_lists_only_if_enabled`, `route_error_code`, `route_redirect_origin`, `serveDir_rule` (R7–R11, R19, R33), `route_proxy_origin` (R40d) |
 | `tryFiles`, `fsTarget`, `tryFilesCode` | HAS | `tryFiles_uri_serves_request_file` (R12), `tryFiles_crossLoc_noLeak`, `tryFilesCode_error` |
 | `internalTarget` | HAS | `internalTarget_segments_safe`, `internalTarget_query_ok` (R13) |
 | `retAction`, `redirectCodes` | HAS | `retAction_spec`, `route_redirect_origin` (R33) |
@@ -133,18 +133,19 @@ name in passing (for example a type in a binder) does not count as HAS.
 
 | Function | Label | Theorems |
 |---|---|---|
-| `renderHead`, `renderField`, `cleanName`, `cleanValue` | HAS | `renderHead_lines`, `_names_safe`, `_values_safe` (R18) |
+| `renderHead`, `renderField`, `cleanName`, `cleanValue` | HAS | `renderHead_lines`, `_names_safe`, `_values_safe` (R18); `renderHead_status_line`, `renderField_shape`, `renderHead_no_ws_after_start` (R40c) |
 | `simpleWire`, `bodyless` | HAS | `simpleWire_bodyless`, `simpleWire_framed` (R19) |
 | `fileResponse`, `chosenRange`, `rangeResponse`, `resolveRange` | HAS | `fileResponse_body_in_file`, `_partial`, `_content_headers`, `_304`, `chosenRange_requires`, `rangeResponse_framed`, `resolveRange_in_file`, `_first_last_spec`, `_conform` (R19, R20) |
 | `notModified`, `etagMatches`, `etag` | HAS | `notModified_iff`, `etag_injective`, `etag_chars` (R21) |
-| `acceptsGzip`, `aeItems`, `aeRefused`, `qZero` | HAS | `acceptsGzip_refused`, `_sound`, `_star` (R22) |
+| `acceptsGzip`, `aeItems`, `aeRefused`, `qZero` | HAS | `acceptsGzip_refused`, `_sound`, `_star` (R22); `acceptsGzip_ignores_empty` (R40b) |
 | `gzipApplies`, `gzipMaxSize`, `mimeBase` | HAS | `gzipApplies_requires` (R22), `vector_gzip_types` |
 | `htmlEscape`, `autoindexHref`, `autoindexPage`, `autoindexRow`, `padTo`, `entryLe` | HAS | `htmlEscape_no_markup`, `autoindexHref_relative`, `_attr_safe`, `autoindexPage_shape` (R23) |
 | `mimeFor`, `extOf`, `builtinTypes` | HAS | `mimeFor_spec`, `extOf_lowercase`, `vector_mime` |
 | `httpDate`, `civil` | HAS | `httpDate_length`, `civil_ranges`, `vector_http_date`, `vector_http_date_end` |
 | `statusLine`, `reason` | HAS | `vector_status` (vector) |
 | `weakEtag` | TRANSITIVE | `filePlan_gzip` |
-| `errorPage`, `serverName`, `listingDate`, `pad2`, `dayNames`, `monthNames`, `crlf` | SKIP | page text and date formatting (lengths are framed by R19) |
+| `errorPage`, `listingDate`, `pad2`, `dayNames`, `monthNames`, `crlf` | SKIP | page text and date formatting (lengths are framed by R19) |
+| `serverName` | HAS | `serverName_product` (R40c) |
 
 ## Auth and Crypt
 
@@ -158,7 +159,9 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `verifyCrypt`, `maxPasswordLen` | HAS | `verifyCrypt_long_password`, `verifyCrypt_drepper_rounds1000`, `verifyCrypt_drepper_other` (R16) |
 | `unusableUsers` | HAS | `unusableUsers_iff` |
 | `authDenied`, `routeAuth` | HAS | `authDenied_iff`, `routeAuth_denied`, `_access_denied`, `_allowed`, `_cases`, `_content_checks`, `_content_authorized`, `_file_authorized` (R14, R15, R39) |
-| `authChallenge`, `errorExtraHeaders` | HAS | `authChallenge_valid`, `errorExtraHeaders_405`, `errorExtraHeaders_401` (R26, R32) |
+| `authChallenge`, `errorExtraHeaders` | HAS | `authChallenge_valid`, `errorExtraHeaders_405`, `errorExtraHeaders_401` (R26, R32), `authChallenge_quoted` (R40c) |
+| `realmQuoted` | HAS | `authChallenge_quoted`, `realmQuoted_ok` (R40c) |
+| `qdtextB`, `quotedPairB`, `qsBody`, `qsUnescape` | SKIP | the RFC 9110 quoted-string grammar the specs are stated with |
 | `sha` | HAS | `sha_fips_empty`, `_abc`, `_two_block` (LeanTLS's kernel-checked vectors) |
 | `repeatB`, `repeatBFast` | HAS | `cryptWork_bounded` (R16), `repeatB_fast` |
 | `sha256CryptRaw`, `cryptRound`, `bitParts`, `cryptEncode256`, `b64From24`, `cycleTo` | TRANSITIVE | `drepper_encode`, `verifyCrypt_drepper_rounds1000`: one kernel-checked vector, not a theorem for all inputs; SHA-256-crypt is an algorithm, not a property, so the vector is the spec |
@@ -180,10 +183,10 @@ name in passing (for example a type in a binder) does not count as HAS.
 |---|---|---|
 | `serveRequest`, `serveLoop`, `hopOf`, `ServeCtx.hop` | HAS | `serveRequest_file_authorized`, `_content_authorized`, `_confined`, `serveLoop_*`, `serveLoop_exhausted` (R29); `serveRequest_content_access`, `_access_denied`, `_deny_all`, `serveLoop_content_access` (R39) |
 | `errorFinal`, `allowFor`, `addFor`, `addHeaderCodes` | HAS | `serveRequest_405_allow`, `serveRequest_errorPage_headers` (R32), `filePlan_gzip` |
-| `frame`, `Frame.rejectCode`, `skipNL`, `isNL`, `maxHead`, `bodyLimit` | HAS | `frame_ready`, `frame_incremental`, `frame_reject` (R30), `frame_needHead_append`, `noEndBefore_zero`, `bodyLimit_spec` |
+| `frame`, `Frame.rejectCode`, `skipNL`, `isNL`, `maxHead`, `bodyLimit` | HAS | `frame_ready`, `frame_incremental`, `frame_reject` (R30), `frame_head_bounded` (R40b), `frame_needHead_append`, `noEndBefore_zero`, `bodyLimit_spec` |
 | `keepAfter`, `connHeader`, `closesStream` | HAS | `keepAfter_spec` (R30), `proxy_keep` |
 | `hostShape`, `regNameByte`, `v6Byte`, `portOk` | HAS | `hostOk_shape`, `vector_host_shape` (issue #8) |
-| `filePlan`, `gzipHeaders` | HAS | `filePlan_error`, `filePlan_plain`, `filePlan_gzip`, `gzipHeaders_spec` |
+| `filePlan`, `gzipHeaders` | HAS | `filePlan_error`, `filePlan_plain`, `filePlan_gzip`, `gzipHeaders_spec`, `filePlan_head`, `filePlan_304_no_length`, `filePlan_fields_distinct` (R40c) |
 | `logEscape`, `logEscapeByte`, `accessLine`, `cycleLogLine` | HAS | `logEscape_safe`, `logEscape_no_lf`, `accessLine_one_line`, `cycleLogLine_safe` (R32) |
 | `cycleFinal`, `maxHops` | HAS | `serveLoop_exhausted` (R29) |
 | `continueWire`, `plainOnTlsFinal`, `plainOnTlsPage`, `baseHeaders` | HAS | `continueWire_bytes`, `plainOnTls_400`, `baseHeaders_spec` |
@@ -194,10 +197,10 @@ name in passing (for example a type in a binder) does not count as HAS.
 
 | Function | Label | Theorems |
 |---|---|---|
-| `upstreamFields`, `forwardable`, `hopByHop`, `connTokens`, `needsLength`, `wireName` | HAS | `upstreamFields_host`, `_cl`, `forwardable_spec` (R31) |
+| `upstreamFields`, `forwardable`, `hopByHop`, `connTokens`, `needsLength`, `wireName` | HAS | `upstreamFields_host`, `_cl`, `forwardable_spec` (R31), `upstreamFields_forwarded`, `upstreamFields_connection` (R40d) |
 | `upstreamHead`, `upstreamLine` | HAS | `upstreamHead_lf` (R31), `upstreamLine_lf` (`upstreamHead` is no longer used by the shell; `proxyHead` is) |
-| `parseUpstreamHead`, `upstreamVerdict`, `upstreamFraming` | HAS | `parseUpstreamHead_spec`, `upstreamVerdict_final`, `upstreamFraming_spec` (R31), `upstreamVerdict_interim` (R35) |
-| `clientFields`, `relayable`, `hiddenUpstream`, `notFraming` | HAS | `clientFields_cl`, `clientFields_te`, `relayable_spec` (R31) |
+| `parseUpstreamHead`, `upstreamVerdict`, `upstreamFraming` | HAS | `parseUpstreamHead_spec`, `upstreamVerdict_final`, `upstreamFraming_spec` (R31), `upstreamVerdict_interim` (R35), `upstream_ws_refused`, `parseUpstreamHead_values_trimmed` (R40b) |
+| `clientFields`, `relayable`, `hiddenUpstream`, `notFraming` | HAS | `clientFields_cl`, `clientFields_te`, `relayable_spec` (R31), `clientFields_relayed`, `clientFields_relayed_exact`, `clientFields_date`, `relayable_disjoint_generated` (R40d) |
 | `relayMode`, `relayCounted`, `relayTake`, `UpFrame.delimited` | HAS | `relay_counted` (R31), `proxy_keep` |
 | `Dechunk.feed`, `.step`, `.feedAux`, `.afterSize`, `encodeChunk`, `hexNum` | HAS | `dechunk_exact` (R31), `dechunk_incremental` |
 | `upstreamErrorCode` | HAS | `upstreamErrorCode_spec` |

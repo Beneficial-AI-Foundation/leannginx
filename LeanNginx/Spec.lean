@@ -1400,11 +1400,14 @@ theorem authChallenge_valid (eff : Settings) :
   · simp
   · simp only [List.mem_singleton, forall_eq]
     refine ⟨by decide +kernel, ?_⟩
-    simp only [validValue, List.all_append, List.all_filter, Bool.and_eq_true]
+    simp only [validValue, List.all_append, Bool.and_eq_true]
     refine ⟨⟨by decide +kernel, ?_⟩, by decide +kernel⟩
-    simp only [List.all_eq_true]
-    intro c _
-    cases fieldByteOk c <;> simp
+    simp only [List.all_eq_true, realmQuoted, List.mem_flatMap, List.mem_filter]
+    rintro c ⟨d, ⟨_, hd⟩, hc⟩
+    split at hc
+    · simp at hc; rcases hc with rfl | rfl <;> decide
+    · simp only [List.mem_singleton] at hc; subst hc
+      simp only [Bool.and_eq_true] at hd; exact hd.2
 
 theorem vector_basic_creds :
     basicCreds b!"Basic dXNlcjpwYXNz" = some (b!"user", b!"pass") ∧
