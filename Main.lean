@@ -8,7 +8,8 @@ import Std.Data.HashMap
 # lnginx — the IO shell
 
 Everything that touches sockets, files and clocks lives here; every decision is made by the
-pure, specified code in `LeanNginx/`: request framing (`frame`, `keepAfter`), request parsing
+pure, specified code in `LeanNginx/`: request framing (`frame`, `keepAfter`, and `chunkFeed` for
+chunked request bodies), request parsing
 (`parseRequest`), the whole answer with internal redirects and `error_page` (`serveRequest`,
 over `route`/`routeAuth`), file answers (`filePlan`, `gzipHeaders`), the proxy's request and
 response heads and body framing (`upstreamHead`, `upstreamVerdict`, `clientFields`,
@@ -335,6 +336,33 @@ partial def readBody (c : Link) (buf : ByteArray) (need : Nat) (ms : Nat) :
   match ← c.recv ms with
   | some (some d) => readBody c (buf ++ d) need ms
   | _ => return none
+
+/-- How reading a chunked request body ended. -/
+inductive ChunkedRead where
+  /-- The decoded body and the bytes after it (where the next request starts). -/
+  | ok (body rest : ByteArray)
+  /-- Refused with this status (400 malformed, 413 too large); the connection is closed. -/
+  | refused (code : Nat)
+  /-- The client closed or timed out. -/
+  | gone
+
+/-- Read a chunked request body: `chunkFeed` decides everything (where the body ends, what is
+data, the limit); this loop only feeds it each piece as it arrives (60 s per read, as nginx's
+`client_body_timeout`) and collects the decoded bytes. `100 Continue` is sent once, before the
+first wait, if the client asked for it. -/
+partial def readChunked (c : Link) (limit : Nat) (wants100 : Bool) (st : ChunkSt) (total : Nat)
+    (acc piece : ByteArray) : Async ChunkedRead := do
+  let (v, out) := chunkFeed limit st total piece.toList
+  let acc := if out.isEmpty then acc else acc ++ bytesOf out
+  match v with
+  | .done used => return .ok acc (piece.extract used piece.size)
+  | .bad => return .refused 400
+  | .tooBig => return .refused 413
+  | .more st' total' =>
+    if wants100 then sendB c continueWire
+    match ← c.recv 60000 with
+    | some (some d) => readChunked c limit false st' total' acc d
+    | _ => return .gone
 
 /-! ## Responses -/
 
@@ -670,6 +698,18 @@ partial def connLoop (env : Env) (port : Nat) (peer : String) (c : Link)
     let o ← handle env port peer c req (buf.extract bs be)
     accessLog env peer reqLine (some req) o
     if o.keep then connLoop env port peer c (buf.extract be buf.size) false else closeConn c
+  | .chunked req hs he bs =>
+    let reqLine := firstLine (buf.extract hs he)
+    match ← readChunked c maxBody req.wants100Continue .start 0 .empty (buf.extract bs buf.size) with
+    | .ok body rest =>
+      let o ← handle env port peer c req body
+      accessLog env peer reqLine (some req) o
+      if o.keep then connLoop env port peer c rest false else closeConn c
+    | .refused code =>
+      let o ← sendErrorPage env c (req.method == b!"HEAD") code
+      accessLog env peer reqLine (some req) o
+      closeConn c
+    | .gone => closeConn c
   | .bad code hs he =>
     let o ← sendErrorPage env c false code
     accessLog env peer (firstLine (buf.extract hs he)) none o

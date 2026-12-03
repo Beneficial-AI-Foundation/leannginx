@@ -3,13 +3,16 @@ import LeanNginx.Uri
 # HTTP/1.x request heads (RFC 9112)
 
 `parseRequest` turns the bytes before the blank line into a `Request` or an HTTP status code
-to answer with (400, 411, 414, 505). It is deliberately strict where laxness causes
+to answer with (400, 414, 501, 505). It is deliberately strict where laxness causes
 request smuggling or header injection:
 
 * field names must be tokens (so `Name :` and obs-folded lines are rejected),
 * field values contain no NUL, CR, LF or other controls except HTAB,
-* `Transfer-Encoding` is never accepted (411), so a body is framed only by `Content-Length`,
-  and every `Content-Length` value must agree,
+* a body is framed by `Content-Length` (every value must agree) or, on HTTP/1.1, by
+  `Transfer-Encoding: chunked` alone (`bodyFraming`): `Transfer-Encoding` on HTTP/1.0 is 400,
+  together with `Content-Length` 400, chunked not the final coding (or applied twice) 400, another
+  coding before chunked 501 (not implemented). The chunked body itself is decoded by
+  `LeanNginx/Chunked.lean`,
 * HTTP/1.1 needs a `Host` field; it is taken from the absolute-form target or the `Host` header.
 
 The first three are stated for all inputs in `Spec.lean`; the Host rules are pinned by vectors
@@ -125,6 +128,9 @@ structure Request where
   /-- Validated, lower-cased host without port (from the target or the `Host` header). -/
   host : Option Bytes
   contentLength : Nat
+  /-- The body is framed by `Transfer-Encoding: chunked` (then `contentLength` is 0 and there is
+  no `Content-Length` field). -/
+  chunked : Bool := false
   deriving Repr, Inhabited, DecidableEq
 
 /-- `HTTP/1.0` → 0, `HTTP/1.1` → 1; `HTTP/1.2` … `HTTP/1.9` are handled as 1.1 (RFC 9110 §2.5: a
@@ -162,6 +168,27 @@ def parseContentLength (hs : List (Bytes × Bytes)) : Except Nat Nat :=
     | none => .error 400
     | some n => if vs.all (· == v) then .ok n else .error 400
 
+/-- The transfer codings a request lists, in order: every `Transfer-Encoding` field split at
+commas, each element trimmed and lower-cased, empty elements dropped (RFC 9110 §5.6.1). -/
+def teCodings (hs : List (Bytes × Bytes)) : List Bytes :=
+  (((headerVals hs b!"transfer-encoding").flatMap (splitOnByte 44)).map
+    (fun t => lowerB (trimWS t))).filter (fun t => !t.isEmpty)
+
+/-- How the body of a request is framed: `.ok false` by `Content-Length` (or empty), `.ok true` by
+`Transfer-Encoding: chunked`. RFC 9112 §6.1/§6.3 and nginx: `Transfer-Encoding` in an HTTP/1.0
+request is 400; with `Content-Length` too it is 400; chunked must be the final coding and applied
+once, else the length cannot be determined (400); a coding before chunked is one this server does
+not implement (501). Every refusal closes the connection (`closesStream`). -/
+def bodyFraming (minor : Nat) (hs : List (Bytes × Bytes)) : Except Nat Bool :=
+  if (headerVals hs b!"transfer-encoding").isEmpty then .ok false
+  else if minor == 0 then .error 400
+  else if !(headerVals hs b!"content-length").isEmpty then .error 400
+  else
+    let cs := teCodings hs
+    if cs == [b!"chunked"] then .ok true
+    else if cs.getLast? == some b!"chunked" && !cs.dropLast.contains b!"chunked" then .error 501
+    else .error 400
+
 def parseHost (minor : Nat) (fromTarget : Option Bytes) (hs : List (Bytes × Bytes)) :
     Except Nat (Option Bytes) :=
   match headerVals hs b!"host" with
@@ -194,7 +221,9 @@ def parseRequest (head : Bytes) : Except Nat Request :=
       match parseFields rest with
       | none => .error 400
       | some fields =>
-      if !(headerVals fields b!"transfer-encoding").isEmpty then .error 411 else
+      match bodyFraming minor fields with
+      | .error e => .error e
+      | .ok chunked =>
       if !singletonsOk fields then .error 400 else
       match parseContentLength fields with
       | .error e => .error e
@@ -204,7 +233,7 @@ def parseRequest (head : Bytes) : Except Nat Request :=
       | .ok host =>
       if hostOk' host then
         .ok { method := m, target := t, path, query, minor, headers := fields, host,
-              contentLength := cl }
+              contentLength := cl, chunked }
       else .error 400
     | _ => .error 400
 

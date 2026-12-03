@@ -335,22 +335,25 @@ theorem frame_ready (buf : ByteArray) (k mb : Nat) (req : Request) (hs he bs be 
         · simp at h
         · split at h
           · simp at h
-          · rename_i hcl hsz
-            simp only [Frame.ready.injEq] at h
-            obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
-            have hsize : buf.size = l.length := size_eq buf
-            have hs1 : skipNL buf 0 ≤ he' := by omega
-            refine ⟨list_split5 l _ _ _ _ hs1 (Nat.le_of_lt hb.1) (Nat.le_add_right _ _),
-              take_all_nl buf _ (fun j hj => hsk.2.2 j (Nat.zero_le _) hj), headEndAt_sep buf _ _ h3,
-              ?_, ?_, by omega, by omega, h4⟩
-            · rw [← hp, ByteArray.data_extract, Array.toList_extract]
-            · rw [List.extract_eq_take_drop, List.length_take, List.length_drop]; omega
+          · split at h
+            · simp at h
+            · rename_i hcl hsz
+              simp only [Frame.ready.injEq] at h
+              obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
+              have hsize : buf.size = l.length := size_eq buf
+              have hs1 : skipNL buf 0 ≤ he' := by omega
+              refine ⟨list_split5 l _ _ _ _ hs1 (Nat.le_of_lt hb.1) (Nat.le_add_right _ _),
+                take_all_nl buf _ (fun j hj => hsk.2.2 j (Nat.zero_le _) hj), headEndAt_sep buf _ _ h3,
+                ?_, ?_, by omega, by omega, h4⟩
+              · rw [← hp, ByteArray.data_extract, Array.toList_extract]
+              · rw [List.extract_eq_take_drop, List.length_take, List.length_drop]; omega
 
 /-- **Every other verdict reads nothing and keeps nothing.** A head that is too large (431), does
 not parse (its status), or announces a body over the limit (413) is answered and the connection
 is closed: the shell sends `rejectCode` with `Connection: close` (`sendErrorPage`), and
-`keepAfter` could not keep it open for those statuses either (they are in `closesStream`, except
-`parseRequest`'s 411, which the shell closes on unconditionally). -/
+`keepAfter` could not keep it open for those statuses either (they are in `closesStream`, as are
+all of `parseRequest`'s statuses: 400, 414, 501, 505). A chunked body (`.chunked`) is not a
+refusal: it is read with `chunkFeed` (`SpecChunked`). -/
 theorem frame_reject (buf : ByteArray) (k mb : Nat) (code : Nat)
     (h : (frame buf k mb).rejectCode = some code) :
     code = 431 ∨ code = 413 ∨ ∃ hs he, frame buf k mb = .bad code hs he ∧
@@ -369,8 +372,10 @@ theorem frame_reject (buf : ByteArray) (k mb : Nat) (code : Nat)
         refine Or.inr (Or.inr ⟨_, _, rfl, ?_⟩)
         rw [← hp, ByteArray.data_extract, Array.toList_extract]
       · split
-        · simp [Frame.rejectCode]; omega
-        · split <;> simp [Frame.rejectCode]
+        · simp [Frame.rejectCode]
+        · split
+          · simp [Frame.rejectCode]; omega
+          · split <;> simp [Frame.rejectCode]
 
 /-- **Incremental scanning finds the same request.** The shell keeps the `scanned` position of a
 `needHead` verdict and, after the next read, scans only from there (no quadratic rescan). As long
@@ -416,7 +421,9 @@ theorem frame_needHead_append (buf d : ByteArray) (k mb k' : Nat) (hk : Proofs.N
       · simp at h
       · split at h
         · simp at h
-        · split at h <;> simp at h
+        · split at h
+          · simp at h
+          · split at h <;> simp at h
 
 /-- The shell starts framing every request at position 0, where the incremental-scan invariant
 holds trivially. -/
@@ -680,11 +687,13 @@ theorem upstreamVerdict_final (head : Bytes) (code : Nat) (hs : List (Bytes × B
     · simp at h
     · rename_i hc
       split at h
-      · rename_i fr' hfr
-        simp only [UpVerdict.final.injEq] at h
-        obtain ⟨rfl, rfl, rfl⟩ := h
-        exact ⟨by omega, (parseUpstreamHead_spec head _ _ hp).2.1, hfr, _, hp, rfl⟩
       · simp at h
+      · split at h
+        · rename_i fr' hfr
+          simp only [UpVerdict.final.injEq] at h
+          obtain ⟨rfl, rfl, rfl⟩ := h
+          exact ⟨by omega, (parseUpstreamHead_spec head _ _ hp).2.1, hfr, _, hp, rfl⟩
+        · simp at h
 
 /-- **Chunked decoding is exact** (RFC 9112 §7.1). Feeding the chunked encoding of any list of
 well-formed chunks (hex size of at most 16 digits equal to the data length), the last chunk `0`
@@ -726,13 +735,15 @@ theorem vector_proxy_fields :
   decide +kernel
 
 /-- Upstream head vectors: a 1xx is interim; conflicting `Content-Length` values and
-`Transfer-Encoding` with `Content-Length` are refused; `HTTP/2` is refused. -/
+`Transfer-Encoding` with `Content-Length` are refused; `HTTP/2` is refused; `Transfer-Encoding`
+in an HTTP/1.0 response is refused (RFC 9112 §6.1), in an HTTP/1.1 response it is decoded. -/
 theorem vector_upstream_heads :
     upstreamVerdict b!"HTTP/1.1 100 Continue" = .interim ∧
     upstreamVerdict b!"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2" = .bad ∧
     upstreamVerdict b!"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked" = .bad ∧
     upstreamVerdict b!"HTTP/2 200 OK" = .bad ∧
-    upstreamVerdict b!"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked" =
+    upstreamVerdict b!"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked" = .bad ∧
+    upstreamVerdict b!"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked" =
       .final 200 [(b!"transfer-encoding", b!"chunked")] .chunked := by
   decide +kernel
 

@@ -1,5 +1,6 @@
 import LeanNginx.Auth
 import LeanNginx.Response
+import LeanNginx.Chunked
 /-!
 # Serving a request (pure)
 
@@ -14,7 +15,7 @@ What the IO shell (`Main.lean`) used to decide itself, as pure functions with sp
 * Redirects: the `Location` is sent as routing produced it (a relative path, or the configured
   text), never built from the request's `Host` (issue #8).
 * `frame`: where a request ends in the receive buffer (head, `Content-Length` body, the next
-  request), and `keepAfter`/`connHeader`: whether the connection stays open, and the
+  request; a chunked body is handed to `chunkFeed`, `LeanNginx/Chunked.lean`), and `keepAfter`/`connHeader`: whether the connection stays open, and the
   `Connection` header that says so.
 * `logEscape`, `accessLine`, `cycleLogLine`: log lines that cannot be forged by request bytes.
 -/
@@ -95,11 +96,15 @@ inductive Frame where
   /-- A whole request: the head is `[headStart, headEnd)`, the body `[bodyStart, bodyEnd)`, and
   the next request starts at `bodyEnd`. -/
   | ready (req : Request) (headStart headEnd bodyStart bodyEnd : Nat)
+  /-- The head `[headStart, headEnd)` of a request whose body is chunked (`req.chunked`): the body
+  starts at `bodyStart` and is read with `chunkFeed` (from `ChunkSt.start`, under the same limit);
+  the next request starts where it says the body ends. -/
+  | chunked (req : Request) (headStart headEnd bodyStart : Nat)
   deriving Inhabited
 
 /-- Frame the buffer: skip leading empty lines, find the first empty line at or after
-`scanFrom`, parse the head, and frame the body by `Content-Length` (the only framing
-`parseRequest` accepts). -/
+`scanFrom`, parse the head, and frame the body by `Content-Length`, or hand a chunked body to
+`chunkFeed` (`.chunked`). -/
 def frame (buf : ByteArray) (scanFrom maxBody : Nat) : Frame :=
   let s := skipNL buf 0
   match findHeadEndFrom buf (max s scanFrom) with
@@ -109,7 +114,8 @@ def frame (buf : ByteArray) (scanFrom maxBody : Nat) : Frame :=
     else match parseRequest (buf.extract s he).data.toList with
       | .error code => .bad code s he
       | .ok req =>
-        if req.contentLength > maxBody then .tooBig req
+        if req.chunked then .chunked req s he bs
+        else if req.contentLength > maxBody then .tooBig req
         else if buf.size < bs + req.contentLength then .needBody req bs
         else .ready req s he bs (bs + req.contentLength)
 

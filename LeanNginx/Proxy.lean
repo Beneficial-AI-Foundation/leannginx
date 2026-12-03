@@ -111,7 +111,7 @@ inductive UpVerdict where
   | interim
   /-- The final response: status (200–599), fields, body framing. -/
   | final (code : Nat) (hs : List (Bytes × Bytes)) (fr : UpFrame)
-  /-- Unparseable, or framed ambiguously: 502. -/
+  /-- Unparseable, framed ambiguously, or an HTTP/1.0 response with `Transfer-Encoding`: 502. -/
   | bad
   deriving DecidableEq
 
@@ -120,6 +120,8 @@ def upstreamVerdict (head : Bytes) : UpVerdict :=
   | none => .bad
   | some (code, hs) =>
     if code < 200 then .interim
+    -- RFC 9112 §6.1: an HTTP/1.0 message with Transfer-Encoding has faulty framing (nginx: 502)
+    else if isPrefixB b!"HTTP/1.0" head && !(headerVals hs b!"transfer-encoding").isEmpty then .bad
     else match upstreamFraming code hs with
       | some fr => .final code hs fr
       | none => .bad
