@@ -125,7 +125,7 @@ theorem vector_closed_world :
     elabOk b!"http { sendfile on { allow all; } }" = false ∧
     elabOk b!"http { server { location / { allow 10.0.0.0/8; deny all; } } }" = false ∧
     elabOk b!"http { server { location / { satisfy any; } } }" = false ∧
-    elabOk b!"http { server { location / { proxy_set_header X-Forwarded-For $remote_addr; } } }" = false ∧
+    elabOk b!"http { server { location / { proxy_hide_header X-Secret; } } }" = false ∧
     elabOk b!"http { charset utf-8; sendfile on; }" = true := by
   decide +kernel
 
@@ -249,7 +249,7 @@ implement. Accepting any of them silently would leave a hole the operator believ
 def securityNames : List Bytes :=
   [b!"allow", b!"deny", b!"satisfy", b!"limit_except", b!"internal", b!"if", b!"rewrite",
    b!"set", b!"ssl_verify_client", b!"ssl_client_certificate", b!"ssl_verify_depth", b!"ssl_crl",
-   b!"proxy_set_header", b!"proxy_hide_header", b!"proxy_pass_header", b!"proxy_ssl_verify",
+   b!"proxy_hide_header", b!"proxy_pass_header", b!"proxy_ssl_verify",
    b!"auth_request", b!"auth_jwt", b!"limit_req", b!"limit_conn", b!"limit_rate",
    b!"valid_referers", b!"secure_link", b!"set_real_ip_from", b!"real_ip_header", b!"add_trailer",
    b!"more_set_headers", b!"more_clear_headers", b!"user", b!"include", b!"map", b!"geo", b!"upstream", b!"disable_symlinks"]
@@ -500,7 +500,7 @@ theorem elabConfig_closed_world (ds : List Directive) (cfg : Config) (w : List S
     exact elabLocation_closed ld l hl
 
 /-- **No access-control directive is ever silently ignored**: a configuration with `allow`,
-`deny`, `satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`, `proxy_set_header`, …
+`deny`, `satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`, `proxy_hide_header`, …
 (`securityNames`, `securityRejected`) in any `location` of any `server` of its `http` block is
 refused by `nginx -t`. -/
 theorem elabConfig_rejects_security_in_location (ds : List Directive) (hd : Directive)

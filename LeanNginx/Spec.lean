@@ -676,7 +676,7 @@ theorem tryFiles_uri_serves_request_file (h : HttpConf) (sv : Server) (req : Req
     · simp only [hl] at hst
       split at hst
       · subst hst; exact absurd hrun (retAction_ne_file _ _ _ _ _)
-      · subst hst; split at hrun <;> simp [Step.run] at hrun
+      · subst hst; split at hrun <;> (try split at hrun) <;> simp [Step.run] at hrun
       · split at hst
         · subst hst; simp [Step.run] at hrun
         · simp only [htf] at hst
@@ -1492,6 +1492,8 @@ theorem route_proxy_target (h : HttpConf) (sv : Server) (req : Request) (v : Var
     · exact absurd hr (by unfold retAction; split <;> (try split) <;> simp [Step.run])
     · split at hr
       · simp [Step.run] at hr
+      split at hr
+      · simp [Step.run] at hr
       · rename_i hamb
         simp only [Step.run, Action.proxy.injEq] at hr
         obtain ⟨rfl, rfl⟩ := hr
@@ -1555,6 +1557,8 @@ theorem route_proxy_target_clean (h : HttpConf) (sv : Server) (req : Request) (v
     split at hr
     · exact absurd hr (by unfold retAction; split <;> (try split) <;> simp [Step.run])
     · split at hr
+      · simp [Step.run] at hr
+      split at hr
       · simp [Step.run] at hr
       · simp only [Step.run, Action.proxy.injEq] at hr
         obtain ⟨rfl, rfl⟩ := hr

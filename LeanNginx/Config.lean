@@ -163,6 +163,9 @@ structure Settings where
   authBasic : Option (Option Bytes) := none
   /-- `auth_basic_user_file`, relative to the configuration directory. -/
   authUserFile : Option Bytes := none
+  /-- `proxy_set_header name value` entries of this level, in text order (values unexpanded). As in
+  nginx, a level with any `proxy_set_header` replaces the outer level's list entirely. -/
+  proxyHeaders : Option (List (Bytes × Bytes)) := none
   deriving Repr, Inhabited, DecidableEq
 
 def Settings.merge (child parent : Settings) : Settings where
@@ -182,6 +185,7 @@ def Settings.merge (child parent : Settings) : Settings where
   gzipVary := child.gzipVary <|> parent.gzipVary
   authBasic := child.authBasic <|> parent.authBasic
   authUserFile := child.authUserFile <|> parent.authUserFile
+  proxyHeaders := child.proxyHeaders <|> parent.proxyHeaders
 
 structure Location where
   kind : LocKind
@@ -377,9 +381,7 @@ def ignoredDirectives : List Bytes :=
 asked for. These fail `nginx -t` with an explanation, so the operator is never left trusting a
 defence that is not in effect (a stock nginx honours each of these). -/
 def securityRejected : List (Bytes × String) :=
-  [(b!"proxy_set_header",
-      "leannginx does not rewrite upstream request headers, so a rule meant to sanitize a client-controlled header (e.g. clearing X-Forwarded-For or Authorization before the backend sees it) would do nothing. Remove it, or do not proxy with leannginx."),
-   (b!"user",
+  [(b!"user",
       "leannginx does not drop privileges, so running it as root to bind ports 80/443 would stay root. Run it as a non-root user instead.")]
 
 /-- The block a directive appears in. -/
@@ -397,6 +399,7 @@ inductive Known where
   | gzip | gzipVary | gzipTypes | gzipMinLength | gzipCompLevel
   | authBasic | authBasicUserFile
   | sslCertificate | sslCertificateKey | clientMaxBodySize
+  | proxySetHeader
   | alias | tryFiles | proxyPass
   | ret
   | listen | serverName | location
@@ -414,7 +417,8 @@ def Known.name : Known → Bytes
   | .gzipCompLevel => b!"gzip_comp_level" | .authBasic => b!"auth_basic"
   | .authBasicUserFile => b!"auth_basic_user_file" | .sslCertificate => b!"ssl_certificate"
   | .sslCertificateKey => b!"ssl_certificate_key"
-  | .clientMaxBodySize => b!"client_max_body_size" | .alias => b!"alias"
+  | .clientMaxBodySize => b!"client_max_body_size" | .proxySetHeader => b!"proxy_set_header"
+  | .alias => b!"alias"
   | .tryFiles => b!"try_files" | .proxyPass => b!"proxy_pass" | .ret => b!"return"
   | .listen => b!"listen" | .serverName => b!"server_name" | .location => b!"location"
   | .server => b!"server" | .types => b!"types" | .accessLog => b!"access_log"
@@ -428,7 +432,8 @@ def Known.name : Known → Bytes
 def Known.all : List Known :=
   [.root, .index, .autoindex, .addHeader, .errorPage, .defaultType, .gzip, .gzipVary,
    .gzipTypes, .gzipMinLength, .gzipCompLevel, .authBasic, .authBasicUserFile,
-   .sslCertificate, .sslCertificateKey, .clientMaxBodySize, .alias, .tryFiles, .proxyPass,
+   .sslCertificate, .sslCertificateKey, .clientMaxBodySize, .proxySetHeader, .alias, .tryFiles,
+   .proxyPass,
    .ret, .listen, .serverName, .location, .server, .types, .accessLog, .keepaliveTimeout,
    .serverTokens, .http, .events, .workerProcesses, .errorLog, .workerConnections, .use,
    .multiAccept, .acceptMutex, .acceptMutexDelay, .workerAioRequests]
@@ -439,7 +444,7 @@ def Known.ofName (n : Bytes) : Option Known := Known.all.find? (·.name == n)
 def Known.isSetting : Known → Bool
   | .root | .index | .autoindex | .addHeader | .errorPage | .defaultType | .gzip | .gzipVary
   | .gzipTypes | .gzipMinLength | .gzipCompLevel | .authBasic | .authBasicUserFile
-  | .sslCertificate | .sslCertificateKey | .clientMaxBodySize => true
+  | .sslCertificate | .sslCertificateKey | .clientMaxBodySize | .proxySetHeader => true
   | _ => false
 
 /-- The blocks a directive may appear in. `client_max_body_size` is enforced only at `http`
@@ -447,7 +452,8 @@ level (the shell checks the request body against the `http` value), so it is ref
 TLS certificates belong to servers, not locations. -/
 def Known.ctxs : Known → List Ctx
   | .root | .index | .autoindex | .addHeader | .errorPage | .defaultType | .gzip | .gzipVary
-  | .gzipTypes | .gzipMinLength | .gzipCompLevel | .authBasic | .authBasicUserFile =>
+  | .gzipTypes | .gzipMinLength | .gzipCompLevel | .authBasic | .authBasicUserFile
+  | .proxySetHeader =>
     [.http, .server, .location]
   | .sslCertificate | .sslCertificateKey => [.http, .server]
   | .clientMaxBodySize => [.http]
@@ -538,6 +544,55 @@ def headerArgs (d : Directive) : Except String (Bytes × Bytes) := do
     throw s!"the \"{toStr flag}\" parameter of \"add_header\" is not supported: leannginx applies add_header only to 2xx/3xx responses, so headers would be silently missing on error responses. Use the two-argument form."
   | _ => throw "invalid number of arguments in \"add_header\" directive"
 
+/-- Fields `proxy_set_header` may not set: the proxy frames the upstream request itself
+(`Content-Length`, `Transfer-Encoding`, `Expect`: the body is already read), owns the connection
+(`Connection` and the hop-by-hop fields of RFC 9110 §7.6.1: `Keep-Alive`, `Proxy-Connection`,
+`TE`, `Trailer`, `Upgrade`), and manages `Via` (loop detection, RFC 9110 §7.6.3) and
+`Max-Forwards` (RFC 9110 §7.6.2). The proxy layer drops such entries too (`usableSets`). -/
+def proxySetRefused : List Bytes :=
+  [b!"content-length", b!"transfer-encoding", b!"connection", b!"upgrade", b!"keep-alive", b!"te",
+   b!"trailer", b!"proxy-connection", b!"expect", b!"via", b!"max-forwards"]
+
+/-- Variables a `proxy_set_header` value may use: the routing variables (`Vars.lookup`), the
+proxy's own (`$proxy_host`, `$proxy_port`, `$proxy_add_x_forwarded_for`) and `$http_<name>`. -/
+def proxyVarKnown (n : Bytes) : Bool :=
+  [b!"uri", b!"document_uri", b!"request_uri", b!"args", b!"query_string", b!"is_args", b!"host",
+   b!"server_name", b!"request_method", b!"remote_addr", b!"server_port", b!"scheme",
+   b!"proxy_host", b!"proxy_port", b!"proxy_add_x_forwarded_for"].contains n ||
+  (isPrefixB b!"http_" n && n.length > 5)
+
+def isVarByte (c : UInt8) : Bool := isAlpha c || isDigit c || c == 95
+
+/-- The variable names a value refers to (`$name`, `${name}`), in order. -/
+def varRefs : Nat → Bytes → List Bytes
+  | 0, _ => []
+  | _, [] => []
+  | fuel + 1, 36 :: 123 :: rest =>
+    let n := rest.takeWhile isVarByte
+    n :: varRefs fuel (rest.drop n.length)
+  | fuel + 1, 36 :: rest =>
+    let n := rest.takeWhile isVarByte
+    (if n.isEmpty then [] else [n]) ++ varRefs fuel (rest.drop n.length)
+  | fuel + 1, _ :: rest => varRefs fuel rest
+
+/-- The arguments of `proxy_set_header name value`: a token name that is not refused
+(`proxySetRefused`) and not already set in this block, a value of legal field bytes whose
+variables are all known (nginx refuses unknown variables too). An empty value means the field is
+not sent. -/
+def proxySetArgs (d : Directive) (cur : List (Bytes × Bytes)) : Except String (Bytes × Bytes) := do
+  needArgs d 2 2; noBlock d
+  match d.args with
+  | [n, v] =>
+    if !(isToken n && validValue v) then throw "invalid header in \"proxy_set_header\" directive"
+    else if proxySetRefused.contains (lowerB n) then
+      throw s!"\"proxy_set_header {toStr n}\" is not allowed: the proxy sets this field itself (it frames the upstream request, owns the connection, and uses Via and Max-Forwards against forwarding loops), so a configured value would make the request ambiguous or disable loop protection"
+    else if cur.any (fun e => lowerB e.1 == lowerB n) then
+      throw s!"\"proxy_set_header {toStr n}\" is duplicate"
+    else match (varRefs (v.length + 1) v).find? (fun x => !proxyVarKnown x) with
+      | some x => throw s!"unknown \"{toStr x}\" variable in \"proxy_set_header\" (or not supported by leannginx)"
+      | none => pure (n, v)
+  | _ => throw "invalid number of arguments in \"proxy_set_header\" directive"
+
 /-- A size argument (`10k`, `1m`). -/
 def sizeArg (d : Directive) : Except String Nat := do
   let a ← oneArg d
@@ -601,6 +656,9 @@ def elabSetting (k : Known) (d : Directive) (s : Settings) : Except String Setti
     let a ← oneArg d; let v ← setOnce d s.authUserFile a; pure { s with authUserFile := v }
   | .clientMaxBodySize => do
     let n ← sizeArg d; let v ← setOnce d s.maxBody n; pure { s with maxBody := v }
+  | .proxySetHeader => do
+    let e ← proxySetArgs d (s.proxyHeaders.getD [])
+    pure { s with proxyHeaders := some (s.proxyHeaders.getD [] ++ [e]) }
   | _ => .error s!"\"{toStr d.name}\" is not a settings directive"
 
 /-- `try_files … =code`: the code must be written out (no variables) and be a status an error
@@ -723,10 +781,54 @@ def blockBody (d : Directive) : Except String (List Directive) :=
     | some b => .ok b
     | none => .error s!"directive \"{toStr d.name}\" has no opening \"\{\""
 
+/-- A server without `listen` listens on port 80 on every address (nginx's default). -/
+def withDefaultListen (sv : Server) : Server :=
+  if sv.listens.isEmpty then { sv with listens := [{ addr := none, port := 80, default := false }] } else sv
+
+/-- A host name or address as compared for loop detection: lower case, `localhost` as
+`127.0.0.1`. -/
+def loopHostNorm (h : String) : Bytes :=
+  let b := lowerB (ofStr h)
+  if b == b!"localhost" || b == b!"localhost." then b!"127.0.0.1" else b
+
+/-- An address that reaches this machine whatever interface it is bound to: 127.0.0.0/8, `::1`,
+and the "any" addresses `0.0.0.0` and `::` (connecting to them reaches the local host). -/
+def loopbackHost (h : String) : Bool :=
+  let b := loopHostNorm h
+  isPrefixB b!"127." b || b == b!"::1" || b == b!"0:0:0:0:0:0:0:1" || b == b!"0.0.0.0" ||
+  b == b!"::" || b == b!"0:0:0:0:0:0:0:0"
+
+/-- Does `proxy_pass` to `up` reach listener `l` of the same server? Same port, and the host is
+the listener's own address, or a loopback/any address when the listener is on every address
+(no address, `0.0.0.0` or `::`). A host name that only resolves to this machine at run time
+cannot be seen here; the `Via` check catches that loop at run time (`proxyPlan`). -/
+def proxyHitsListen (up : Upstream) (l : Listen) : Bool :=
+  l.port == up.port &&
+  match l.addr with
+  | none => loopbackHost up.host
+  | some a =>
+    loopHostNorm a == loopHostNorm up.host ||
+    ((loopHostNorm a == b!"0.0.0.0" || loopHostNorm a == b!"::") && loopbackHost up.host)
+
+/-- The first location whose `proxy_pass` reaches one of the server's own listeners. -/
+def selfProxy (sv : Server) : Option (Location × Upstream × Listen) :=
+  sv.locations.findSome? fun loc => loc.proxy.bind fun up =>
+    (sv.listens.find? (proxyHitsListen up)).map fun l => (loc, up, l)
+
+/-- `nginx -t` refuses a `proxy_pass` that points back at the server it is in (RFC 9110 §7.6: an
+intermediary must not forward a message to itself unless protected from a loop). -/
+def checkSelfProxy (sv : Server) : Except String Unit :=
+  match selfProxy sv with
+  | some (loc, up, l) =>
+    let at_ := match l.addr with | some a => a | none => "*"
+    .error s!"\"proxy_pass http://{up.host}:{up.port}\" in location \"{toStr loc.uri}\" points back at this server (it listens on {at_}:{l.port}): every request would be forwarded to itself until connections run out (RFC 9110 §7.6). Point \"proxy_pass\" at the backend's own address and port"
+  | none => .ok ()
+
 def elabServer (d : Directive) : Except String Server := do
   let body ← blockBody d
   let sv ← foldBody serverStep {} body
-  pure (if sv.listens.isEmpty then { sv with listens := [{ addr := none, port := 80, default := false }] } else sv)
+  checkSelfProxy (withDefaultListen sv)
+  pure (withDefaultListen sv)
 
 /-- `types { type ext…; }` entries in text order, as (extension, type). -/
 def typesEntries : List Directive → Except String (List (Bytes × Bytes))
