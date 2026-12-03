@@ -1,0 +1,58 @@
+# How leannginx is built for a release. VeriLib reads this file from the tagged commit, builds
+# the app on its own machines, offline and twice per platform (outputs must match), and
+# signs the result. It says WHAT is needed, never where to get it: no URLs.
+#
+# Every build checks every proof (lake build, including Drepper's SHA-256-crypt vector: about
+# 3 GB of memory), runs the axiom audit of specs.csv, builds the lnginx binary from CODE only and
+# packs it with the default site (conf/, html/) it serves from its prefix.
+
+[app]
+slug = "leannginx"
+lean_toolchain = "leanprover/lean4:v4.35.0"   # must equal SRC/LEAN/lean-toolchain
+platform = "linux/amd64"
+output = "LeanNginx-linux-x86_64.tar.gz"
+reproducible = true
+
+[build]
+system_packages = ["gcc", "python3"]       # Debian 12 package names (gcc: lean-zip-common's C shim)
+steps = [
+  "sh SRC/packaging/linux/build-release.sh /opt/lean /deps /out/LeanNginx-linux-x86_64.tar.gz",
+]
+
+# The Lean code the certificate is about.
+[lean]
+src_dir = "SRC/LEAN"
+modules = ["CODE.LeanNginx", "SPEC.LeanNginxSpec", "PROOF.LeanNginxProofs"]
+exe_root = "CODE.Main"
+
+# Lake dependencies at the revs in SRC/LEAN/lake-manifest.json: GitHub's archive of each commit.
+[[source]]
+name = "leantls"
+version = "4e8c4a3697157679c5924c07eca34a237cd62490"
+file = "leantls-4e8c4a3697157679c5924c07eca34a237cd62490.tar.gz"
+sha256 = "284ccdbe765a0d9d7970c793e97b116b0140acb5dc3e9ec57a8bca78880edef0"
+
+[[source]]
+name = "lean-zip"
+version = "2f7a63f38195bc667a926881b55d10c9f8a88eeb"
+file = "lean-zip-2f7a63f38195bc667a926881b55d10c9f8a88eeb.tar.gz"
+sha256 = "8f21efcf0bb7cc5ebbefccd8947b59b324a236ff331fc2d2a56715a86d162e64"
+
+# lean-zip's own dependency (kim-em/lean-zip-common; Lake package name zipCommon).
+[[source]]
+name = "zipCommon"
+version = "a9ffa91f53ff542c3ce96619d7b455d676e8ebc9"
+file = "lean-zip-common-a9ffa91f53ff542c3ce96619d7b455d676e8ebc9.tar.gz"
+sha256 = "656b54bb0ff186e98ec1e33c550744ed56508b7c5213b5177bc1fcbc42ae90c6"
+
+[platform.macos-arm64]
+platform = "darwin/arm64"
+os = "macOS 15 on Apple silicon"
+minimum_macos = "14.0"
+lean_toolchain = "leanprover/lean4:v4.35.0"
+tools = ["/usr/bin/clang", "/usr/bin/cc", "/usr/bin/python3", "/usr/bin/codesign", "/usr/bin/ditto"]
+sources = ["leantls", "lean-zip", "zipCommon"]
+output = "LeanNginx-macos-arm64.zip"
+reproducible = true
+signing = "ad hoc (codesign --sign -); VeriLib signs the release"
+steps = ["bash SRC/packaging/macos/release.sh /deps /out"]
