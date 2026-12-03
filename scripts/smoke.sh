@@ -8,6 +8,7 @@ BIN=${1:-.lake/build/bin/lnginx}
 PORT=18089
 UP=18090
 TLSPORT=18091
+LOOPPORT=18093
 TMP=$(mktemp -d)
 trap 'kill $SRV $UPS 2>/dev/null; rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/up" && echo "from upstream" > "$TMP/up/u.txt"
@@ -26,6 +27,11 @@ mkdir -p "$TMP/site/q" "$TMP/site/secret" "$TMP/ls"
 echo "games" > "$TMP/site/q/games.html"; echo "secret page" > "$TMP/site/secret/s.html"
 echo "custom 401" > "$TMP/site/e401.html"; echo "custom 405" > "$TMP/site/e405.html"
 touch "$TMP/ls/javascript:alert(1)"
+# allow/deny (server acl.test): files in every location's directory
+for d in open no closed mixed net net2 idx ep c403 c403b both; do mkdir -p "$TMP/acl/$d"; echo "$d page" > "$TMP/acl/$d/a.txt"; done
+echo "closed index" > "$TMP/acl/idx/index.html"; echo "closed error page" > "$TMP/acl/closed/e.html"
+echo "custom 403" > "$TMP/acl/open/e403.html"
+echo "from the future" > "$TMP/site/q/future.txt"; touch -t 203501010000 "$TMP/site/q/future.txt"
 python3 -I scripts/smoke_upstream.py $UP "$TMP/up" >/dev/null 2>&1 & UPS=$!
 cat > "$TMP/t.conf" <<CONF
 http {
@@ -44,7 +50,7 @@ http {
     location ~* \.(gif|jpe?g)$ { return 200 "regex\n"; }
     location ~ ^/redos/(a|aa|aaa|a?a?a?)+b$ { return 200 "redos\n"; }
     location ^~ /pics/ { return 200 "noregex\n"; }
-    location /gz/ { alias $TMP/; gzip on; gzip_types text/css; }
+    location /gz/ { alias $TMP/; gzip on; gzip_types text/css; gzip_vary on; }
     location /old/ { return 301 /; }
     location /private/ { alias $TMP/up/; auth_basic "smoke"; auth_basic_user_file $TMP/users; }
     location = /cat { root $TMP/site; try_files /q/\$args.html =404; }
@@ -52,11 +58,13 @@ http {
     location /secret/ { root $TMP/site; auth_basic "smoke"; auth_basic_user_file $TMP/users; }
     location /ls/ { alias $TMP/ls/; autoindex on; }
     location = /nocontent { return 204 "must not be sent"; }
+    location = /reset { return 205 "must not be sent"; }
     location = /sn { return 200 "\$server_name\n"; }
     location ~ ^/zz|\.bak$ { return 200 "alt\n"; }
     location /up2/ { proxy_pass http://127.0.0.1:$UP/; add_header X-Smoke proxied; }
     location /secret2/ { root $TMP/site; auth_basic "smoke2"; auth_basic_user_file $TMP/users; error_page 401 /e401.html; }
     location = /e401.html { root $TMP/site; }
+    location /secret3/ { root $TMP/site; auth_basic "smoke3\\\\"; auth_basic_user_file $TMP/users; }
     location /p405/ { root $TMP/site; error_page 405 /e405.html; }
     location = /e405.html { root $TMP/site; }
     location /cyc/ { try_files /nope \$uri; }
@@ -64,9 +72,37 @@ http {
     location ~ ^/admin\$ { return 200 "admin\n"; }
     location ~ ^/px/[[:digit:]]+\$ { return 200 "posix\n"; }
     location = /ru { return 200 "\$request_uri\n"; }
+    proxy_set_header X-Srv srv;
+    location /hdr/ {
+      proxy_pass http://127.0.0.1:$UP/;
+      proxy_set_header Authorization "";
+      proxy_set_header X-Real-IP \$remote_addr;
+      proxy_set_header Host \$host;
+      proxy_set_header X-Fwd \$proxy_add_x_forwarded_for;
+    }
+    location /loop/ { proxy_pass http://127.0.0.1:$LOOPPORT; }
     error_page 404 /404.html;
   }
+  server { listen 127.0.0.1:$LOOPPORT; location / { proxy_pass http://127.0.0.1:$PORT; } }
   server { listen 127.0.0.1:$PORT; server_name *.vhost.test; return 200 "vhost \$host\n"; }
+  server {
+    listen 127.0.0.1:$PORT; server_name acl.test; root $TMP/acl;
+    deny all;
+    location /open/ { allow 127.0.0.1; deny all; }
+    location /no/ { deny 127.0.0.1; allow all; }
+    location /closed/ { }
+    location /mixed/ { allow 10.0.0.0/8; allow ::1; }
+    location /net/ { allow 127.0.0.0/8; deny all; }
+    location /net2/ { allow 10.0.0.0/8; deny all; }
+    location = /tf { allow all; try_files /closed/\$args /open/a.txt; }
+    location /idx/ { allow all; }
+    location = /idx/index.html { }
+    location /ep/ { allow all; error_page 404 /closed/e.html; }
+    location /c403/ { error_page 403 /closed/e.html; }
+    location /c403b/ { error_page 403 /open/e403.html; }
+    location /both/ { deny 127.0.0.1; allow all; auth_basic "acl"; auth_basic_user_file $TMP/users; }
+    location = /ret { return 200 "return before access\n"; }
+  }
   server { listen 127.0.0.1:$PORT; server_name *.a.vhost.test; return 200 "deep\n"; }
   server {
     listen 127.0.0.1:$TLSPORT ssl; server_name localhost; root $(pwd)/html;
@@ -121,7 +157,7 @@ check "binary intact"      ok "$(curl -s $B/files/random.bin | cmp -s - html/fil
 check "proxy"              "from upstream" "$(curl -s $B/api/u.txt)"
 check "vhost wildcard"     "vhost www.vhost.test" "$(curl -s -H 'Host: www.vhost.test' $B/)"
 check "no Host 1.1"        400 "$(raw 'GET / HTTP/1.1\r\n\r\n')"
-check "CL+TE"              411 "$(raw 'POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n')"
+check "CL+TE"              400 "$(raw 'POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n')"
 check "space before colon" 400 "$(raw 'GET / HTTP/1.1\r\nHost : a\r\n\r\n')"
 check "HTTP/2.0"           505 "$(raw 'GET / HTTP/2.0\r\nHost: a\r\n\r\n')"
 check "pipelining"         2 "$(printf 'GET /health HTTP/1.1\r\nHost: a\r\n\r\nGET /health HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n' | nc -w 2 127.0.0.1 $PORT | grep -c '^HTTP/1.1 200')"
@@ -170,7 +206,7 @@ check "no 100 to HTTP/1.0"     0   "$(printf 'POST /files/hello.txt HTTP/1.0\r\n
 check "100 to HTTP/1.1"        1   "$(printf 'POST /files/hello.txt HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n' | nc -w 2 127.0.0.1 $PORT | grep -c '100 Continue')"
 # -t must reject security-relevant unsupported directives
 rejconf() { printf 'http{server{listen 127.0.0.1:%d;%s}}\n' "$PORT" "$1" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?; }
-check "reject proxy_set_header" 1 "$(rejconf 'proxy_set_header X-Forwarded-For "";')"
+check "accept proxy_set_header" 0 "$(rejconf 'proxy_set_header X-Forwarded-For "";')"
 check "reject user"            1 "$(printf 'user nginx;\nhttp{server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?)"
 check "reject add_header always" 1 "$(rejconf 'add_header X-Frame-Options DENY always;')"
 check "accept add_header (2-arg)" 0 "$(rejconf 'add_header X-Frame-Options DENY;')"
@@ -193,13 +229,19 @@ check "reject unknown regex escape" "1" "$("$BIN" -t -c "$TMP/bad3.conf" >/dev/n
 # Main.lean decisions moved into the pure layer (serveRequest, frame, proxy heads), 2026-11-30
 check "proxy chunked decoded"  "hello chunked" "$(curl -s $B/up2/chunked)"
 check "proxy chunked: no TE"   0 "$(curl -s -D - -o /dev/null $B/up2/chunked | grep -ci '^transfer-encoding')"
-check "proxy 1xx skipped"      "200 ok" "$(curl -s -w '%{http_code} ' -o "$TMP/o" $B/up2/interim; cat "$TMP/o")"
+check "proxy 1xx then final"   "200 ok" "$(curl -s -w '%{http_code} ' -o "$TMP/o" $B/up2/interim; cat "$TMP/o")"
 check "proxy conflicting CL"   502 "$(code $B/up2/dupcl)"
 check "proxy relays CL bytes"  "abc" "$(printf 'GET /up2/extra HTTP/1.0\r\nHost: a\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d')"
 check "proxy reset: one head"  1 "$(printf 'GET /up2/reset HTTP/1.1\r\nHost: a\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | grep -ac '^HTTP/1')"
 check "proxy add_header"       "proxied" "$(curl -s -D - -o /dev/null $B/up2/u.txt | tr -d '\r' | awk -F': ' 'tolower($1)=="x-smoke"{print $2}')"
 check "error_page 401"         "401 custom 401" "$(curl -s -w '%{http_code} ' -o "$TMP/o" $B/secret2/x; cat "$TMP/o")"
 check "error_page 401 challenge" 1 "$(curl -s -D - -o /dev/null $B/secret2/x | grep -ci '^www-authenticate: Basic realm="smoke2"')"
+# RFC 9110 §11.5: a realm ending in a backslash is sent as a quoted-pair, not as an escaped quote
+check "realm backslash quoted" 1 "$(curl -s -D - -o /dev/null $B/secret3/x | tr -d '\r' | grep -cF 'WWW-Authenticate: Basic realm="smoke3\\"')"
+# RFC 9110 §5.6.1.2: empty list elements in Connection are ignored; RFC 9112 §3.2.2: an https
+# target is accepted, but on a plain-HTTP connection it is misdirected (RFC 9110 §7.4: 421, R38)
+check "Connection empty elems" "close" "$(printf 'GET /health HTTP/1.1\r\nHost: a\r\nConnection: , ,close,\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | awk -F': ' 'tolower($1)=="connection"{print $2}')"
+check "https target plain 421" 421 "$(printf 'GET https://a/health HTTP/1.1\r\nHost: a\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | head -1 | cut -d' ' -f2)"
 R405=$(printf 'POST /p405/x HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r')
 check "error_page 405 Allow"   "405 1 1" "$(echo "$R405" | head -1 | cut -d' ' -f2) $(echo "$R405" | grep -c '^Allow: GET, HEAD$') $(echo "$R405" | grep -c 'custom 405')"
 check "redirect cycle 500"     500 "$(code "$B/cyc/a%0d%0aINJECTED")"
@@ -224,12 +266,115 @@ check "crypt rounds=1000 ok"   "from upstream" "$(curl -s -u 'r1000:the minimum 
 check "crypt rounds=10 refused" 401 "$(code -u 'r10:the minimum number is still observed' $B/private/u.txt)"
 check "reject duplicate location" 1 "$(rejconf 'location /a { } location /a { auth_basic x; }')"
 check "reject body size in location" 1 "$(rejconf 'location /a { client_max_body_size 1k; }')"
-check "reject allow/deny"      "1 1" "$(rejconf 'location /a { allow 127.0.0.1; }') $(rejconf 'location /a { deny all; }')"
+# allow/deny (ngx_http_access_module), 2026-12-03
+A="-H Host:acl.test"
+check "allow 127.0.0.1; deny all"  "200 open page" "$(curl -s $A -w '%{http_code} ' -o "$TMP/o" $B/open/a.txt; cat "$TMP/o")"
+check "deny 127.0.0.1"             403 "$(code $A $B/no/a.txt)"
+check "server deny all inherited"  403 "$(code $A $B/closed/a.txt)"
+check "location list replaces"     200 "$(code $A $B/mixed/a.txt)"
+check "CIDR 127.0.0.0/8 / 10.0.0.0/8" "200 403" "$(code $A $B/net/a.txt) $(code $A $B/net2/a.txt)"
+check "try_files into denied"      "403 403" "$(code $A "$B/tf?a.txt") $(code $A "$B/tf?nope.txt")"
+check "try_files own fallback"     "open page" "$(curl -s $A "$B/tf?../open/a.txt" 2>/dev/null; true)"
+check "index into denied"          403 "$(code $A $B/idx/)"
+check "error_page into denied"     "404 0" "$(curl -s $A -w '%{http_code} ' -o "$TMP/o" $B/ep/missing; grep -c 'closed error page' "$TMP/o")"
+check "403 error_page denied"      "403 0" "$(curl -s $A -w '%{http_code} ' -o "$TMP/o" $B/c403/a.txt; grep -c 'closed error page' "$TMP/o")"
+check "403 error_page"             "403 custom 403" "$(curl -s $A -w '%{http_code} ' -o "$TMP/o" $B/c403b/a.txt; cat "$TMP/o")"
+check "deny before auth_basic"     "403 403 0" "$(code $A $B/both/a.txt) $(code $A -u smoke:hunter2 $B/both/a.txt) $(curl -s $A -D - -o /dev/null $B/both/a.txt | grep -ci '^www-authenticate')"
+check "return before access"       "return before access" "$(curl -s $A $B/ret)"
+check "access: -t refuses bad CIDR" "1 1 1 1 1 1" "$(rejconf 'allow 10.0.0.0/33;') $(rejconf 'deny 300.1.1.1;') $(rejconf 'deny 1.2.3;') $(rejconf 'allow ::1/129;') $(rejconf 'allow 1:2:3:4:5:6:7:8:9;') $(rejconf 'deny 10.0.0.1 10.0.0.2;')"
+check "access: -t accepts forms"   0 "$(rejconf 'allow 2001:db8::/32; allow ::ffff:10.0.0.0/104; allow unix:; deny 192.168.0.0/16; deny all;')"
+check "access: host bits warn"     "0 1" "$(rejconf 'allow 10.1.2.3/8;') $(printf 'http{server{listen 127.0.0.1:%d;allow 10.1.2.3/8;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" 2>&1 | grep -c 'low address bits of 10.1.2.3/8')"
+check "access: not in main/limit_except" "1 1" "$(printf 'allow all;\nhttp{server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?) $(rejconf 'location /a { limit_except GET { deny all; } }')"
+# proxy manners and proxy_set_header (WS2, 2026-12-03)
+rejloop() { printf 'http{server{listen 127.0.0.1:%d;location / {proxy_pass %s;}}}\n' "$PORT" "$1" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" 2>&1; }
+check "reject self proxy_pass" "1 1" "$(rejloop http://127.0.0.1:$PORT/ >/dev/null; echo $?) $(rejloop http://localhost:$PORT | grep -c 'points back at this server')"
+check "accept proxy to other port" 0 "$(rejloop http://127.0.0.1:$UP/ >/dev/null; echo $?)"
+check "runtime loop is 508"    508 "$(code --max-time 10 $B/loop/x)"
+check "upstream sees Via"      1 "$(curl -s $B/up2/echo-headers | grep -c '^via: 1.1 lnginx-[0-9a-f]\{16\}$')"
+check "client Via kept, ours last" "via: 1.0 front|via: 1.1 lnginx-" "$(curl -s -H 'Via: 1.0 front' $B/up2/echo-headers | grep '^via:' | cut -c1-16 | tr '\n' '|' | sed 's/|$//')"
+check "no Via to the client"   0 "$(curl -s -D - -o /dev/null $B/up2/u.txt | grep -ci '^via:')"
+H=$(curl -s -u smoke:hunter2 -H 'X-Real-IP: 6.6.6.6' -H 'X-Forwarded-For: 1.2.3.4' -H 'Host: myhost.test' $B/hdr/echo-headers)
+check "set Authorization \"\" strips" 0 "$(echo "$H" | grep -c '^authorization:')"
+check "set X-Real-IP remote_addr" "x-real-ip: 127.0.0.1" "$(echo "$H" | grep '^x-real-ip:')"
+check "set Host \$host"        "host: myhost.test" "$(echo "$H" | grep '^host:')"
+check "proxy_add_x_forwarded_for" "x-fwd: 1.2.3.4, 127.0.0.1" "$(echo "$H" | grep '^x-fwd:')"
+check "set list replaces outer" "0 1" "$(echo "$H" | grep -c '^x-srv:') $(curl -s $B/up2/echo-headers | grep -c '^x-srv: srv$')"
+check "default Host upstream"  "host: 127.0.0.1:$UP" "$(curl -s $B/up2/echo-headers | grep '^host:')"
+check "reject set framing/conn/Via" "1 1 1" "$(rejconf 'location /a { proxy_set_header Content-Length 1; }') $(rejconf 'proxy_set_header Connection keep-alive;') $(rejconf 'proxy_set_header Via x;')"
+check "reject set unknown var" 1 "$(rejconf 'proxy_set_header X-A \$nope;')"
+check "OPTIONS Max-Forwards 0" "200 0" "$(curl -s -X OPTIONS -H 'Max-Forwards: 0' -w '%{http_code} ' -o "$TMP/o" $B/up2/echo-headers; wc -c < "$TMP/o" | tr -d ' ')"
+check "OPTIONS Max-Forwards 5" "max-forwards: 4" "$(curl -s -X OPTIONS -H 'Max-Forwards: 5' $B/up2/echo-headers | grep '^max-forwards:')"
+check "OPTIONS Max-Forwards bad" 400 "$(code -X OPTIONS -H 'Max-Forwards: x' $B/up2/echo-headers)"
+check "OPTIONS forwarded"      "method: OPTIONS" "$(curl -s -X OPTIONS $B/up2/echo-headers | head -1)"
+check "TRACE not proxied"      405 "$(code -X TRACE $B/up2/echo-headers)"
+check "1xx relayed to 1.1"     "103 200" "$(printf 'GET /up2/interim HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | grep '^HTTP/1' | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//')"
+check "no 1xx to HTTP/1.0"     "200" "$(printf 'GET /up2/interim HTTP/1.0\r\nHost: a\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | grep '^HTTP/1' | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//')"
+check "upstream 101 is 502"    502 "$(code $B/up2/switch)"
+# chunked request bodies (RFC 9112 §6.1, §7.1; SpecChunked, R34)
+TEC='Transfer-Encoding: chunked\r\n'
+check "chunked POST proxied"   "cl=11 te=- body=hello world" "$(printf "POST /api/echo HTTP/1.1\r\nHost: a\r\n${TEC}Connection: close\r\n\r\n5\r\nhello\r\n6;x=\"y z\"\r\n world\r\n0\r\nX-T: 1\r\n\r\n" | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d')"
+printf 'chunked upload from curl\n' > "$TMP/up.txt"
+check "chunked POST (curl)"    "cl=25 te=- body=chunked upload from curl" "$(curl -s -H 'Transfer-Encoding: chunked' --data-binary @"$TMP/up.txt" $B/api/echo | tr -d '\n')"
+check "chunked then GET"       "200 200" "$(printf "POST /health HTTP/1.1\r\nHost: a\r\n${TEC}\r\n3\r\nabc\r\n0\r\nX-T: 1\r\n\r\nGET /health HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n" | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | grep '^HTTP/1.1' | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//')"
+check "chunked trailer not a header" "cl=1 te=- body=x" "$(printf "POST /api/echo HTTP/1.1\r\nHost: a\r\n${TEC}Connection: close\r\n\r\n1\r\nx\r\n0\r\nContent-Length: 5\r\nTransfer-Encoding: gzip\r\n\r\n" | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d')"
+check "chunked bad size 400"   400 "$(raw "POST /health HTTP/1.1\r\nHost: a\r\n${TEC}\r\nzz\r\nhello\r\n0\r\n\r\n")"
+check "chunked bare LF 400"    400 "$(raw "POST /health HTTP/1.1\r\nHost: a\r\n${TEC}\r\n5\nhello\r\n0\r\n\r\n")"
+check "chunked 17 digits 400"  400 "$(raw "POST /health HTTP/1.1\r\nHost: a\r\n${TEC}\r\n00000000000000001\r\nx\r\n0\r\n\r\n")"
+check "TE gzip, chunked 501"   501 "$(raw 'POST /health HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n')"
+check "TE chunked, gzip 400"   400 "$(raw 'POST /health HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, gzip\r\n\r\n0\r\n\r\n')"
+check "TE on HTTP/1.0 400"     400 "$(raw "POST /health HTTP/1.0\r\n${TEC}\r\n0\r\n\r\n")"
+check "chunked 413 (declared)" 413 "$(raw "POST /health HTTP/1.1\r\nHost: a\r\n${TEC}\r\n200000\r\n")"
+check "chunked 413 (data)"     413 "$(head -c 2000000 /dev/zero | curl -s -o /dev/null -w '%{http_code}' -H 'Transfer-Encoding: chunked' --data-binary @- $B/api/echo)"
+check "chunked 400 closes"     1 "$(printf "POST /health HTTP/1.1\r\nHost: a\r\n${TEC}\r\n5\nhello\r\n0\r\n\r\nGET /health HTTP/1.1\r\nHost: a\r\n\r\n" | nc -w 3 127.0.0.1 $PORT | grep -c '^HTTP/1.1')"
+check "proxy HTTP/1.0 + TE 502" 502 "$(code $B/up2/chunked10)"
+# conditional requests, 421, small fixes (RFC 9110 §5.6.7, §7.4, §8.8.2.1, §13, §14.2, §15.3.6; RFC 9112 §3)
+check "If-Match mismatch 412"  412 "$(code -H 'If-Match: "nope"' $B/files/hello.txt)"
+check "If-Match ETag 200"      200 "$(code -H "If-Match: $ET" $B/files/hello.txt)"
+check "If-Match * 200"         200 "$(code -H 'If-Match: *' $B/files/hello.txt)"
+check "If-Unmodified-Since past 412" 412 "$(code -H 'If-Unmodified-Since: Thu, 01 Jan 1998 00:00:00 GMT' $B/files/hello.txt)"
+check "If-Unmodified-Since now 200"  200 "$(code -H "If-Unmodified-Since: $LM" $B/files/hello.txt)"
+check "If-Match beats IUS"     200 "$(code -H "If-Match: $ET" -H 'If-Unmodified-Since: Thu, 01 Jan 1998 00:00:00 GMT' $B/files/hello.txt)"
+LM850=$(python3 -c "import email.utils,sys; print(email.utils.parsedate_to_datetime(sys.argv[1]).strftime('%A, %d-%b-%y %H:%M:%S GMT'))" "$LM")
+LMASC=$(python3 -c "import email.utils,sys; t=email.utils.parsedate_to_datetime(sys.argv[1]); print(t.strftime('%a %b ') + ('%2d' % t.day) + t.strftime(' %H:%M:%S %Y'))" "$LM")
+check "IMS RFC 850 304"        304 "$(code -H "If-Modified-Since: $LM850" $B/files/hello.txt)"
+check "IMS asctime 304"        304 "$(code -H "If-Modified-Since: $LMASC" $B/files/hello.txt)"
+check "IMS earlier 200"        200 "$(code -H 'If-Modified-Since: Sunday, 06-Nov-94 08:49:37 GMT' $B/files/hello.txt)"
+check "IMS invalid ignored"    200 "$(code -H 'If-Modified-Since: Sun, 31 Feb 2100 00:00:00 GMT' $B/files/hello.txt)"
+check "ETag + bad range 416"   416 "$(code -H "If-None-Match: $ET" -r 999- $B/files/hello.txt)"
+GZ304=$(curl -s -D - -o /dev/null -H 'Accept-Encoding: gzip' $B/gz/page.html | tr -d '\r')
+GZET=$(echo "$GZ304" | awk -F': ' 'tolower($1)=="etag"{print $2}')
+GZ304=$(curl -s -D - -o /dev/null -H 'Accept-Encoding: gzip' -H "If-None-Match: $GZET" $B/gz/page.html | tr -d '\r')
+check "gzip 304 same ETag+Vary" "304 $GZET Accept-Encoding" "$(echo "$GZ304" | head -1 | cut -d' ' -f2) $(echo "$GZ304" | awk -F': ' 'tolower($1)=="etag"{print $2}') $(echo "$GZ304" | awk -F': ' 'tolower($1)=="vary"{print $2}')"
+check "return If-None-Match *"  "304 412 200" "$(code -H 'If-None-Match: *' $B/health) $(code -H 'If-Match: "x"' $B/health) $(code -H 'If-None-Match: "x"' $B/health)"
+FUT=$(curl -s -D - -o /dev/null $B/q/future.txt | tr -d '\r')
+check "future mtime: LM <= Date" ok "$(python3 -c "import email.utils,sys; lm,d=[email.utils.parsedate_to_datetime(x) for x in sys.argv[1:3]]; print('ok' if lm<=d else 'late')" "$(echo "$FUT" | awk -F': ' 'tolower($1)=="last-modified"{print $2}')" "$(echo "$FUT" | awk -F': ' 'tolower($1)=="date"{print $2}')")"
+check "205 no body, CL 0"      "205 0 200" "$(printf 'GET /reset HTTP/1.1\r\nHost: localhost\r\n\r\nGET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | awk '/^HTTP\/1.1/{printf "%s ", $2} tolower($1)=="content-length:" && !done {printf "%s ", $2; done=1}' | sed 's/ $//')"
+check "HEAD + Range 200"       200 "$(curl -s -I -o /dev/null -w '%{http_code}' -r 0-3 $B/files/hello.txt)"
+check "long request line 414"  414 "$(python3 -c "print('GET /' + 'a'*40000 + ' HTTP/1.1\r\nHost: a\r\n\r\n', end='')" | nc -w 2 127.0.0.1 $PORT | head -1 | cut -d' ' -f2)"
+check "https absolute-form"    "hello from leannginx" "$(curl -s --cacert "$TMP/ec.crt" --request-target "https://localhost:$TLSPORT/files/hello.txt" $T/files/hello.txt)"
+check "https target on http 421" 421 "$(code --request-target "https://localhost/files/hello.txt" $B/files/hello.txt)"
+check "SNI/Host mismatch 421"  421 "$(code --cacert "$TMP/ec.crt" -H 'Host: rsa.test' $T/files/hello.txt)"
+check "no SNI: default cert's server" "200 421" "$(code -k https://127.0.0.1:$TLSPORT/files/hello.txt) $(code -k -H 'Host: rsa.test' https://127.0.0.1:$TLSPORT/)"
+check "SNI/Host match 200"     "200 200" "$(code --cacert "$TMP/ec.crt" -H 'Host: LOCALHOST' $T/files/hello.txt) $(code --cacert "$TMP/rsa.crt" --resolve rsa.test:$TLSPORT:127.0.0.1 https://rsa.test:$TLSPORT/)"
 # keepalive_timeout 0: every response says Connection: close (a second server on the same port)
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 printf 'http { keepalive_timeout 0; access_log off; server { listen 127.0.0.1:%s; return 200 "ka\\n"; } }\n' $PORT > "$TMP/ka0.conf"
 "$BIN" -c "$TMP/ka0.conf" 2>/dev/null & SRV=$!
 i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
 check "keepalive_timeout 0"    "close" "$(curl -s -D - -o /dev/null $B/ | tr -d '\r' | awk -F': ' 'tolower($1)=="connection"{print $2}')"
+
+# allow/deny over IPv6 (::1), when this host has it; skipped otherwise
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+printf 'http { access_log off; server { listen [::1]:%s; listen 127.0.0.1:%s; root %s/acl; location /open/ { allow ::1; deny all; } location /no/ { deny ::1/128; } location /mixed/ { allow 127.0.0.1; deny all; } } }\n' $PORT $PORT "$TMP" > "$TMP/v6.conf"
+"$BIN" -c "$TMP/v6.conf" 2>/dev/null & SRV=$!
+i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
+if curl -g -s -o /dev/null "http://[::1]:$PORT/"; then
+  V6="http://[::1]:$PORT"
+  check "IPv6 allow ::1"     "200 403" "$(code -g $V6/open/a.txt) $(code $B/open/a.txt)"
+  check "IPv6 deny ::1/128"  "403 200" "$(code -g $V6/no/a.txt) $(code $B/no/a.txt)"
+  check "IPv4 rule, IPv6 peer" "403 200" "$(code -g $V6/mixed/a.txt) $(code $B/mixed/a.txt)"
+else
+  echo "skip IPv6 checks (no ::1 here)"
+fi
 
 [ $fail = 0 ] && echo "all smoke checks passed" || { echo "some smoke checks FAILED"; exit 1; }

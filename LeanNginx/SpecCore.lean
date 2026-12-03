@@ -43,7 +43,8 @@ theorem parseRequest_names_lower (head : Bytes) (r : Request) (h : parseRequest 
   exact parseFields_lower rest r.headers hf
 
 /-- **No `Content-Length`, no body.** An accepted request without a `Content-Length` field has
-content length 0 (there is no `Transfer-Encoding` either: `parseRequest_no_transfer_encoding`). -/
+content length 0 (and unless it is chunked there is no `Transfer-Encoding` either:
+`parseRequest_no_transfer_encoding`; a chunked body is read by `chunkFeed`, `SpecChunked`). -/
 theorem parseRequest_no_content_length (head : Bytes) (r : Request) (h : parseRequest head = .ok r)
     (hn : headerVals r.headers b!"content-length" = []) : r.contentLength = 0 :=
   parseContentLength_none _ _ (parseRequest_ok head r h).2.2.2.2.1 hn
@@ -415,68 +416,42 @@ theorem vector_mime :
 
 /-! ## 11. File responses (RFC 9110 §8.8, §13, §14) -/
 
-/-- **Ranges only when asked, and only for this version.** The server sends a part of the file
-only if the request has a `Range` field and either no `If-Range` or an `If-Range` exactly equal
-(strong comparison) to the file's `ETag` or `Last-Modified`; the part is then what `Range` says. -/
-theorem chosenRange_requires (req : Request) (size : Nat) (tag lm : Bytes)
-    (h : chosenRange req size tag lm ≠ .full) :
-    ∃ r, header? req.headers b!"range" = some r ∧
-      (header? req.headers b!"if-range" = none ∨ header? req.headers b!"if-range" = some tag ∨
-        header? req.headers b!"if-range" = some lm) ∧
-      chosenRange req size tag lm = resolveRange size r := by
-  rcases chosenRange_cases req size tag lm with h1 | h1
-  · exact absurd h1 h
-  · exact h1
-
 /-- **Every 200/206 file response describes the file.** It carries `Content-Type` (the MIME type
-given), `Last-Modified` and `ETag` of the file. -/
-theorem fileResponse_content_headers (req : Request) (mime : Bytes) (size : Nat) (mtime : Int)
-    (hs : (fileResponse req mime size mtime).status = 200 ∨ (fileResponse req mime size mtime).status = 206) :
-    (b!"Content-Type", mime) ∈ (fileResponse req mime size mtime).headers ∧
-    (b!"Last-Modified", httpDate mtime) ∈ (fileResponse req mime size mtime).headers ∧
-    (b!"ETag", etag size mtime) ∈ (fileResponse req mime size mtime).headers := by
+given), `Last-Modified` (the file's, or the response time if that is earlier) and the `ETag` the
+answer was given. -/
+theorem fileResponse_content_headers (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int)
+    (tag : Bytes)
+    (hs : (fileResponse req mime size mtime now tag).status = 200 ∨
+      (fileResponse req mime size mtime now tag).status = 206) :
+    (b!"Content-Type", mime) ∈ (fileResponse req mime size mtime now tag).headers ∧
+    (b!"Last-Modified", httpDate (lastModified mtime now)) ∈
+      (fileResponse req mime size mtime now tag).headers ∧
+    (b!"ETag", tag) ∈ (fileResponse req mime size mtime now tag).headers := by
   unfold fileResponse at *
   simp only at *
-  by_cases hn : notModified req (etag size mtime) (httpDate mtime) = true
-  · simp [hn] at hs
-  · simp only [hn, Bool.false_eq_true, ↓reduceIte] at hs ⊢
-    apply rangeResponse_content
-    rcases hs with hs | hs <;> rw [hs] <;> decide
+  revert hs
+  generalize fileAnswer req size tag (lastModified mtime now) = fa
+  intro hs
+  cases fa <;> simp [rangeResponse] at hs ⊢
 
 /-- **A 206 says which bytes it carries.** Its body is bytes `a` to `b` of the file
 (`a ≤ b < size`) and its `Content-Range` is `bytes a-b/size`. -/
-theorem fileResponse_partial (req : Request) (mime : Bytes) (size : Nat) (mtime : Int)
-    (hs : (fileResponse req mime size mtime).status = 206) :
-    ∃ a b, a ≤ b ∧ b < size ∧ (fileResponse req mime size mtime).body = some (a, b + 1 - a) ∧
+theorem fileResponse_partial (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int)
+    (tag : Bytes) (hs : (fileResponse req mime size mtime now tag).status = 206) :
+    ∃ a b, a ≤ b ∧ b < size ∧ (fileResponse req mime size mtime now tag).body = some (a, b + 1 - a) ∧
       (b!"Content-Range", b!"bytes " ++ decDigits a ++ [45] ++ decDigits b ++ [47] ++ decDigits size) ∈
-        (fileResponse req mime size mtime).headers := by
+        (fileResponse req mime size mtime now tag).headers := by
   unfold fileResponse at *
   simp only at *
-  by_cases hn : notModified req (etag size mtime) (httpDate mtime) = true
-  · simp [hn] at hs
-  · simp only [hn, Bool.false_eq_true, ↓reduceIte] at hs ⊢
-    revert hs
-    have hb := chosenRange_bounds req size (etag size mtime) (httpDate mtime)
-    generalize chosenRange req size (etag size mtime) (httpDate mtime) = rr at hb
-    intro hs
-    cases rr with
-    | full => simp [rangeResponse] at hs
-    | unsat => simp [rangeResponse] at hs
-    | part a b =>
-      obtain ⟨h1, h2⟩ := hb a b rfl
-      exact ⟨a, b, h1, h2, rfl, by simp [rangeResponse]⟩
-
-/-- **304 exactly when the client's copy is current** (`notModified`, R21). -/
-theorem fileResponse_304 (req : Request) (mime : Bytes) (size : Nat) (mtime : Int) :
-    (fileResponse req mime size mtime).status = 304 ↔
-      notModified req (etag size mtime) (httpDate mtime) = true := by
-  unfold fileResponse
-  simp only
-  split
-  · simp_all
-  · rename_i hn
-    simp only [hn, Bool.false_eq_true, iff_false]
-    cases chosenRange req size (etag size mtime) (httpDate mtime) <;> simp [rangeResponse]
+  have hb := fileAnswer_part_bounds req size tag (lastModified mtime now)
+  revert hs hb
+  generalize fileAnswer req size tag (lastModified mtime now) = fa
+  intro hs hb
+  cases fa with
+  | part a b =>
+    obtain ⟨h1, h2⟩ := hb a b rfl
+    exact ⟨a, b, h1, h2, rfl, by simp [rangeResponse]⟩
+  | _ => simp [rangeResponse] at hs
 
 /-- **ETags are plain.** An `ETag` is `"`, lower-case hex digits and `-` only: nothing a client or
 cache could misparse, and no file name in it. -/

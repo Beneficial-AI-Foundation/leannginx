@@ -239,21 +239,25 @@ theorem vector_serve_loop :
 code, `Content-Type`, `Content-Length` equal to the file's size, then the error's extra headers;
 the whole file follows unless the request was HEAD. -/
 theorem filePlan_error (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat)
-    (mtime : Int) (eff : Settings) (code : Nat) (ex : List (Bytes × Bytes)) :
-    ∃ mime, filePlan types req path size mtime eff (some (code, ex)) =
+    (mtime now : Int) (eff : Settings) (code : Nat) (ex : List (Bytes × Bytes)) :
+    ∃ mime, filePlan types req path size mtime now eff (some (code, ex)) =
       .plain code ([(b!"Content-Type", mime), (b!"Content-Length", decDigits size)] ++ ex)
         (if req.method == b!"HEAD" then none else some (0, size)) :=
   ⟨_, rfl⟩
 
 /-- **A plain file answer is `fileResponse` plus `add_header`.** When the file is not compressed,
 the plan's status and byte range are `fileResponse`'s (so R19/R20 apply: `Content-Length` is the
-range's length and the range lies in the file), its headers are `fileResponse`'s followed by the
+range's length and the range lies in the file), with the entity tag the 200 would carry; its
+headers are `fileResponse`'s, then (for a 304) the `Vary` the 200 would carry, then the
 `add_header` fields for that status, and HEAD gets no body. -/
 theorem filePlan_plain (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat)
-    (mtime : Int) (eff : Settings) (st : Nat) (hs : List (Bytes × Bytes)) (body : Option (Nat × Nat))
-    (h : filePlan types req path size mtime eff none = .plain st hs body) :
-    ∃ mime, let fr := fileResponse req mime size mtime
-      st = fr.status ∧ hs = fr.headers ++ addFor (eff.addHeaders.getD []) fr.status ∧
+    (mtime now : Int) (eff : Settings) (st : Nat) (hs : List (Bytes × Bytes)) (body : Option (Nat × Nat))
+    (h : filePlan types req path size mtime now eff none = .plain st hs body) :
+    ∃ mime, let gz := gzipApplies eff req mime size
+      let fr := fileResponse req mime size mtime now (fileTag gz size mtime)
+      st = fr.status ∧
+      hs = fr.headers ++ (if fr.status == 304 then fileVary gz (eff.gzipVary.getD false) else []) ++
+        addFor (eff.addHeaders.getD []) fr.status ∧
       body = (if req.method == b!"HEAD" then none else fr.body) := by
   simp only [filePlan] at h
   split at h
@@ -262,17 +266,19 @@ theorem filePlan_plain (types : List (Bytes × Bytes)) (req : Request) (path : B
     exact ⟨_, h.1.symm, h.2.1.symm, h.2.2.symm⟩
 
 /-- **gzip only where it may be, with honest headers.** A gzip plan is chosen only for a 200
-`fileResponse` (no range, no 304) where `gzipApplies` holds, its headers for `z` compressed
-bytes are `gzipHeaders … z` followed by the 200 `add_header` fields, and the compressed bytes are
-sent unless the request is HEAD. -/
+`fileResponse` (no range, no 304, no 412) where `gzipApplies` holds, its headers for `z`
+compressed bytes are `gzipHeaders … z` with `Last-Modified` never later than `now` and the weak
+`ETag`, followed by the 200 `add_header` fields, and the compressed bytes are sent unless the
+request is HEAD. -/
 theorem filePlan_gzip (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat)
-    (mtime : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) (level : Nat)
+    (mtime now : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) (level : Nat)
     (hdrs : Nat → List (Bytes × Bytes)) (sendBody : Bool)
-    (h : filePlan types req path size mtime eff err = .gzip level hdrs sendBody) :
-    err = none ∧ sendBody = !(req.method == b!"HEAD") ∧ ∃ mime, (fileResponse req mime size mtime).status = 200 ∧
+    (h : filePlan types req path size mtime now eff err = .gzip level hdrs sendBody) :
+    err = none ∧ sendBody = !(req.method == b!"HEAD") ∧ ∃ mime,
+      (fileResponse req mime size mtime now (weakEtag (etag size mtime))).status = 200 ∧
       gzipApplies eff req mime size = true ∧
-      ∀ z, hdrs z = gzipHeaders mime size mtime z (eff.gzipVary.getD false) ++
-        addFor (eff.addHeaders.getD []) 200 := by
+      ∀ z, hdrs z = gzipHeaders mime (httpDate (lastModified mtime now)) (weakEtag (etag size mtime)) z
+        (eff.gzipVary.getD false) ++ addFor (eff.addHeaders.getD []) 200 := by
   simp only [filePlan] at h
   split at h
   · simp at h
@@ -280,26 +286,33 @@ theorem filePlan_gzip (types : List (Bytes × Bytes)) (req : Request) (path : By
     · rename_i hc
       simp only [Bool.and_eq_true, beq_iff_eq] at hc
       simp only [FilePlan.gzip.injEq] at h
+      have hg : fileTag (gzipApplies eff req (mimeFor types (eff.defaultType.getD b!"text/plain") path) size)
+          size mtime = weakEtag (etag size mtime) := by simp [fileTag, hc.2]
+      rw [hg] at hc
       refine ⟨rfl, h.2.2.symm, _, hc.1, hc.2, fun z => ?_⟩
-      rw [← h.2.1]
+      rw [← h.2.1, hg]
     · simp at h
 
 /-- **gzip headers** (RFC 9110 §8.4, §8.6, §8.8.3, §12.5.5): `Content-Encoding: gzip`, a
-`Content-Length` equal to the compressed size (exactly one), a weak `ETag`, and
-`Vary: Accept-Encoding` exactly when `gzip_vary` is on. -/
-theorem gzipHeaders_spec (mime : Bytes) (size : Nat) (mtime : Int) (z : Nat) (vary : Bool) :
-    let hs := gzipHeaders mime size mtime z vary
+`Content-Length` equal to the compressed size (exactly one), the `ETag` given (a compressed file
+answer gives the weak one, `filePlan_gzip`), and `Vary: Accept-Encoding` exactly when `gzip_vary`
+is on. -/
+theorem gzipHeaders_spec (mime lm tag : Bytes) (z : Nat) (vary : Bool) :
+    let hs := gzipHeaders mime lm tag z vary
     (b!"Content-Encoding", b!"gzip") ∈ hs ∧
     headerVals hs b!"Content-Length" = [decDigits z] ∧
-    (b!"ETag", weakEtag (etag size mtime)) ∈ hs ∧ isPrefixB b!"W/" (weakEtag (etag size mtime)) = true ∧
+    (b!"ETag", tag) ∈ hs ∧ (b!"Last-Modified", lm) ∈ hs ∧
     ((b!"Vary", b!"Accept-Encoding") ∈ hs ↔ vary = true) := by
-  refine ⟨by simp [gzipHeaders], ?_, by simp [gzipHeaders], ?_, ?_⟩
+  refine ⟨by simp [gzipHeaders], ?_, by simp [gzipHeaders], by simp [gzipHeaders], ?_⟩
   · cases vary <;> simp [gzipHeaders, headerVals] <;> decide
-  · unfold weakEtag
-    split
-    · assumption
-    · simp [isPrefixB, List.isPrefixOf]
   · cases vary <;> simp [gzipHeaders]
+
+/-- A compressed answer's `ETag` is weak (`W/…`). -/
+theorem weakEtag_weak (tag : Bytes) : isPrefixB b!"W/" (weakEtag tag) = true := by
+  unfold weakEtag
+  split
+  · assumption
+  · simp [isPrefixB, List.isPrefixOf]
 
 /-! ## 3. Request framing — RFC 9112 §2.2, §6 (nginx-tests: `http_keepalive.t`, `body.t`) -/
 
@@ -335,22 +348,25 @@ theorem frame_ready (buf : ByteArray) (k mb : Nat) (req : Request) (hs he bs be 
         · simp at h
         · split at h
           · simp at h
-          · rename_i hcl hsz
-            simp only [Frame.ready.injEq] at h
-            obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
-            have hsize : buf.size = l.length := size_eq buf
-            have hs1 : skipNL buf 0 ≤ he' := by omega
-            refine ⟨list_split5 l _ _ _ _ hs1 (Nat.le_of_lt hb.1) (Nat.le_add_right _ _),
-              take_all_nl buf _ (fun j hj => hsk.2.2 j (Nat.zero_le _) hj), headEndAt_sep buf _ _ h3,
-              ?_, ?_, by omega, by omega, h4⟩
-            · rw [← hp, ByteArray.data_extract, Array.toList_extract]
-            · rw [List.extract_eq_take_drop, List.length_take, List.length_drop]; omega
+          · split at h
+            · simp at h
+            · rename_i hcl hsz
+              simp only [Frame.ready.injEq] at h
+              obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
+              have hsize : buf.size = l.length := size_eq buf
+              have hs1 : skipNL buf 0 ≤ he' := by omega
+              refine ⟨list_split5 l _ _ _ _ hs1 (Nat.le_of_lt hb.1) (Nat.le_add_right _ _),
+                take_all_nl buf _ (fun j hj => hsk.2.2 j (Nat.zero_le _) hj), headEndAt_sep buf _ _ h3,
+                ?_, ?_, by omega, by omega, h4⟩
+              · rw [← hp, ByteArray.data_extract, Array.toList_extract]
+              · rw [List.extract_eq_take_drop, List.length_take, List.length_drop]; omega
 
 /-- **Every other verdict reads nothing and keeps nothing.** A head that is too large (431), does
 not parse (its status), or announces a body over the limit (413) is answered and the connection
 is closed: the shell sends `rejectCode` with `Connection: close` (`sendErrorPage`), and
-`keepAfter` could not keep it open for those statuses either (they are in `closesStream`, except
-`parseRequest`'s 411, which the shell closes on unconditionally). -/
+`keepAfter` could not keep it open for those statuses either (they are in `closesStream`, as are
+all of `parseRequest`'s statuses: 400, 414, 501, 505). A chunked body (`.chunked`) is not a
+refusal: it is read with `chunkFeed` (`SpecChunked`). -/
 theorem frame_reject (buf : ByteArray) (k mb : Nat) (code : Nat)
     (h : (frame buf k mb).rejectCode = some code) :
     code = 431 ∨ code = 413 ∨ ∃ hs he, frame buf k mb = .bad code hs he ∧
@@ -369,8 +385,10 @@ theorem frame_reject (buf : ByteArray) (k mb : Nat) (code : Nat)
         refine Or.inr (Or.inr ⟨_, _, rfl, ?_⟩)
         rw [← hp, ByteArray.data_extract, Array.toList_extract]
       · split
-        · simp [Frame.rejectCode]; omega
-        · split <;> simp [Frame.rejectCode]
+        · simp [Frame.rejectCode]
+        · split
+          · simp [Frame.rejectCode]; omega
+          · split <;> simp [Frame.rejectCode]
 
 /-- **Incremental scanning finds the same request.** The shell keeps the `scanned` position of a
 `needHead` verdict and, after the next read, scans only from there (no quadratic rescan). As long
@@ -416,7 +434,9 @@ theorem frame_needHead_append (buf d : ByteArray) (k mb k' : Nat) (hk : Proofs.N
       · simp at h
       · split at h
         · simp at h
-        · split at h <;> simp at h
+        · split at h
+          · simp at h
+          · split at h <;> simp at h
 
 /-- The shell starts framing every request at position 0, where the incremental-scan invariant
 holds trivially. -/
@@ -666,8 +686,8 @@ theorem parseUpstreamHead_spec (head : Bytes) (code : Nat) (hs : List (Bytes × 
       · simp at h
     · simp at h
 
-/-- **Interim responses are never relayed.** A final upstream answer has status 200–599 (1xx are
-skipped as `interim`), parsed by `parseUpstreamHead`, with the framing of `upstreamFraming`. -/
+/-- **Interim responses are never taken as the final one.** A final upstream answer has status
+200–599 (1xx are `interim`, relayed as such by `interimWire`, or refused when 101), parsed by `parseUpstreamHead`, with the framing of `upstreamFraming`. -/
 theorem upstreamVerdict_final (head : Bytes) (code : Nat) (hs : List (Bytes × Bytes)) (fr : UpFrame)
     (h : upstreamVerdict head = .final code hs fr) :
     200 ≤ code ∧ code ≤ 599 ∧ upstreamFraming code hs = some fr ∧
@@ -677,14 +697,16 @@ theorem upstreamVerdict_final (head : Bytes) (code : Nat) (hs : List (Bytes × B
   · simp at h
   · rename_i c fs hp
     split at h
-    · simp at h
+    · split at h <;> simp at h
     · rename_i hc
       split at h
-      · rename_i fr' hfr
-        simp only [UpVerdict.final.injEq] at h
-        obtain ⟨rfl, rfl, rfl⟩ := h
-        exact ⟨by omega, (parseUpstreamHead_spec head _ _ hp).2.1, hfr, _, hp, rfl⟩
       · simp at h
+      · split at h
+        · rename_i fr' hfr
+          simp only [UpVerdict.final.injEq] at h
+          obtain ⟨rfl, rfl, rfl⟩ := h
+          exact ⟨by omega, (parseUpstreamHead_spec head _ _ hp).2.1, hfr, _, hp, rfl⟩
+        · simp at h
 
 /-- **Chunked decoding is exact** (RFC 9112 §7.1). Feeding the chunked encoding of any list of
 well-formed chunks (hex size of at most 16 digits equal to the data length), the last chunk `0`
@@ -725,14 +747,17 @@ theorem vector_proxy_fields :
        (b!"accept", b!"*/*")] := by
   decide +kernel
 
-/-- Upstream head vectors: a 1xx is interim; conflicting `Content-Length` values and
-`Transfer-Encoding` with `Content-Length` are refused; `HTTP/2` is refused. -/
+/-- Upstream head vectors: a 1xx is interim (101 is refused); conflicting `Content-Length` values and
+`Transfer-Encoding` with `Content-Length` are refused; `HTTP/2` is refused; `Transfer-Encoding`
+in an HTTP/1.0 response is refused (RFC 9112 §6.1), in an HTTP/1.1 response it is decoded. -/
 theorem vector_upstream_heads :
-    upstreamVerdict b!"HTTP/1.1 100 Continue" = .interim ∧
+    upstreamVerdict b!"HTTP/1.1 100 Continue" = .interim 100 [] ∧
+    upstreamVerdict b!"HTTP/1.1 101 Switching Protocols\r\nUpgrade: x" = .bad ∧
     upstreamVerdict b!"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2" = .bad ∧
     upstreamVerdict b!"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked" = .bad ∧
     upstreamVerdict b!"HTTP/2 200 OK" = .bad ∧
-    upstreamVerdict b!"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked" =
+    upstreamVerdict b!"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked" = .bad ∧
+    upstreamVerdict b!"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked" =
       .final 200 [(b!"transfer-encoding", b!"chunked")] .chunked := by
   decide +kernel
 

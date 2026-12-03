@@ -162,6 +162,37 @@ theorem resolveRange_bounds (size : Nat) (spec : Bytes) (a b : Nat)
     | (rename_i hz; simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hz; omega)
     | (simp_all; omega)
 
+theorem rangeFor_bounds (req : Request) (size : Nat) (a b : Nat)
+    (h : rangeFor req size = .part a b) : a ≤ b ∧ b < size := by
+  unfold rangeFor at h
+  split at h
+  · split at h
+    · exact resolveRange_bounds _ _ _ _ h
+    · cases h
+  · cases h
+
+/-- A 206 answer is the range `rangeFor` resolved. -/
+theorem fileAnswer_part (req : Request) (size : Nat) (tag : Bytes) (lm : Int) (a b : Nat)
+    (h : fileAnswer req size tag lm = .part a b) : rangeFor req size = .part a b := by
+  unfold fileAnswer at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases h
+    · split at h
+      · rename_i hrr
+        split at h
+        · split at h
+          · cases h; exact hrr
+          · cases h
+        · cases h; exact hrr
+      · cases h
+
+theorem fileAnswer_part_bounds (req : Request) (size : Nat) (tag : Bytes) (lm : Int) (a b : Nat)
+    (h : fileAnswer req size tag lm = .part a b) : a ≤ b ∧ b < size :=
+  rangeFor_bounds req size a b (fileAnswer_part req size tag lm a b h)
+
 /-! ## Host bytes -/
 
 theorem hostByteOk_nat : ∀ n, n < 256 → hostByteOk n.toUInt8 = true →

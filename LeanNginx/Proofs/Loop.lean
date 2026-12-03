@@ -55,7 +55,8 @@ theorem routeAuth_confined (h : HttpConf) (sv : Server) (req : Request) (v : Var
     (routeAuth h sv req v np users authz).Confined (Under (baseOf l (effective h sv l))) ∧
       (routeAuth h sv req v np users authz).RedirectsSafe := by
   intro l
-  rcases Spec.routeAuth_cases h sv req v np users authz with h401 | hr
+  rcases Spec.routeAuth_cases h sv req v np users authz with h403 | h401 | hr
+  · rw [h403]; simp [Step.Confined, Step.RedirectsSafe, Action.RedirectSafe]
   · rw [h401]; simp [Step.Confined, Step.RedirectsSafe, Action.RedirectSafe]
   · rw [hr]; exact ⟨route_confined' h sv req v np hnp, route_redirects' h sv req v np hnp⟩
 

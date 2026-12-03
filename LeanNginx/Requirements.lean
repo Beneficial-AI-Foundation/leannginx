@@ -2,6 +2,11 @@ import LeanNginx.SpecConfig
 import LeanNginx.SpecCore
 import LeanNginx.SpecServe
 import LeanNginx.SpecAuthRegex
+import LeanNginx.SpecAccess
+import LeanNginx.SpecProxy2
+import LeanNginx.SpecRfc
+import LeanNginx.SpecChunked
+import LeanNginx.SpecCond
 /-!
 # leannginx: the requirements
 
@@ -19,7 +24,9 @@ How to read a requirement:
   `routeAuth`, `serveRequest`, `frame`, `elabConfig`, `renderHead`, `simpleWire`, …), so it can be
   read without opening the specification.
 * **The proof** cites theorems of the specification (`LeanNginx/Spec.lean`, `SpecConfig.lean`,
-  `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, all in namespace `LeanNginx.Spec`, with
+  `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, `SpecAccess.lean`, `SpecProxy2.lean`,
+  `SpecRfc.lean`, `SpecChunked.lean`, `SpecCond.lean`, all in namespace
+  `LeanNginx.Spec`, with
   their conformance vectors). If a definition changes so that a requirement no longer holds, the
   build fails here.
 
@@ -50,8 +57,26 @@ top-level `|` alternatives. `startAnchored`/`endAnchored`/`altBody` – an alter
 ] { }`. `posixSpec name` – the ASCII definition of the POSIX class `[:name:]`.
 
 *Responses.* `bodyless code` – 1xx, 204 or 304: statuses whose responses never carry content.
+`httpDate t` – the IMF-fixdate of `t` seconds since the epoch; `parseHttpDate b` – the instant of
+an HTTP-date in any of its three formats (IMF-fixdate, RFC 850, asctime). `lastModified mtime now`
+– `min mtime now`, the `Last-Modified` time of a file. `etag size mtime` – nginx's entity tag;
+`weakEtag t` – its `W/` form; `fileTag gz size mtime` – the tag of a file's 200 (weak when
+compressed, `gz`); `fileVary gz vary` – its `Vary` field (only when compressed, with
+`gzip_vary`). `tagList v` – the comma-separated members of an entity-tag list field;
+`etagMatches v t`, `ifMatchHolds v t`, `ifRangeHolds ir t lm` – `If-None-Match` (weak
+comparison, `*`), `If-Match` (strong comparison, `*`), `If-Range` (strong comparison or exact
+date). `preconditions m hs tag lm` – what `If-Match`, `If-Unmodified-Since`, `If-None-Match`,
+`If-Modified-Since` decide (`proceed`, `notModified`, `failed`). `rangeFor req size` – the range
+of a GET (`resolveRange`), `full` for every other method. `fileAnswer req size tag lm` – the
+answer for a file (`whole`, `part a b`, `unsat`, `notModified`, `failed`); `rfcFileAnswer` – the
+same question answered by RFC 9110 §13.2.2's steps, written out one by one in `SpecCond.lean`.
+`condFinal h req f` – the preconditions of a `return` text or listing answered 200.
 `aeItems hs`/`aeRefused ps` – the `Accept-Encoding` codings with their parameters, and whether
 the parameters say `q=0`. `wildScore h s` – the length of `s`'s longest wildcard name matching `h`.
+`isWS c` – a space or tab. `joinWith [44] es` – the list value `e₁,e₂,…,eₙ` (comma-separated).
+`qsBody b` – `b` is a valid inside of an RFC 9110 quoted-string (`qdtext` and quoted-pairs only);
+`qsUnescape b` – what a recipient reads from it. `realmQuoted r` – the `auth_basic` realm as sent
+between the quotes of the challenge. `addHeaderCodes` – the statuses `add_header` applies to.
 
 *Configuration.* `httpDirs`, `serverDirs b`, `locDirs b` – the `http`, `server`, `location`
 directives of a block, in text order. `authOf b` – the `auth_basic` value written in block `b`
@@ -59,21 +84,55 @@ directives of a block, in text order. `authOf b` – the `auth_basic` value writ
 position. `Accepted ctx d` – directive `d` may stand in a block of kind `ctx`: it is not refused
 for security and is either implemented and allowed there, or a listed no-effect knob without a
 block. `securityNames`, `securityRejected` – access-control and header-rewriting directives of
-stock nginx that are not implemented (`allow`, `deny`, `satisfy`, `limit_except`, `if`,
-`rewrite`, `proxy_set_header`, `ssl_verify_client`, …). `framingHeaders` –
+stock nginx that are not implemented (`satisfy`, `limit_except`, `if`, `rewrite`,
+`set_real_ip_from`, `proxy_hide_header`, `ssl_verify_client`, …). `framingHeaders` –
 `content-length`, `transfer-encoding`, `connection`. `locKey l` – the key under which nginx calls
 two locations duplicates (`=` URIs, prefix/`^~` URIs; regexes have none). `escQ w` – `w` with a
 backslash before every `"` and `\`.
 
+*Client addresses (`allow`/`deny`).* `ClientAddr` – the TCP peer the shell hands in (`v.client`
+of the request's `Vars`): an IPv4 address as a 32-bit number, IPv6 as a 128-bit one, or
+`unknown`. `AccessRule` – one `allow` (`allow = true`) or `deny` with its `AccessAddr`: `all`,
+`unix:`, or a network `v4 net len`/`v6 net len`. `cidrMatch w net len a` – nginx's test
+`(a & mask) == (net & mask)` with the mask of a `len`-bit prefix of a `w`-bit address.
+`r.addr.matches c` – rule `r`'s address matches client `c` (by family). `accessView rules c` –
+the client as the rules see it (an IPv4-mapped IPv6 address as IPv4 when the list has IPv4 rules
+or `all`). `accessDenied eff c` – the effective list `eff.access` refuses `c`.
+`parseAccessAddr b` – an `allow`/`deny` argument as a rule address (and whether host bits were
+cleared).
+
 *Serving and the proxy.* `serveRequest h port req vars users` – the whole answer to a request,
 following internal redirects and `error_page` for at most `maxHops` hops; its `.run o` is the
 `Final` answer the shell sends. `Final.source` – the routing action (file, listing, proxy) a final
-answer hands out. `closesStream` – statuses after which the connection is closed. `NoEndBefore
+answer hands out. `answerRequest h port tls sni req vars users` – what the shell runs: 421 when
+`misdirected`, else `serveRequest` with `condFinal` on its answer (`tls`: the connection is TLS,
+`sni`: the name its handshake asked for). `certServer servers port sni` – the server whose
+certificate the handshake sent (the SNI name's, or the port's default without SNI). `tooLargeCode buf` – 414 or 431 for a head over `maxHead`;
+`skipNL buf 0` – where the request line starts. `closesStream` – statuses after which the connection is closed. `NoEndBefore
 buf k` – no request head ends in `buf` before position `k`. `wireName n` – a field name as
 rendered, lower-cased. `hopByHop`, `hiddenUpstream` – fields never forwarded to the upstream,
-never relayed from it. `connTokens hs` – the field names listed in `Connection`. `UpFrame` – how
+never relayed from it. `upstreamLine m t` – `m SP t SP HTTP/1.0 CRLF`; `proxyHead m t fs` – the
+request head the shell sends upstream: that line, one line per field of `fs`, the empty line.
+`connTokens hs` – the field names listed in `Connection`. `UpFrame` – how
 an upstream body ends (`none`, `length n`, `chunked`, `close`). `GoodChunk ch` – a chunk with a
 non-empty hex size of at most 16 digits equal to its (non-empty) data's length.
+
+*Chunked request bodies.* `r.chunked` – the request's body is framed by `Transfer-Encoding:
+chunked`. `teCodings hs` – the transfer codings the request lists (all `Transfer-Encoding` fields
+split at commas, trimmed, lower-cased, empty elements dropped). `bodyFraming minor hs` – which
+framing a head asks for (`.ok false`: `Content-Length`; `.ok true`: chunked) or the status that
+refuses it. `chunkFeed limit st total piece` – one piece of a chunked body fed to the decoder in
+state `st` (`ChunkSt.start` at first) with `total` bytes decoded before, under the body limit: a
+`BodyStep` (`more st' total'`, `done used` – the body ends `used` bytes into the piece –, `bad`,
+`tooBig`) and the data bytes decoded. `st.pending` – the declared size of the chunk being read
+that is not decoded yet. `v.after k` – the verdict `v` for a piece that follows `k` bytes (an
+end `used` bytes in becomes `k + used`). `Chunk` – a chunk as sent (`size` digits, `ext`
+extension, `data`). `chunkedWire cs zeros lastExt tr` – the bytes of a chunked body: each chunk
+as size, extension, CRLF, data, CRLF; the last chunk; trailer lines `name:value` CRLF; the final
+CRLF. `chunkedOk cs zeros lastExt tr` – it is well-formed: sizes of 1–16 hex digits equal to the
+non-empty data's length, a last chunk of 1–16 zeros, extensions `*(BWS ";" BWS token [BWS "=" BWS
+(token / quoted-string)])` of at most 4096 bytes, trailer fields with token names and field-byte
+values of at most 32768 bytes in all.
 
 ## Outside this contract
 
@@ -88,7 +147,9 @@ What these requirements do **not** cover, so that nobody reads more into them th
    discarding, since Lean 4.35 has no seek; the range's bounds are R20), the small-file cache,
    reading a directory for a listing (`listDir`), the TLS handshake (LeanTLS), worker processes,
    and filling in the request's variables (`$request_uri` from `originTarget`, R25; `$host`,
-   `$remote_addr`, `$server_name` from the chosen server).
+   `$remote_addr`, `$server_name` from the chosen server) and the client address `allow`/`deny`
+   check (R39: the TCP peer as the socket reports it; behind a load balancer that is the
+   balancer, since `set_real_ip_from`/`real_ip_header` are refused).
 2. **The file system is modelled as a function of path bytes.** Symlinks inside a served
    directory are followed; a file can change between the `stat` and the read. On a
    case-insensitive file system the shell enforces exact names below configured `root`/`alias`
@@ -96,10 +157,15 @@ What these requirements do **not** cover, so that nobody reads more into them th
 3. **Header values from outside the pure layer:** only the `Date` value (the shell's clock) and
    the values of relayed upstream fields. A proxied response carries the upstream's fields except
    hop-by-hop, framing and hidden ones (R31); their values are only cleaned by `renderHead` (R18),
-   not checked against their meaning.
-4. **Not implemented, and not claimed:** `If-Match`/`If-Unmodified-Since` (412); trailing
+   not checked against their meaning. `proxy_set_header` values are the configuration's text
+   with the request's variables expanded (R36); the `Via` pseudonym is drawn at random by the
+   shell (R35).
+4. **Not implemented, and not claimed:** preconditions on answers other than files, `return`
+   texts and listings answered 200 (proxied answers are forwarded unevaluated, as RFC 9110 §13.2.1
+   asks of a server that is not the origin); trailing
    wildcard and regex server names (refused by `nginx -t`); listen-address based server
-   selection (port only); regex captures. `client_max_body_size` is enforced only in `http`;
+   selection (port only); regex captures; request transfer codings other than `chunked` (501;
+   R34). `client_max_body_size` is enforced only in `http`;
    inside `server`/`location` it is refused by `nginx -t` rather than ignored. An `error_page`
    hop is a GET (HEAD stays HEAD), so a proxied error page is fetched with GET and without the
    request body.
@@ -129,6 +195,8 @@ namespace LeanNginx.Requirements
 open LeanNginx LeanNginx.Proofs
 -- `securityNames` is defined next to its theorems in `SpecConfig.lean` (see the vocabulary).
 open LeanNginx.Spec (securityNames)
+-- `rfcFileAnswer` (RFC 9110 §13.2.2 step by step) is defined in `SpecCond.lean` (see the vocabulary).
+open LeanNginx.Spec (rfcFileAnswer rfcStep3 rfcStep4 rfcStep5)
 
 /-! ## Requests (RFC 9112) -/
 
@@ -136,10 +204,12 @@ open LeanNginx.Spec (securityNames)
 The method is a token, the version is HTTP/1.0 or 1.1, every field name is a token (stored in
 lower case) and every value is made of legal field bytes. The request is exactly what its head
 says: the request line split at single spaces, then one field per line, in order, nothing
-dropped, merged or invented. A request with `Transfer-Encoding` is refused (411); every
-`Content-Length` it carries states the length the server uses, and without one the body is empty,
-so a front proxy and this server cannot disagree about where the request ends (request
-smuggling, CWE-444). `Host`, `Authorization`, the conditional fields and `Expect` occur at most
+dropped, merged or invented. A request with `Transfer-Encoding` is accepted only if it is
+HTTP/1.1, carries no `Content-Length` and lists exactly one coding, `chunked` (its body is then
+read as R34 says); every other request with `Transfer-Encoding` is refused. Every
+`Content-Length` a request carries states the length the server uses, and without one (and
+without chunked) the body is empty, so a front proxy and this server cannot disagree about where
+the request ends (request smuggling, CWE-444). `Host`, `Authorization`, the conditional fields and `Expect` occur at most
 once (nginx: "client sent duplicate header line"), and an HTTP/1.1 request has exactly one
 `Host`.
 Source: RFC 9112 §2–§6.3, §3.2; nginx `ngx_http_process_unique_header_line`. primary-spec -/
@@ -149,7 +219,9 @@ theorem R1_request_head (head : Bytes) (r : Request) (h : parseRequest head = .o
     (∃ line rest v thost, headLines head = line :: rest ∧
       splitOnByte 32 line = [r.method, r.target, v] ∧ parseVersion v = .ok r.minor ∧
       parseTarget r.target = .ok (thost, r.path, r.query) ∧ rest.mapM parseField = some r.headers) ∧
-    headerVals r.headers b!"transfer-encoding" = [] ∧
+    (r.chunked = false → headerVals r.headers b!"transfer-encoding" = []) ∧
+    (r.chunked = true → r.minor = 1 ∧ headerVals r.headers b!"content-length" = [] ∧
+      teCodings r.headers = [b!"chunked"]) ∧
     (∀ v ∈ headerVals r.headers b!"content-length", parseNat? v = some r.contentLength) ∧
     (headerVals r.headers b!"content-length" = [] → r.contentLength = 0) ∧
     (∀ n ∈ singletonFields, (headerVals r.headers n).length ≤ 1) ∧
@@ -158,7 +230,10 @@ theorem R1_request_head (head : Bytes) (r : Request) (h : parseRequest head = .o
     fun f hf => ⟨(Spec.parseRequest_fields head r h f hf).1, (Spec.parseRequest_fields head r h f hf).2,
       Spec.parseRequest_names_lower head r h f hf⟩,
     Spec.parseRequest_head_lines head r h,
-    Spec.parseRequest_no_transfer_encoding head r h, Spec.parseRequest_content_length head r h,
+    Spec.parseRequest_no_transfer_encoding head r h,
+    fun hc => ⟨(Spec.parseRequest_chunked head r h hc).1, (Spec.parseRequest_chunked head r h hc).2.1,
+      (Spec.parseRequest_chunked head r h hc).2.2.1⟩,
+    Spec.parseRequest_content_length head r h,
     Spec.parseRequest_no_content_length head r h, Spec.parseRequest_singletons head r h,
     Spec.parseRequest_http11_host head r h⟩
 
@@ -472,8 +547,8 @@ theorem R18_no_response_splitting (code : Nat) (hs : List (Bytes × Bytes)) :
 
 /-- **R19. Every response says where it ends, and an error status is an error.** A response with
 an in-memory body (`return`, error pages, listings) and a bodyless status (1xx, 204, 304) is its
-head alone, with no `Content-Length` and no body; any other carries `Content-Length` equal to its
-body length, and the body follows unless the request was HEAD. Every file answer (whole, partial,
+head alone, with no `Content-Length` and no body; a 205 has `Content-Length: 0` and no body (R38);
+any other carries `Content-Length` equal to its body length, and the body follows unless the request was HEAD. Every file answer (whole, partial,
 or 416) carries a `Content-Length` equal to the bytes that go with it. The decimal numbers the
 server writes read back as the numbers it means. `return` only produces 200–599 or 444, and every
 error routing produces is a 4xx or 5xx (400, 403, 404, 405, 500, or a `try_files … =code` clamped
@@ -483,7 +558,7 @@ primary-spec -/
 theorem R19_response_framing :
     (∀ head code pre ct body post, bodyless code = true →
       simpleWire head code pre ct body post = renderHead code (pre ++ post)) ∧
-    (∀ head code pre ct body post, bodyless code = false →
+    (∀ head code pre ct body post, bodyless code = false → code ≠ 205 →
       simpleWire head code pre ct body post =
         renderHead code (pre ++ [(b!"Content-Type", ct), (b!"Content-Length", decDigits body.length)] ++ post) ++
           (if head then [] else body)) ∧
@@ -497,7 +572,7 @@ theorem R19_response_framing :
       let l := (selectLocation sv.locations np.uri).getD defaultLocation
       (400 ≤ c ∧ c ≤ 599) ∨ sv.ret = some (c, none) ∨ (sv.ret = none ∧ l.ret = some (c, none))) :=
   ⟨fun head code pre ct body post hb => Spec.simpleWire_bodyless head code pre ct body post hb,
-    fun head code pre ct body post hb => Spec.simpleWire_framed head code pre ct body post hb,
+    fun head code pre ct body post hb h205 => Spec.simpleWire_framed head code pre ct body post hb h205,
     fun mime size tag lm rr => Spec.rangeResponse_framed mime size tag lm rr,
     Spec.parseNat_decDigits_roundtrip,
     fun args c t h => Spec.parseReturn_code args c t h,
@@ -508,30 +583,36 @@ Whatever `Range`, `If-Range` and conditional headers the client sends, the byte 
 response sends lies within the file, and its `Content-Length` is that range's length. A 206 sends
 bytes `a` to `b` of the file (`a ≤ b < size`) and says so in `Content-Range: bytes a-b/size`.
 Source: RFC 9110 §14.4, §15.3.7; CWE-125. primary-spec -/
-theorem R20_ranges_in_file (req : Request) (mime : Bytes) (size : Nat) (mtime : Int) :
-    (∀ off len, (fileResponse req mime size mtime).body = some (off, len) →
+theorem R20_ranges_in_file (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag : Bytes) :
+    (∀ off len, (fileResponse req mime size mtime now tag).body = some (off, len) →
       off + len ≤ size ∧
-        (b!"Content-Length", decDigits len) ∈ (fileResponse req mime size mtime).headers) ∧
-    ((fileResponse req mime size mtime).status = 206 →
-      ∃ a b, a ≤ b ∧ b < size ∧ (fileResponse req mime size mtime).body = some (a, b + 1 - a) ∧
+        (b!"Content-Length", decDigits len) ∈ (fileResponse req mime size mtime now tag).headers) ∧
+    ((fileResponse req mime size mtime now tag).status = 206 →
+      ∃ a b, a ≤ b ∧ b < size ∧ (fileResponse req mime size mtime now tag).body = some (a, b + 1 - a) ∧
         (b!"Content-Range",
             b!"bytes " ++ decDigits a ++ [45] ++ decDigits b ++ [47] ++ decDigits size) ∈
-          (fileResponse req mime size mtime).headers) :=
-  ⟨fun off len h => Spec.fileResponse_body_in_file req mime size mtime off len h,
-    fun hs => Spec.fileResponse_partial req mime size mtime hs⟩
+          (fileResponse req mime size mtime now tag).headers) :=
+  ⟨fun off len h => Spec.fileResponse_body_in_file req mime size mtime now tag off len h,
+    fun hs => Spec.fileResponse_partial req mime size mtime now tag hs⟩
 
-/-- **R21. 304 Not Modified exactly when the client's copy is current.** `If-None-Match` decides
-when present (weak comparison, `*` matches); otherwise `If-Modified-Since` must equal the file's
-`Last-Modified`. Equal ETags mean equal size and modification time, so a changed file never
-matches an old tag.
-Source: RFC 9110 §8.8.3, §13.1.2, §13.1.3, §13.2.2. primary-spec -/
+/-- **R21. 304 Not Modified only when the client's copy is current.** A file is answered 304 only
+for GET or HEAD, and only when `If-None-Match` lists its entity tag (weak comparison: `W/` is
+ignored on both sides) or `*`, or, without `If-None-Match`, when the file was not modified after
+the `If-Modified-Since` date (any of the three HTTP-date formats; an invalid date is ignored).
+Equal ETags mean equal size and modification time, so a changed file never matches an old tag.
+R37 gives the whole order of evaluation, including when a 304 is sent.
+Source: RFC 9110 §8.8.3, §13.1.2, §13.1.3, §13.2.2. -/
 theorem R21_not_modified :
-    (∀ (req : Request) (tag lm : Bytes), notModified req tag lm = true ↔
-      (∃ inm, header? req.headers b!"if-none-match" = some inm ∧ etagMatches inm tag = true) ∨
-      (header? req.headers b!"if-none-match" = none ∧
-        header? req.headers b!"if-modified-since" = some lm)) ∧
+    (∀ (req : Request) (size : Nat) (tag : Bytes) (lm : Int),
+      fileAnswer req size tag lm = .notModified →
+      (req.method = b!"GET" ∨ req.method = b!"HEAD") ∧
+      ((∃ inm, header? req.headers b!"if-none-match" = some inm ∧ etagMatches inm tag = true) ∨
+       (header? req.headers b!"if-none-match" = none ∧
+         ∃ d, (header? req.headers b!"if-modified-since").bind parseHttpDate = some d ∧ lm ≤ d))) ∧
+    (∀ inm tag, etagMatches inm tag = true ↔
+      ∃ t ∈ tagList inm, opaqueTag t = opaqueTag tag ∨ t = b!"*") ∧
     (∀ (s s' : Nat) (m m' : Int), etag s m = etag s' m' → s = s' ∧ m.toNat = m'.toNat) :=
-  ⟨Spec.notModified_iff, Spec.etag_injective⟩
+  ⟨Spec.fileAnswer_304, Spec.etagMatches_iff, Spec.etag_injective⟩
 
 /-- **R22. gzip is lossless and only used when it may be.** Decompressing what the gzip encoder
 produces gives back the original bytes, for every input and level. A gzip encoding is chosen only
@@ -680,10 +761,11 @@ accepts a configuration, every directive in it (at main level, in `events`, `htt
 `server` and every `location`) is accepted where it stands: implemented and allowed there, or a
 listed no-effect knob (`worker_processes`, `sendfile`, …). No unknown or misplaced directive is
 skipped. The access-control and header-rewriting directives of stock nginx that are not
-implemented (`allow`, `deny`, `satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`,
-`auth_request`, `proxy_set_header`, …) are on no no-effect list, are refused in every
+implemented (`satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`, `set_real_ip_from`,
+`auth_request`, `proxy_hide_header`, …) are on no no-effect list, are refused in every
 block, and a configuration with one in any location is refused: an operator who writes
-`deny all;` never gets a server that silently lets everyone in. Every effective `add_header` is a
+`satisfy any;` never gets a server that silently ignores it (`allow`/`deny` themselves are
+implemented, R39). Every effective `add_header` is a
 token name with a legal value and never a framing field (`Content-Length`, `Transfer-Encoding`,
 `Connection`), and every `error_page` code is one an error page can be shown for.
 Source: CWE-1188 (insecure default), CWE-284; nginx `nginx -t`. -/
@@ -760,10 +842,11 @@ theorem R29_end_to_end (h : HttpConf) (port : Nat) (req : Request) (vars : Serve
 says a request is ready, the buffer is exactly: empty-line bytes (CR/LF, ignored before a request,
 RFC 9112 §2.2), the head, the empty line that ends it (LF LF or LF CR LF; no earlier empty line
 ends it), a body of exactly `Content-Length` bytes within the limit, and the rest, where the next
-request starts; the head parses to the request (R1). Scanning only the newly read bytes gives the
+request starts; the head parses to the request (R1); a chunked body is framed as R34 says. Scanning only the newly read bytes gives the
 same verdict as scanning the whole buffer. Every other verdict that answers is a refusal that
-closes the connection: 431 (head too large), 413 (body over the limit), or the head's own parse
-error. The connection stays open exactly when `keepalive_timeout` is not 0, the client asked for
+closes the connection: a head too large (`tooLarge`, which the shell answers with `tooLargeCode`:
+414 when the request line itself is longer than `maxTarget`, else 431; R38), 413 (body over the
+limit), or the head's own parse error. The connection stays open exactly when `keepalive_timeout` is not 0, the client asked for
 keep-alive, the status leaves the stream in order and the response was completely framed; the
 `Connection` header says what the server does (`keepalive_timeout 0` always says `close`).
 Source: RFC 9112 §2.2, §6.3, §9.3, §9.6; CWE-444 (request smuggling). primary-spec -/
@@ -778,8 +861,9 @@ theorem R30_framing :
       ∀ j, max hs k ≤ j → j < he → headEndAt buf j = none) ∧
     (∀ buf k mb, NoEndBefore buf k → frame buf k mb = frame buf 0 mb) ∧
     (∀ buf k mb code, (frame buf k mb).rejectCode = some code →
-      code = 431 ∨ code = 413 ∨ ∃ hs he, frame buf k mb = .bad code hs he ∧
+      frame buf k mb = .tooLarge ∨ code = 413 ∨ ∃ hs he, frame buf k mb = .bad code hs he ∧
         parseRequest (buf.data.toList.extract hs he) = .error code) ∧
+    (∀ buf, tooLargeCode buf = 414 ∨ tooLargeCode buf = 431) ∧
     (∀ ka req code complete,
       (keepAfter ka req code complete = true ↔
         ka ≠ 0 ∧ req.keepAlive = true ∧ code ∉ closesStream ∧ complete = true) ∧
@@ -788,7 +872,8 @@ theorem R30_framing :
     connHeader false = (b!"Connection", b!"close") :=
   ⟨fun buf k mb req hs he bs be h => Spec.frame_ready buf k mb req hs he bs be h,
     fun buf k mb hk => Spec.frame_incremental buf k mb hk,
-    fun buf k mb code h => Spec.frame_reject buf k mb code h,
+    fun buf k mb code h => Spec.frame_reject_sent buf k mb code h,
+    fun buf => (Spec.tooLargeCode_spec buf).1,
     fun ka req code complete =>
       ⟨(Spec.keepAfter_spec ka req code complete).1, (Spec.keepAfter_spec ka req code complete).2.1⟩,
     (Spec.keepAfter_spec 0 default 0 false).2.2.1, (Spec.keepAfter_spec 0 default 0 false).2.2.2⟩
@@ -804,7 +889,11 @@ names in `Connection`; a `Content-Length` exactly when the upstream body's lengt
 then exactly one, with that length; never `Transfer-Encoding` (`add_header` can add neither). The
 upstream's framing is accepted only when it is unambiguous (else 502); interim 1xx answers are
 never relayed; a chunked body is decoded exactly and nothing after its last chunk is relayed; a
-body of known length relays exactly that many bytes, whatever reads they arrive in.
+body of known length relays exactly that many bytes, whatever reads they arrive in. The
+request the shell actually sends is `proxyHead` of `proxyPlan`'s fields: `upstreamFields` plus
+`proxy_set_header`, `Max-Forwards` and `Via`, for which R36 restates the `Host`,
+`Content-Length`, hop-by-hop and line-count promises (`Host` may then be the configured
+`proxy_set_header Host` value).
 Source: RFC 9110 §7.6.1, §8.6, §15.2; RFC 9112 §6.3, §7.1; CWE-444, CWE-113. primary-spec -/
 theorem R31_proxy_heads :
     (∀ host m hs n, (upstreamFields host m hs n).filter (fun f => wireName f.1 == b!"host") =
@@ -911,5 +1000,689 @@ theorem R33_redirects :
         .final (.simple code b!"text/html" body ((b!"Location", loc) :: hs))) :=
   ⟨fun h sv req v np o c loc hr => Spec.route_redirect_origin h sv req v np o c loc hr,
     Spec.hopOf_redirect_location⟩
+
+/-! ## Access by client address -/
+
+/-- **R39. `allow`/`deny` decide by the first matching rule, and a refused client gets 403 and
+nothing of the location, also through internal redirects.** (a) The client is refused exactly
+when the first rule of the list in force that matches it is a `deny`; no match lets it in. The
+list in force is the nearest level's (`location`, else `server`, else `http`) as a whole: a level
+with any rule replaces the inherited list. `allow`/`deny` each append one rule in text order and
+take exactly one argument that parses as an address (else `nginx -t` fails). An IPv4-mapped IPv6
+client is checked as IPv4 when the list has IPv4 rules or `all`, as in nginx. (b) For every
+configuration, request, client address, credentials and file system: when no `return` answers
+first and the location's rules refuse the client, the hop answers 403 before `auth_basic` and
+without looking at any file; any content `serveRequest` hands out (file, listing, proxied response)
+comes from a hop, for the request's own client, whose location lets the client in, whichever
+index, `try_files` or `error_page` redirects lead there; the request's own location refusing the
+client gives the 403 page when it has no `error_page 403`; and a `try_files` entry pointing into
+another location that refuses the client is an internal redirect made without a `stat`, so the
+answer is the same whether or not the file exists. (c) `deny all` with only `deny` rules before
+it refuses every client. (d) `cidrMatch` is exactly "same first `len` bits": as bits, and as
+equality after dropping the low `w - len` bits; parsed prefixes fit the address width.
+Not covered: the shell's reading of the peer address (unverified); an `error_page` hop for some
+other error that leads into a refusing location answers that first error's page (no recursive
+`error_page`; nginx would answer 403 there), still without the location's content; with an
+`error_page 403` the answer is that page's, as for any error (R29, R32); `satisfy`,
+`limit_except` and `real_ip` stay refused. Vectors: `vector_parse_access`, `vector_cidr`,
+`vector_access_decision`, `vector_access_config`, `vector_access_end_to_end`.
+Source: nginx `ngx_http_access_module` (`allow`, `deny`), `ngx_ptocidr`; RFC 4291 §2.2, §2.5.5.2;
+RFC 9110 §15.5.4; CWE-284. primary-spec -/
+theorem R39_access :
+    -- (a) the decision
+    (∀ (eff : Settings) (c : ClientAddr),
+      accessDenied eff c = true ↔
+        ∃ pre r post, eff.access.getD [] = pre ++ r :: post ∧ r.allow = false ∧
+          r.addr.matches (accessView (eff.access.getD []) c) = true ∧
+          ∀ r' ∈ pre, r'.addr.matches (accessView (eff.access.getD []) c) = false) ∧
+    (∀ (eff : Settings) (c : ClientAddr), eff.access = none → accessDenied eff c = false) ∧
+    (∀ (h : HttpConf) (sv : Server) (l : Location),
+      (effective h sv l).access = (l.s.access <|> sv.s.access <|> h.s.access)) ∧
+    (∀ (rules : List AccessRule) (a : Nat),
+      accessView rules (.v4 a) = .v4 a ∧ accessView rules .unknown = .unknown ∧
+      accessView rules (.v6 a) =
+        (if isV4Mapped a = true ∧ rules.any AccessRule.v4Side = true then .v4 (a % 2 ^ 32)
+         else .v6 a)) ∧
+    (∀ (d : Directive) (s s' : Settings),
+      (elabSetting .allow d s = .ok s' ↔
+        ∃ a r w, d.args = [a] ∧ d.block = none ∧ parseAccessAddr a = some (r, w) ∧
+          s' = { s with access := some (s.access.getD [] ++ [⟨true, r⟩]) }) ∧
+      (elabSetting .deny d s = .ok s' ↔
+        ∃ a r w, d.args = [a] ∧ d.block = none ∧ parseAccessAddr a = some (r, w) ∧
+          s' = { s with access := some (s.access.getD [] ++ [⟨false, r⟩]) })) ∧
+    -- (b) routing: 403 first, no stat
+    (∀ (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
+      (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes),
+      sv.ret = none →
+      ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none →
+      accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+        v.client = true →
+      routeAuth h sv req v np users authz = .done (.error 403)) ∧
+    -- (b) end to end: content only from a location that lets the client in
+    (∀ (h : HttpConf) (port : Nat) (req : Request) (vars : Server → Vars)
+      (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind) (a : Action),
+      ((serveRequest h port req vars users).run o).source = some a →
+      a.isContent = true ∧ ∃ sv np' req' v', selectServer h.servers port req.host = some sv ∧
+        v'.client = (vars sv).client ∧
+        (routeAuth h sv req' v' np' users (header? req.headers b!"authorization")).run o = a ∧
+        accessDenied (effective h sv ((selectLocation sv.locations np'.uri).getD defaultLocation))
+          (vars sv).client = false) ∧
+    -- (b) end to end: the request's own location refuses the client
+    (∀ (h : HttpConf) (port : Nat) (req : Request) (vars : Server → Vars)
+      (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind) (sv : Server) (np : NPath),
+      selectServer h.servers port req.host = some sv → normalizePath req.path = some np →
+      sv.ret = none →
+      ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none →
+      accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+        (vars sv).client = true →
+      (((effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)).errorPages.getD []).lookup 403) = none →
+      (serveRequest h port req vars users).run o = errorFinal h 403 []) ∧
+    -- (b) `try_files` into a refusing location: a redirect, the same for every file system
+    (∀ (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath) (item r : Bytes)
+      (rest : List Bytes) (np' : NPath) (base : Bytes) (segs : List Bytes) (o : Bytes → Option Kind),
+      let l := (selectLocation sv.locations np.uri).getD defaultLocation
+      sv.ret = none → l.ret = none → l.proxy = none →
+      (req.method == b!"GET" || req.method == b!"HEAD") = true →
+      l.tryFiles = some (item :: r :: rest) →
+      normalizeDecoded (expand v item) = some np' →
+      fsTarget l (effective h sv l) np' = some (base, segs) →
+      (selectLocation sv.locations np'.uri).getD defaultLocation ≠ l →
+      accessDenied (effective h sv ((selectLocation sv.locations np'.uri).getD defaultLocation))
+        v.client = true →
+      (route h sv req v np).run o = .internal np' none) ∧
+    -- (c) `deny all`
+    (∀ (eff : Settings) (pre post : List AccessRule) (c : ClientAddr),
+      eff.access = some (pre ++ ⟨false, .all⟩ :: post) → (∀ r ∈ pre, r.allow = false) →
+      accessDenied eff c = true) ∧
+    -- (d) CIDR matching
+    (∀ (w net len a : Nat), len ≤ w →
+      (cidrMatch w net len a = true ↔ ∀ i, w - len ≤ i → i < w → a.testBit i = net.testBit i) ∧
+      (a < 2 ^ w → net < 2 ^ w →
+        (cidrMatch w net len a = true ↔ a / 2 ^ (w - len) = net / 2 ^ (w - len)))) ∧
+    (∀ (n l a : Nat),
+      (AccessAddr.v4 n l).matches (.v4 a) = cidrMatch 32 n l a ∧
+      (AccessAddr.v6 n l).matches (.v6 a) = cidrMatch 128 n l a ∧
+      (AccessAddr.v4 n l).matches (.v6 a) = false ∧ (AccessAddr.v6 n l).matches (.v4 a) = false) ∧
+    (∀ (b : Bytes) (r : AccessAddr) (w : Bool), parseAccessAddr b = some (r, w) →
+      (∀ n l, r = .v4 n l → l ≤ 32) ∧ (∀ n l, r = .v6 n l → l ≤ 128)) :=
+  ⟨Spec.accessDenied_iff, Spec.accessDenied_none, Spec.effective_access, Spec.accessView_spec,
+    fun d s s' => ⟨Spec.elabSetting_allow d s s', Spec.elabSetting_deny d s s'⟩,
+    fun h sv req v np users authz hs hl ha =>
+      Spec.routeAuth_access_denied h sv req v np users authz hs hl ha,
+    fun h port req vars users o a hs => Spec.serveRequest_content_access h port req vars users o a hs,
+    fun h port req vars users o sv np hsv hnp hs hl ha hep =>
+      Spec.serveRequest_access_denied h port req vars users o sv np hsv hnp hs hl ha hep,
+    fun h sv req v np item r rest np' base segs o hs hl hp hm htf hn hf hother hden =>
+      Spec.route_tryFiles_denied h sv req v np item r rest np' base segs o hs hl hp hm htf hn hf
+        hother hden,
+    fun eff pre post c heq hpre => Spec.accessDenied_deny_all eff pre post heq hpre c,
+    fun w net len a hl => ⟨Spec.cidrMatch_iff_bits w net len a hl,
+      fun ha hn => Spec.cidrMatch_iff_div w net len a hl ha hn⟩,
+    fun n l a => by
+      obtain ⟨-, -, h1, h2, h3, h4, -, -⟩ := Spec.matches_spec n l a .unknown
+      exact ⟨h1, h2, h3, h4⟩,
+    Spec.parseAccessAddr_len⟩
+/-! ## Reverse proxy manners (RFC 9110 §7.6, §15.2) -/
+
+/-- **R35. The proxy does not forward to itself, announces itself, and keeps the hop rules.**
+Plain words: a `proxy_pass` that points back at its own server would forward each request to
+itself until connections run out. `nginx -t` refuses one that names, with the same port, one of
+the server's own listen addresses, or a loopback/"any" address (127.0.0.0/8, `::1`, `localhost`,
+`0.0.0.0`, `::`) when the server listens on every address (`proxyHitsListen`). Names that only
+resolve to this machine at run time are caught at run time instead: every request sent upstream
+carries this server's `Via` entry `viaValue minor pseudo` (`1.<minor> <pseudonym>`, the protocol
+the request came in with and a pseudonym chosen at random when the server starts), after the
+client's own `Via` fields; a request whose `Via` already names the pseudonym (`viaHas`) is not
+forwarded (`proxyPlan` answers `loop`, sent as 508 Loop Detected), and the entry this server
+adds is one that check recognises, so a loop stops at its second pass. `Via` is not added to
+responses: a reverse proxy is a gateway, which MAY send it there (nginx does not). An `OPTIONS`
+with `Max-Forwards: 0` is answered here (`options`, a 200), with `n+1` it is forwarded with
+exactly one `Max-Forwards: n`, with an invalid or repeated value it is refused (400); other
+methods are never answered or refused for it. `TRACE` is never proxied (routing answers 405, as
+nginx does), so the `Max-Forwards` rule for TRACE holds vacuously. An interim (1xx) upstream
+answer is never taken as the final one: it is a 1xx other than 101 (an upstream 101 is a 502),
+relayed to an HTTP/1.1 client as its status line and relayable fields (`interimWire`), and not
+at all to an HTTP/1.0 client.
+Not covered: the pseudonym's randomness and that every worker process uses the same one (the
+shell does both); a loop through another proxy that strips `Via`; the request line still says
+`HTTP/1.0` (RFC 9112 §2.3 asks for the proxy's own version; see `rfc-musts.csv`).
+Vocabulary: `proxyPlan pseudo minor method host hs bodyLen look sets` – the proxy's decision for a
+request received over HTTP/1.`minor` with fields `hs`, sent upstream as `method` with default
+`Host` `host`, `proxy_set_header` entries `sets` and variables `look`; `maxForwards hs` – the
+parsed `Max-Forwards` (`absent`, `bad`, `val n`); `selfProxy`/`proxyHitsListen` – a location's
+upstream reaching one of its server's listeners; `interimWire minor code hs` – what the client
+gets for an interim answer.
+Source: RFC 9110 §7.6, §7.6.2, §7.6.3, §9.3.8, §15.2; nginx (TRACE is 405). primary-spec -/
+theorem R35_proxy_manners :
+    (∀ ds cfg w, elabConfig ds = .ok (cfg, w) →
+      ∀ sv ∈ cfg.http.servers, ∀ l ∈ sv.locations, ∀ up, l.proxy = some up →
+        ∀ li ∈ sv.listens, proxyHitsListen up li = false) ∧
+    (∀ pseudo minor method host hs bodyLen look sets, viaHas pseudo hs = true →
+      proxyPlan pseudo minor method host hs bodyLen look sets = .loop) ∧
+    (∀ pseudo minor method host hs bodyLen look sets fs,
+      proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs →
+      viaHas pseudo hs = false ∧
+      fs.filter (fun f => wireName f.1 == b!"via") =
+        (forwardable hs).filter (fun f => wireName f.1 == b!"via") ++
+          [(b!"Via", viaValue minor pseudo)]) ∧
+    (∀ pseudo minor (hs : List (Bytes × Bytes)) n, isToken pseudo = true →
+      wireName n = b!"via" → (n, viaValue minor pseudo) ∈ hs → viaHas pseudo hs = true) ∧
+    (∀ pseudo minor host hs bodyLen look sets, viaHas pseudo hs = false →
+      (maxForwards hs = .val 0 →
+        proxyPlan pseudo minor b!"OPTIONS" host hs bodyLen look sets = .options) ∧
+      (maxForwards hs = .bad →
+        proxyPlan pseudo minor b!"OPTIONS" host hs bodyLen look sets = .badMaxForwards) ∧
+      (∀ n, maxForwards hs = .val (n + 1) →
+        ∃ fs, proxyPlan pseudo minor b!"OPTIONS" host hs bodyLen look sets = .forward fs ∧
+          fs.filter (fun f => wireName f.1 == b!"max-forwards") =
+            [(b!"Max-Forwards", decDigits n)])) ∧
+    (∀ pseudo minor method host hs bodyLen look sets, method ≠ b!"OPTIONS" →
+      proxyPlan pseudo minor method host hs bodyLen look sets = .loop ∨
+        ∃ fs, proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs) ∧
+    (∀ h sv req v np o up target, (route h sv req v np).run o = .proxy up target →
+      req.method ≠ b!"TRACE") ∧
+    (∀ head code hs, upstreamVerdict head = .interim code hs →
+      100 ≤ code ∧ code < 200 ∧ code ≠ 101 ∧ parseUpstreamHead head = some (code, hs)) ∧
+    (∀ minor code hs, interimWire 0 code hs = [] ∧
+      (minor ≠ 0 → interimWire minor code hs = renderHead code (relayable hs) ∧
+        ∀ f ∈ relayable hs,
+          wireName f.1 ≠ b!"content-length" ∧ wireName f.1 ≠ b!"transfer-encoding")) :=
+  ⟨Spec.elabConfig_no_self_proxy, Spec.proxyPlan_loop,
+    fun pseudo minor method host hs bodyLen look sets fs h =>
+      ⟨(Spec.proxyPlan_forward pseudo minor method host hs bodyLen look sets fs h).1,
+        Spec.proxyPlan_via pseudo minor method host hs bodyLen look sets fs h⟩,
+    fun pseudo minor hs n hp hn hm => Spec.viaHas_of_mem pseudo minor hp hs n hn hm,
+    fun pseudo minor host hs bodyLen look sets hv =>
+      ⟨Spec.proxyPlan_options_zero pseudo minor host hs bodyLen look sets hv,
+        Spec.proxyPlan_options_bad pseudo minor host hs bodyLen look sets hv,
+        fun n hm => Spec.proxyPlan_options_dec pseudo minor host hs bodyLen look sets n hv hm⟩,
+    Spec.proxyPlan_other, Spec.route_proxy_not_trace, Spec.upstreamVerdict_interim,
+    Spec.interimWire_spec⟩
+
+/-- **R36. `proxy_set_header` removes or replaces exactly the fields it names, and the upstream
+head stays unambiguous.** Plain words: the effective `proxy_set_header` entries of a location
+(inherited as a whole from the nearest block that has any, as in nginx) are expanded with the
+request's variables (`setValue look sets n` is the expanded value for field `n`, `look` the
+variables: `$remote_addr`, `$host`, `$proxy_add_x_forwarded_for`, `$http_<name>`, …). For every
+configuration, request and set of entries, when the request is forwarded: (a) a field set to an
+empty value is absent from the upstream request, whatever the client sent
+(`proxy_set_header Authorization "";` guarantees the client's credentials never reach the
+upstream); (b) a field set to a non-empty value appears exactly once, with the expanded value,
+replacing the client's; `Host` appears exactly once, the set value if it expands to something,
+else the configured upstream's; (c) no field the proxy owns can be set (`proxySetRefused`:
+`Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `Keep-Alive`, `TE`, `Trailer`,
+`Proxy-Connection`, `Expect`, `Via`, `Max-Forwards`; `nginx -t` refuses them too), so R31's
+promises still hold: exactly one `Content-Length` as the body requires, no hop-by-hop field but
+the proxy's own `Host`, `Connection: close` and `Content-Length`, and one line per field, so no
+expanded value can split the request (values are cleaned by `renderField`, R18).
+Not covered: that each variable expands to what nginx would put there beyond the vectors
+(`vector_proxy_plan`); `$remote_addr` comes from the shell.
+Source: nginx `proxy_set_header`; RFC 9110 §7.6.1; CWE-113, CWE-444. -/
+theorem R36_proxy_set_header :
+    (∀ pseudo minor method host hs bodyLen look sets fs n,
+      proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs →
+      n ≠ b!"host" →
+      (setValue look sets n = some [] → fs.filter (fun f => wireName f.1 == n) = []) ∧
+      (∀ v, v ≠ [] → setValue look sets n = some v →
+        ∃ name, wireName name = n ∧ fs.filter (fun f => wireName f.1 == n) = [(name, v)])) ∧
+    (∀ look sets n v, setValue look sets n = some v → n ∉ proxySetRefused) ∧
+    (∀ pseudo minor method host hs bodyLen look sets fs,
+      proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs →
+      fs.filter (fun f => wireName f.1 == b!"host") =
+        [(b!"Host", match setValue look sets b!"host" with
+          | some v => if v.isEmpty then host else v
+          | none => host)] ∧
+      fs.filter (fun f => wireName f.1 == b!"content-length") =
+        (if bodyLen > 0 || needsLength method then [(b!"Content-Length", decDigits bodyLen)] else []) ∧
+      (∀ f ∈ fs, wireName f.1 ∈ hopByHop →
+        f.1 = b!"Host" ∨ f = (b!"Connection", b!"close") ∨
+          f = (b!"Content-Length", decDigits bodyLen))) ∧
+    (∀ m t fs, (∀ c ∈ m ++ t, c ≠ 10) → (proxyHead m t fs).count 10 = fs.length + 2) :=
+  ⟨fun pseudo minor method host hs bodyLen look sets fs n h hn =>
+      ⟨fun he => Spec.proxyPlan_set_empty pseudo minor method host hs bodyLen look sets fs n hn he h,
+        fun v hv hs' => Spec.proxyPlan_set_value pseudo minor method host hs bodyLen look sets fs n v
+          hn hv hs' h⟩,
+    Spec.setValue_not_refused,
+    fun pseudo minor method host hs bodyLen look sets fs h =>
+      ⟨Spec.proxyPlan_host pseudo minor method host hs bodyLen look sets fs h,
+        Spec.proxyPlan_cl pseudo minor method host hs bodyLen look sets fs h,
+        Spec.proxyPlan_no_hop pseudo minor method host hs bodyLen look sets fs h⟩,
+    Spec.proxyHead_lf⟩
+/-! ## RFC 9110 / RFC 9112 MUSTs decided by the pure layer -/
+
+/-- **R40a. Only origin-form and absolute-form (`http://`, `https://`) targets are accepted, and
+an absolute URI must name a host.** Every accepted request's target starts with `/`, or is an
+`http://` or `https://` URI (scheme in any letter case) whose authority is non-empty and shaped
+like a host with an optional port, and that authority is the request's host (the `Host` field is
+then ignored). Authority-form, asterisk-form and other schemes are never accepted. (An `https://`
+target is accepted as RFC 9112 §3.2.2 requires; one received without TLS is answered 421, R38.)
+Not covered: whether an absolute URI's authority names this server (it is routed by
+`server_name` like a `Host`).
+Source: RFC 9110 §4.2.1, §4.2.2, §7.1; RFC 9112 §3.2, §3.2.2. -/
+theorem R40a_request_targets :
+    ∀ (head : Bytes) (r : Request), parseRequest head = .ok r →
+      r.target.head? = some 47 ∨
+        (∃ n, ((n = 7 ∧ isPrefixB b!"http://" (lowerB r.target) = true) ∨
+            (n = 8 ∧ isPrefixB b!"https://" (lowerB r.target) = true)) ∧
+          (splitFirst 47 (r.target.drop n)).1 ≠ [] ∧
+          hostOk (splitFirst 47 (r.target.drop n)).1 = true ∧
+          r.host = some (hostName (splitFirst 47 (r.target.drop n)).1)) :=
+  fun head r h => Spec.parseRequest_target_forms head r h
+
+/-- **R40b. Received fields are parsed as RFC 9110 says.** A request head is never processed
+beyond `maxHead` (32 KiB): the server stops waiting for a head once it holds more without one,
+every head it parses ends within it, and the answer to a longer one is 414 when the request line
+itself is too long, else 431 (`tooLargeCode`, R38). Every stored field
+value, in a request or an upstream response, is trimmed of surrounding spaces and tabs. A list
+value `e₁,…,eₙ` (`joinWith [44] es`) is read as exactly its elements with their OWS trimmed, and
+replacing it by any list with the same non-blank elements in the same order (empty elements added
+or removed anywhere) changes neither keep-alive (`Connection`) nor gzip (`Accept-Encoding`). An
+upstream response head with a space or tab before a field's colon, or an obs-folded line, is
+refused (502) instead of being forwarded.
+Not covered: list fields other than `Connection` and `Accept-Encoding`.
+Source: RFC 9110 §5.4, §5.5, §5.6.1.2; RFC 9112 §5.1, §5.2. -/
+theorem R40b_received_fields :
+    (∀ buf k mb,
+      (∀ s, frame buf k mb = .needHead s → buf.size ≤ maxHead) ∧
+      (∀ req hs he bs be, frame buf k mb = .ready req hs he bs be → he ≤ maxHead) ∧
+      (∀ code hs he, frame buf k mb = .bad code hs he → he ≤ maxHead) ∧
+      (∀ req hs he bs, frame buf k mb = .chunked req hs he bs → he ≤ maxHead) ∧
+      (tooLargeCode buf = 414 ∨ tooLargeCode buf = 431)) ∧
+    (∀ head r, parseRequest head = .ok r → ∀ f ∈ r.headers,
+      (∀ c, f.2.head? = some c → isWS c = false) ∧ (∀ c, f.2.getLast? = some c → isWS c = false)) ∧
+    (∀ head code hs, parseUpstreamHead head = some (code, hs) → ∀ f ∈ hs,
+      (∀ c, f.2.head? = some c → isWS c = false) ∧ (∀ c, f.2.getLast? = some c → isWS c = false)) ∧
+    (∀ es : List Bytes, es ≠ [] → (∀ e ∈ es, 44 ∉ e) →
+      (splitOnByte 44 (joinWith [44] es)).map trimWS = es.map trimWS) ∧
+    (∀ (r : Request) pre post n (es es' : List Bytes), es ≠ [] → es' ≠ [] →
+      (∀ e ∈ es ++ es', 44 ∉ e) →
+      es.filter (fun e => trimWS e != []) = es'.filter (fun e => trimWS e != []) →
+      { r with headers := pre ++ (n, joinWith [44] es) :: post }.keepAlive =
+        { r with headers := pre ++ (n, joinWith [44] es') :: post }.keepAlive ∧
+      acceptsGzip (pre ++ (n, joinWith [44] es) :: post) =
+        acceptsGzip (pre ++ (n, joinWith [44] es') :: post)) ∧
+    (∀ head line rest, headLines head = line :: rest →
+      (∃ l ∈ rest, (∃ c, l.head? = some c ∧ isWS c = true) ∨
+        (∃ c, (splitFirst 58 l).1.getLast? = some c ∧ isWS c = true)) →
+      upstreamVerdict head = .bad ∧ upstreamErrorCode .bad = 502) :=
+  ⟨Spec.frame_head_bounded, Spec.parseRequest_values_trimmed, Spec.parseUpstreamHead_values_trimmed,
+    Spec.list_elements_read,
+    fun r pre post n es es' h1 h2 h3 h4 =>
+      ⟨Spec.keepAlive_ignores_empty r pre post n es es' h1 h2 h3 h4,
+        Spec.acceptsGzip_ignores_empty pre post n es es' h1 h2 h3 h4⟩,
+    fun head line rest hl hw => (Spec.upstream_ws_refused head line rest hl hw).2⟩
+
+/-- **R40c. Generated heads follow the grammar.** Every response head starts with `HTTP/1.1`, a
+space, the code, a space (also with no reason phrase), the reason and CRLF; each field line is
+the name's `tchar`s, `:`, one space, the value and CRLF (no whitespace before the colon); the byte
+after the status line is never a space or tab. A HEAD request without `Range` for a file gets the
+status and fields a GET gets (the same `Content-Length`) and no body; a 304 for a file has no
+`Content-Length` and no body. A file answer without `add_header` names no field twice. The list
+fields the server writes (`Allow`, `Vary`, `Connection`) have no empty elements. `Server` is the
+bare product name. The `Basic` challenge is `Basic realm="…"`: one parameter, no whitespace around
+`=`, its realm a well-formed quoted-string from which a recipient reads back the configured realm
+(quotes and control bytes removed); a backslash is sent as a quoted-pair (it used to escape the
+closing quote).
+Not covered: `add_header` (operator text, which may repeat a generated field, as in nginx), the
+field set of in-memory answers beyond R18/R19, a configured `return 401` (no challenge, as in
+nginx), and HEAD with a `Range` field: range handling is defined for GET only (RFC 9110 §14.2,
+R38), so such a HEAD gets the head of the whole file (200) where the GET may get 206 or 416.
+Source: RFC 9110 §5.3, §5.6.1.1, §5.6.3, §6.2, §8.6, §10.1.5, §11.2, §11.5; RFC 9112 §2.2, §4. -/
+theorem R40c_generated_heads :
+    (∀ code hs, renderHead code hs =
+      b!"HTTP/1.1 " ++ decDigits code ++ [32] ++ reason code ++ [13, 10] ++
+        hs.flatMap renderField ++ [13, 10]) ∧
+    (∀ f : Bytes × Bytes, renderField f = cleanName f.1 ++ [58, 32] ++ cleanValue f.2 ++ [13, 10] ∧
+      ∀ c ∈ cleanName f.1, isTChar c = true ∧ isWS c = false) ∧
+    (∀ code hs, ∀ c, ((renderHead code hs).drop (statusLine code).length).head? = some c →
+      isWS c = false) ∧
+    (∀ types (req : Request) path size mtime now eff err, header? req.headers b!"range" = none →
+      filePlan types { req with method := b!"HEAD" } path size mtime now eff err =
+        match filePlan types { req with method := b!"GET" } path size mtime now eff err with
+        | .plain st hs _ => .plain st hs none
+        | .gzip l hd _ => .gzip l hd false) ∧
+    (∀ types req path size mtime now (eff : Settings) hs body,
+      (∀ e ∈ eff.addHeaders.getD [], wireName e.1 ≠ b!"content-length") →
+      filePlan types req path size mtime now eff none = .plain 304 hs body →
+      hs.filter (fun f => wireName f.1 == b!"content-length") = [] ∧ body = none) ∧
+    (∀ types req path size mtime now (eff : Settings) tokens date keep,
+      eff.addHeaders.getD [] = [] →
+      (∀ st hs b, filePlan types req path size mtime now eff none = .plain st hs b →
+        ((baseHeaders tokens date ++ hs ++ [connHeader keep]).map (fun f => wireName f.1)).Nodup) ∧
+      (∀ l hd sb, filePlan types req path size mtime now eff none = .gzip l hd sb → ∀ z,
+        ((baseHeaders tokens date ++ hd z ++ [connHeader keep]).map (fun f => wireName f.1)).Nodup)) ∧
+    ((∀ code, ∀ f ∈ allowFor code, f.2 = b!"GET, HEAD") ∧
+      (∀ eff code, ∀ f ∈ errorExtraHeaders eff code, f.1 = b!"Allow" → f.2 = b!"GET, HEAD") ∧
+      (∀ mime size mtime z vary, ∀ f ∈ gzipHeaders mime size mtime z vary,
+        f.1 = b!"Vary" → f.2 = b!"Accept-Encoding") ∧
+      (∀ keep, (connHeader keep).2 = b!"keep-alive" ∨ (connHeader keep).2 = b!"close") ∧
+      (∀ v ∈ [b!"GET, HEAD", b!"Accept-Encoding", b!"keep-alive", b!"close"],
+        ∀ e ∈ splitOnByte 44 v, trimWS e ≠ [])) ∧
+    (∀ tokens date, (serverName tokens = b!"leannginx" ∨ serverName tokens = b!"leannginx/0.1.0") ∧
+      baseHeaders tokens date = [(b!"Server", serverName tokens), (b!"Date", date)]) ∧
+    (∀ (eff : Settings) realm, eff.authBasic = some (some realm) →
+      authChallenge eff =
+        [(b!"WWW-Authenticate", b!"Basic realm=" ++ [34] ++ realmQuoted realm ++ [34])] ∧
+      qsBody (realmQuoted realm) = true ∧
+      qsUnescape (realmQuoted realm) = realm.filter (fun c => c != 34 && fieldByteOk c)) :=
+  ⟨Spec.renderHead_status_line, Spec.renderField_shape, Spec.renderHead_no_ws_after_start,
+    fun types req path size mtime now eff err hr =>
+      Spec.filePlan_head types req path size mtime now eff err hr,
+    fun types req path size mtime now eff hs body hadd h =>
+      Spec.filePlan_304_no_length types req path size mtime now eff hs body hadd h,
+    fun types req path size mtime now eff tokens date keep hadd =>
+      Spec.filePlan_fields_distinct types req path size mtime now eff tokens date keep hadd,
+    Spec.generated_lists_no_empty, Spec.serverName_product, Spec.authChallenge_quoted⟩
+
+/-- **R40d. The proxy forwards and relays fields unchanged, and speaks HTTP/1.0 in origin form.**
+Towards the upstream, about what the shell sends (`proxyHead method target fs`, then the body,
+for `proxyPlan … = .forward fs`; `Main.proxyRequest`): the request line is
+`method SP target SP HTTP/1.0` and is followed directly by `Host`, the only `Host` line; exactly
+one `Connection: close`; exactly one `Content-Length`, equal to the body's length, when there is
+a body or the method is POST/PUT/PATCH (none otherwise), and no `Transfer-Encoding`; every client
+field that is not hop-by-hop, not named in the client's `Connection`, not named by a
+`proxy_set_header` entry (the RFC's "unless configured"; `setValue look sets x = none`), not
+`Via` (the proxy appends its own entry after the client's, R35) and not `Max-Forwards` on an
+`OPTIONS` (decremented, R35) — so unrecognized fields, `Authorization` and the conditional
+fields — is forwarded with the same lines, values and order; the target starts with `/` (origin
+form, also across internal redirects and `error_page`), given a `proxy_pass` URI part that
+starts with `/`, as every parsed one does. Back towards the client: every upstream field the
+proxy does not hide and that the upstream does not name in `Connection` (`Allow`,
+`WWW-Authenticate`, `Vary`, …) is relayed with the same lines in the same order, followed only by
+the location's `add_header` lines of that name (none for statuses `add_header` does not apply to,
+such as 401 and 405); the proxy's own fields (`Server`, `Date`, `Content-Length`, `Connection`)
+never repeat a relayed one, and there is exactly one `Date`, the proxy's, unless `add_header`
+adds one.
+Not covered: that `Main.proxyRequest` (the unverified shell) writes `proxyHead` of `proxyPlan`'s
+fields and the body unchanged to the socket, retries, and the `Date` value (the shell's clock).
+Source: RFC 9110 §5.1, §5.3, §6.2, §6.6.1, §7.1, §7.6.1, §8.6, §10.2.1, §11.6.1, §11.6.2,
+§12.5.5, §13.2.1; RFC 9112 §2.2, §3.2, §3.2.1, §6.1, §9.3. -/
+theorem R40d_proxy_fields :
+    (∀ m t fs, proxyHead m t fs =
+      m ++ [32] ++ t ++ b!" HTTP/1.0" ++ [13, 10] ++ fs.flatMap renderField ++ [13, 10]) ∧
+    (∀ pseudo minor m host hs n look sets fs t,
+      proxyPlan pseudo minor m host hs n look sets = .forward fs →
+      (∃ rest, proxyHead m t fs = upstreamLine m t ++ b!"Host: " ++ rest) ∧
+      (fs.filter (fun f => wireName f.1 == b!"host")).length = 1 ∧
+      fs.filter (fun f => wireName f.1 == b!"connection") = [(b!"Connection", b!"close")] ∧
+      fs.filter (fun f => wireName f.1 == b!"content-length") =
+        (if n > 0 || needsLength m then [(b!"Content-Length", decDigits n)] else []) ∧
+      fs.filter (fun f => wireName f.1 == b!"transfer-encoding") = [] ∧
+      ∀ x, x ∉ hopByHop → x ∉ connTokens hs → setValue look sets x = none → x ≠ b!"via" →
+        (x ≠ b!"max-forwards" ∨ m ≠ b!"OPTIONS") →
+        fs.filter (fun f => wireName f.1 == x) = hs.filter (fun f => wireName f.1 == x)) ∧
+    (∀ h port req vars users o up t m fwd adds sets pv,
+      (serveRequest h port req vars users).run o = .proxy up t m fwd adds sets pv →
+      (∀ u, up.uri = some u → u.head? = some 47) → t.head? = some 47) ∧
+    (∀ s up, parseUpstream s = .ok up → ∀ u, up.uri = some u → u.head? = some 47) ∧
+    (∀ tokens date code hs fr adds keep x, x ∉ hiddenUpstream → x ∉ connTokens hs →
+      (clientFields (baseHeaders tokens date) code hs fr adds keep).filter
+          (fun f => wireName f.1 == x) =
+        hs.filter (fun f => wireName f.1 == x) ++
+          (addFor adds code).filter (fun f => wireName f.1 == x) ∧
+      (code ∉ addHeaderCodes →
+        (clientFields (baseHeaders tokens date) code hs fr adds keep).filter
+          (fun f => wireName f.1 == x) = hs.filter (fun f => wireName f.1 == x))) ∧
+    (∀ hs, ∀ f ∈ relayable hs,
+      wireName f.1 ∉ [b!"server", b!"date", b!"content-length", b!"connection"]) ∧
+    (∀ tokens date code hs fr (adds : List (Bytes × Bytes)) keep,
+      (∀ e ∈ adds, wireName e.1 ≠ b!"date") →
+      (clientFields (baseHeaders tokens date) code hs fr adds keep).filter
+        (fun f => wireName f.1 == b!"date") = [(b!"Date", date)]) :=
+  ⟨Spec.proxyHead_request_line,
+    fun pseudo minor m host hs n look sets fs t h =>
+      ⟨Spec.proxyHead_host_first pseudo minor m host hs n look sets fs t h,
+        by rw [Spec.proxyPlan_host pseudo minor m host hs n look sets fs h]; rfl,
+        Spec.proxyPlan_connection pseudo minor m host hs n look sets fs h,
+        Spec.proxyPlan_cl pseudo minor m host hs n look sets fs h,
+        Spec.proxyPlan_no_te pseudo minor m host hs n look sets fs h,
+        fun x h1 h2 h3 h4 h5 => Spec.proxyPlan_forwarded pseudo minor m host hs n look sets fs x
+          h1 h2 h3 h4 h5 h⟩,
+    fun h port req vars users o up t m fwd adds sets pv hr hu =>
+      Spec.serveRequest_proxy_origin h port req vars users o up t m fwd adds sets pv hr hu,
+    fun s up h => Spec.parseUpstream_uri_rooted s up h,
+    fun tokens date code hs fr adds keep x h1 h2 =>
+      ⟨Spec.clientFields_relayed tokens date code hs fr adds keep x h1 h2,
+        fun hc => Spec.clientFields_relayed_exact tokens date code hs fr adds keep x h1 h2 hc⟩,
+    Spec.relayable_disjoint_generated,
+    fun tokens date code hs fr adds keep hadd =>
+      Spec.clientFields_date tokens date code hs fr adds keep hadd⟩
+/-! ## Chunked request bodies (RFC 9112 §6.1, §6.3, §7.1) -/
+
+/-- **R34. A chunked request body ends exactly where the grammar says, and the proxy forwards it
+with its length.** A request may be chunked only on HTTP/1.1, with `chunked` as its one coding
+and no `Content-Length`; `Transfer-Encoding` on HTTP/1.0 or with `Content-Length`, chunked not
+last or twice is 400, another coding before chunked is 501, and each closes the connection. The
+head of a chunked request is framed as any other (R30) and the request is what the head parses
+to; it stays the same whatever bytes follow the head (chunks, extensions, trailer section, next
+requests), so no trailer field is ever one of its fields or changes it. The decoder is strict and exact: every well-formed chunked body (sizes of 1–16 hex
+digits, extensions and trailer fields per the grammar, every line ending in CR LF) is read whole,
+whatever follows it, and decodes to its chunks' data, extensions and trailer ignored (complete);
+whatever it accepts is such a body, so a bare LF, a bare CR, a malformed size, extension or
+trailer line is refused (sound); two well-formed bodies that start the same stream are the same
+bytes, so its end is the only one the grammar allows (CWE-444); it never looks past that end,
+and a refusal stays a refusal whatever follows. The body limit (`client_max_body_size`) holds
+at every point, counting the declared size of the chunk being read before its data arrives
+(413). Reading piece by piece gives what reading the whole stream gives. Towards the upstream
+(HTTP/1.0), the decoded body is sent with exactly one `Content-Length`, its length, and no
+`Transfer-Encoding`, in the fields the shell sends (`proxyPlan`'s; `proxy_set_header` cannot set
+either field); an HTTP/1.0 upstream response that carries `Transfer-Encoding` is refused
+(502), not decoded. Not covered: bodies are held in memory (at most `maxBodyBuffered`); the
+shell's loop (`Main.readChunked`) that feeds the pieces and its timeouts.
+Source: RFC 9112 §6.1, §6.3, §7.1, §7.1.1, §7.1.2; RFC 9110 §5.6.1; nginx `client_max_body_size`,
+"client sent unknown Transfer-Encoding"; CWE-444. primary-spec -/
+theorem R34_chunked_requests :
+    (∀ head r, parseRequest head = .ok r → r.chunked = true →
+      r.minor = 1 ∧ headerVals r.headers b!"content-length" = [] ∧
+        teCodings r.headers = [b!"chunked"] ∧ r.contentLength = 0) ∧
+    (∀ minor hs, headerVals hs b!"transfer-encoding" ≠ [] →
+      (minor = 0 ∨ headerVals hs b!"content-length" ≠ [] ∨
+        (teCodings hs).getLast? ≠ some b!"chunked") → bodyFraming minor hs = .error 400) ∧
+    (∀ minor hs e, bodyFraming minor hs = .error e → (e = 400 ∨ e = 501) ∧ e ∈ closesStream) ∧
+    (∀ buf k mb req hs he bs, frame buf k mb = .chunked req hs he bs →
+      let l := buf.data.toList
+      l = l.take hs ++ l.extract hs he ++ l.extract he bs ++ l.drop bs ∧
+      (l.extract he bs = [10, 10] ∨ l.extract he bs = [10, 13, 10]) ∧
+      parseRequest (l.extract hs he) = .ok req ∧ req.chunked = true ∧ bs ≤ buf.size) ∧
+    (∀ buf k mb req hs he bs, frame buf k mb = .chunked req hs he bs →
+      ∀ d, frame (buf.extract 0 bs ++ d) k mb = .chunked req hs he bs) ∧
+    (∀ limit cs zs x tr rest, chunkedOk cs zs x tr = true →
+      chunkFeed limit .start 0 (chunkedWire cs zs x tr ++ rest) =
+        (if (cs.flatMap Chunk.data).length ≤ limit then .done (chunkedWire cs zs x tr).length
+         else .tooBig, cs.flatMap Chunk.data)) ∧
+    (∀ limit l body used, chunkFeed limit .start 0 l = (.done used, body) →
+      used ≤ l.length ∧ body.length ≤ limit ∧
+        ∃ cs zs x tr, chunkedOk cs zs x tr = true ∧ l.take used = chunkedWire cs zs x tr ∧
+          body = cs.flatMap Chunk.data) ∧
+    (∀ cs₁ zs₁ x₁ tr₁ cs₂ zs₂ x₂ tr₂ (r₁ r₂ : Bytes),
+      chunkedOk cs₁ zs₁ x₁ tr₁ = true → chunkedOk cs₂ zs₂ x₂ tr₂ = true →
+      chunkedWire cs₁ zs₁ x₁ tr₁ ++ r₁ = chunkedWire cs₂ zs₂ x₂ tr₂ ++ r₂ →
+      chunkedWire cs₁ zs₁ x₁ tr₁ = chunkedWire cs₂ zs₂ x₂ tr₂ ∧
+        cs₁.flatMap Chunk.data = cs₂.flatMap Chunk.data) ∧
+    (∀ limit st total l body used, chunkFeed limit st total l = (.done used, body) →
+      ∀ r, chunkFeed limit st total (l.take used ++ r) = (.done used, body)) ∧
+    (∀ limit st total l, (chunkFeed limit st total l).1 = .bad →
+      ∀ r, (chunkFeed limit st total (l ++ r)).1 = .bad) ∧
+    (∀ limit st total l st' total' out, chunkFeed limit st total l = (.more st' total', out) →
+      total' = total + out.length ∧ total' + st'.pending ≤ limit) ∧
+    (∀ limit st total a b st' total' o₁, chunkFeed limit st total a = (.more st' total', o₁) →
+      chunkFeed limit st total (a ++ b) =
+        ((chunkFeed limit st' total' b).1.after a.length, o₁ ++ (chunkFeed limit st' total' b).2)) ∧
+    (∀ pseudo minor m host hs n look sets fs,
+      proxyPlan pseudo minor m host hs n look sets = .forward fs →
+      fs.filter (fun f => wireName f.1 == b!"transfer-encoding") = [] ∧
+      fs.filter (fun f => wireName f.1 == b!"content-length") =
+        if n > 0 || needsLength m then [(b!"Content-Length", decDigits n)] else []) ∧
+    (∀ head code hs, isPrefixB b!"HTTP/1.0" head = true →
+      parseUpstreamHead head = some (code, hs) → 200 ≤ code →
+      headerVals hs b!"transfer-encoding" ≠ [] → upstreamVerdict head = .bad) :=
+  ⟨fun head r h hc => Spec.parseRequest_chunked head r h hc,
+    fun minor hs hte hor => by
+      rcases hor with hm | hcl | hlast
+      · exact (Spec.bodyFraming_refusals minor hs).1 hte hm
+      · exact (Spec.bodyFraming_refusals minor hs).2.1 hte hcl
+      · exact (Spec.bodyFraming_refusals minor hs).2.2.1 hte hlast,
+    fun minor hs e he => (Spec.bodyFraming_refusals minor hs).2.2.2 e he,
+    fun buf k mb req hs he bs h =>
+      let f := Spec.frame_chunked buf k mb req hs he bs h
+      ⟨f.1, f.2.2.1, f.2.2.2.1, f.2.2.2.2.1, f.2.2.2.2.2.1⟩,
+    fun buf k mb req hs he bs h d => Spec.frame_chunked_prefix buf k mb req hs he bs h d,
+    fun limit cs zs x tr rest h => Spec.chunkFeed_complete limit cs zs x tr h rest,
+    fun limit l body used h => Spec.chunkFeed_sound limit l body used h,
+    fun cs₁ zs₁ x₁ tr₁ cs₂ zs₂ x₂ tr₂ r₁ r₂ h₁ h₂ he =>
+      Spec.chunked_unique cs₁ zs₁ x₁ tr₁ cs₂ zs₂ x₂ tr₂ r₁ r₂ h₁ h₂ he,
+    fun limit st total l body used h r => Spec.chunkFeed_no_lookahead limit st total l body used h r,
+    fun limit st total l h r => Spec.chunkFeed_bad_final limit st total l h r,
+    fun limit st total l st' total' out h => (Spec.chunkFeed_limit limit st total l).1 st' total' out h,
+    fun limit st total a b st' total' o₁ h => Spec.chunkFeed_append limit st total a b st' total' o₁ h,
+    fun pseudo minor m host hs n look sets fs h =>
+      ⟨Spec.proxyPlan_no_te pseudo minor m host hs n look sets fs h,
+        Spec.proxyPlan_cl pseudo minor m host hs n look sets fs h⟩,
+    fun head code hs h10 hp hc hte => Spec.upstreamVerdict_http10_te head code hs h10 hp hc hte⟩
+/-! ## Conditional requests (RFC 9110 §13) -/
+
+/-- **R37. Preconditions are evaluated in the order RFC 9110 §13.2.2 gives.** For a file, the
+server's answer (`fileAnswer`) is exactly the RFC's algorithm written out step by step
+(`rfcFileAnswer`), for every request, size, entity tag and modification time: an unsatisfiable
+range on a GET is 416 before any precondition (§13.2.1: preconditions are ignored when the answer
+without them would not be 2xx); `If-Match` (strong comparison, `*` holds), or without it a valid
+`If-Unmodified-Since` (the file not modified after the date), failing is 412; then
+`If-None-Match` (weak comparison, `*` matches) matching is 304 for GET and HEAD and 412 otherwise;
+without it, for GET and HEAD, a valid `If-Modified-Since` the file was not modified after is 304;
+then `If-Range` decides whether the range is sent. Dates are read in all three HTTP-date formats,
+and every date the server writes reads back as its instant. The status of a file response is this
+answer's. A 304 carries the `Last-Modified`, entity tag, `Vary` and `add_header` fields its 200
+carries: the weak tag,
+and `Vary: Accept-Encoding` under `gzip_vary on`, when the 200 would be compressed. A `return`
+text or listing answered 200 has no validators: an `If-Match` without `*` is 412,
+`If-None-Match: *` is 304 for GET and HEAD (412 otherwise), the date fields are ignored, and
+everything else is answered as before.
+Not covered: proxied answers are not evaluated (they are forwarded, §13.2.1); answers other than
+200 ignore preconditions; entity-tag lists are split at every comma, so a tag that contains a
+comma never matches; `If-Modified-Since` is the RFC's "not modified since" (nginx's
+`if_modified_since before`), not nginx's default exact comparison.
+Source: RFC 9110 §5.6.7, §8.8.3.2, §13.1.1–§13.1.5, §13.2.1, §13.2.2, §15.4.5. primary-spec -/
+theorem R37_preconditions :
+    (∀ (req : Request) (size : Nat) (tag : Bytes) (lm : Int),
+      fileAnswer req size tag lm = rfcFileAnswer req size tag lm) ∧
+    (∀ t : Int, 0 ≤ t → t < 253402300800 → parseHttpDate (httpDate t) = some t) ∧
+    parseHttpDate b!"Sun, 06 Nov 1994 08:49:37 GMT" = some 784111777 ∧
+    parseHttpDate b!"Sunday, 06-Nov-94 08:49:37 GMT" = some 784111777 ∧
+    parseHttpDate b!"Sun Nov  6 08:49:37 1994" = some 784111777 ∧
+    (∀ (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag : Bytes),
+      (fileResponse req mime size mtime now tag).status =
+        match fileAnswer req size tag (lastModified mtime now) with
+        | .whole => 200 | .part _ _ => 206 | .unsat => 416 | .notModified => 304 | .failed => 412) ∧
+    (∀ (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat) (mtime now : Int)
+      (eff : Settings) (hs : List (Bytes × Bytes)) (body : Option (Nat × Nat)),
+      filePlan types req path size mtime now eff none = .plain 304 hs body →
+      ∃ mime, let gz := gzipApplies eff req mime size
+        body = none ∧
+        fileAnswer req size (fileTag gz size mtime) (lastModified mtime now) = .notModified ∧
+        (b!"ETag", fileTag gz size mtime) ∈ hs ∧
+        (b!"Last-Modified", httpDate (lastModified mtime now)) ∈ hs ∧
+        (∀ f ∈ fileVary gz (eff.gzipVary.getD false), f ∈ hs) ∧
+        ∀ f ∈ addFor (eff.addHeaders.getD []) 200, f ∈ hs) ∧
+    (∀ (size : Nat) (mtime : Int) (vary : Bool),
+      fileTag true size mtime = weakEtag (etag size mtime) ∧ fileTag false size mtime = etag size mtime ∧
+      fileVary false vary = [] ∧ (fileVary true vary = [(b!"Vary", b!"Accept-Encoding")] ↔ vary = true)) ∧
+    (∀ (m : Bytes) (hs : List (Bytes × Bytes)),
+      preconditions m hs none none =
+        if (match header? hs b!"if-match" with
+            | some v => (tagList v).contains b!"*" | none => true) = false then .failed
+        else if (match header? hs b!"if-none-match" with
+            | some v => (tagList v).contains b!"*" | none => false) then
+          (if m == b!"GET" || m == b!"HEAD" then .notModified else .failed)
+        else .proceed) ∧
+    (∀ (h : HttpConf) (req : Request),
+      (∀ ct body ex, condFinal h req (.simple 200 ct body ex) =
+        match preconditions req.method req.headers none none with
+        | .proceed => .simple 200 ct body ex
+        | .notModified => .simple 304 ct [] ex
+        | .failed => errorFinal h 412 []) ∧
+      (∀ dir uri ex, condFinal h req (.listing dir uri 200 ex) =
+        match preconditions req.method req.headers none none with
+        | .proceed => .listing dir uri 200 ex
+        | .notModified => .simple 304 b!"text/html" [] ex
+        | .failed => errorFinal h 412 []) ∧
+      (∀ p size mtime eff err, condFinal h req (.file p size mtime eff err) = .file p size mtime eff err) ∧
+      (∀ code ct body ex, code ≠ 200 →
+        condFinal h req (.simple code ct body ex) = .simple code ct body ex)) :=
+  ⟨Spec.fileAnswer_rfc, fun t h0 h1 => Spec.parseHttpDate_httpDate t h0 h1,
+    Spec.vector_http_date_formats.1, Spec.vector_http_date_formats.2.1,
+    Spec.vector_http_date_formats.2.2.1, Spec.fileResponse_status,
+    fun types req path size mtime now eff hs body h =>
+      Spec.filePlan_304 types req path size mtime now eff hs body h,
+    Spec.fileTag_fileVary, Spec.preconditions_none, Spec.condFinal_spec⟩
+
+/-! ## HTTPS names, and small framing rules -/
+
+/-- **R38. The certificate's server answers, or the answer is 421; and four small rules.** On a
+TLS connection, when the server whose certificate was sent (the one the SNI name selects, or the
+port's default without SNI; the shell picks the certificate with the same `certServer`) is not the
+server the request's host selects, the answer is 421 Misdirected Request, whatever the file system
+says; an `https://` target on a connection without TLS is 421 too. Plain HTTP is otherwise
+answered exactly as before (`serveRequest`, with the preconditions of R37). Every
+`Last-Modified` a file answer carries is `lastModified mtime now`: the file's time, or the
+response time if that is in the future, never later than `now` (the shell uses one clock reading
+for `now` and `Date`). A 205 carries `Content-Length: 0` and no content. `Range` is only for GET:
+any other method (HEAD included) gets the whole file. A head over `maxHead` is answered 414 exactly
+when its request line has no line feed within its first `maxTarget + 1` bytes (the target is what
+is too long), else 431 (the shell answers `frame`'s `tooLarge` with `tooLargeCode`). Absolute-form
+`https://` targets are accepted like `http://` ones, their authority being the host.
+Not covered: the certificate's server and the host's are compared as servers, so two names of one
+server never conflict, and a certificate is assumed to cover its server's names (the
+configuration's job); a request without a host (HTTP/1.0 without `Host`) is never 421; an
+`http://` target over TLS is served.
+Source: RFC 9110 §7.4, §8.8.2.1, §14.2, §15.3.6, §15.5.20; RFC 9112 §3, §3.2.2. primary-spec -/
+theorem R38_misdirected_and_small :
+    (∀ (h : HttpConf) (port : Nat) (sni : Option Bytes) (host : Bytes) (req : Request)
+      (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind),
+      req.host = some host →
+      (certServer h.servers port sni).map (·.idx) ≠ (selectServer h.servers port (some host)).map (·.idx) →
+      (answerRequest h port true sni req vars users).run o = errorFinal h 421 []) ∧
+    (∀ (h : HttpConf) (port : Nat) (sni : Option Bytes) (host : Bytes) (req : Request)
+      (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind),
+      req.host = some host →
+      (certServer h.servers port sni).map (·.idx) = (selectServer h.servers port (some host)).map (·.idx) →
+      (answerRequest h port true sni req vars users).run o =
+        condFinal h req ((serveRequest h port req vars users).run o)) ∧
+    (∀ (h : HttpConf) (port : Nat) (sni : Option Bytes) (req : Request)
+      (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind),
+      isPrefixB b!"https://" (lowerB req.target) = true →
+      (answerRequest h port false sni req vars users).run o = errorFinal h 421 []) ∧
+    (∀ (h : HttpConf) (port : Nat) (sni : Option Bytes) (req : Request) (vars : Server → Vars)
+      (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind),
+      isPrefixB b!"https://" (lowerB req.target) = false →
+      (answerRequest h port false sni req vars users).run o =
+        condFinal h req ((serveRequest h port req vars users).run o)) ∧
+    (∀ (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag v : Bytes),
+      (b!"Last-Modified", v) ∈ (fileResponse req mime size mtime now tag).headers →
+      v = httpDate (lastModified mtime now)) ∧
+    (∀ mtime now : Int, lastModified mtime now ≤ now ∧ (mtime ≤ now → lastModified mtime now = mtime)) ∧
+    (∀ head pre ct body post, simpleWire head 205 pre ct body post =
+      renderHead 205 (pre ++ [(b!"Content-Length", b!"0")] ++ post)) ∧
+    (∀ (req : Request) (size : Nat), req.method ≠ b!"GET" → rangeFor req size = .full) ∧
+    (∀ buf : ByteArray, (tooLargeCode buf = 414 ∨ tooLargeCode buf = 431) ∧
+      (tooLargeCode buf = 414 ↔ ∀ j, skipNL buf 0 ≤ j → j ≤ skipNL buf 0 + maxTarget →
+        j < buf.size ∧ buf.get! j ≠ 10)) ∧
+    (∀ r, absoluteRest (b!"http://" ++ r) = some r ∧ absoluteRest (b!"https://" ++ r) = some r) ∧
+    (∀ t rest, t.length ≤ maxTarget → t.all targetByteOk = true → t.head? ≠ some 47 →
+      absoluteRest t = some rest → hostOk (splitFirst 47 rest).1 = true →
+      ∃ p q, parseTarget t = .ok (some (hostName (splitFirst 47 rest).1), p, q)) ∧
+    (parseRequest b!"GET https://a.example/x?y HTTP/1.1\r\nHost: b.example").toOption.map
+      (fun r => (r.host, r.path, r.originTarget)) = some (some b!"a.example", b!"/x", b!"/x?y") :=
+  ⟨fun h port sni host req vars users o hh hd =>
+      Spec.answerRequest_misdirected h port true sni req vars users
+        (Spec.misdirected_tls h.servers port sni host req hh hd) o,
+    fun h port sni host req vars users o hh hs =>
+      Spec.answerRequest_tls_same h port sni host req vars users hh hs o,
+    fun h port sni req vars users o ht =>
+      Spec.answerRequest_misdirected h port false sni req vars users
+        (Spec.misdirected_https_plain h.servers port sni req ht) o,
+    fun h port sni req vars users o ht => Spec.answerRequest_plain h port sni req vars users ht o,
+    fun req mime size mtime now tag v hv => Spec.fileResponse_lastModified req mime size mtime now tag v hv,
+    Spec.lastModified_le, Spec.simpleWire_205, Spec.rangeFor_get, Spec.tooLargeCode_spec,
+    Spec.absoluteRest_schemes, Spec.parseTarget_absolute, Spec.vector_https_absolute_form.1⟩
 
 end LeanNginx.Requirements

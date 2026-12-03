@@ -117,12 +117,42 @@ theorem parseVersion_le (v : Bytes) (n : Nat) (h : parseVersion v = .ok n) : n �
 theorem parseRequest_ok (head : Bytes) (r : Request) (h : parseRequest head = .ok r) :
     isToken r.method = true ∧ r.minor ≤ 1 ∧
     (∃ ls, parseFields ls = some r.headers) ∧
-    headerVals r.headers b!"transfer-encoding" = [] ∧
+    bodyFraming r.minor r.headers = .ok r.chunked ∧
     parseContentLength r.headers = .ok r.contentLength ∧
     hostOk' r.host = true := by
   unfold parseRequest at h
   repeat' (first | split at h | (simp at h; done) | cases h)
   refine ⟨?_, parseVersion_le _ _ ‹_›, ⟨_, ‹_›⟩, ?_, ‹_›, ‹_›⟩ <;> simp_all
+
+/-- What `bodyFraming` accepted: no `Transfer-Encoding` (framed by `Content-Length`), or exactly
+the coding list `[chunked]` on HTTP/1.1 without `Content-Length`. -/
+theorem bodyFraming_ok (minor : Nat) (hs : List (Bytes × Bytes)) (c : Bool)
+    (h : bodyFraming minor hs = .ok c) :
+    (c = false → headerVals hs b!"transfer-encoding" = []) ∧
+    (c = true → minor ≠ 0 ∧ headerVals hs b!"content-length" = [] ∧
+      teCodings hs = [b!"chunked"]) := by
+  unfold bodyFraming at h
+  by_cases he : (headerVals hs b!"transfer-encoding").isEmpty = true
+  · rw [if_pos he] at h
+    cases h
+    exact ⟨fun _ => by simpa using he, fun hc => absurd hc (by decide)⟩
+  · rw [if_neg he] at h
+    by_cases hm : (minor == 0) = true
+    · rw [if_pos hm] at h; cases h
+    · rw [if_neg hm] at h
+      by_cases hcl : (!(headerVals hs b!"content-length").isEmpty) = true
+      · rw [if_pos hcl] at h; cases h
+      · rw [if_neg hcl] at h
+        dsimp only at h
+        by_cases hc : (teCodings hs == [b!"chunked"]) = true
+        · rw [if_pos hc] at h
+          cases h
+          refine ⟨fun hc' => absurd hc' (by decide), fun _ => ⟨?_, ?_, ?_⟩⟩
+          · simpa using hm
+          · simpa using hcl
+          · simpa using hc
+        · rw [if_neg hc] at h
+          split at h <;> cases h
 
 theorem parseContentLength_agree (hs : List (Bytes × Bytes)) (n : Nat)
     (h : parseContentLength hs = .ok n) :

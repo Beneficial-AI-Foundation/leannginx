@@ -16,12 +16,12 @@ theorem parseRequest_shape (head : Bytes) (r : Request) (h : parseRequest head =
       splitOnByte 32 line = [r.method, r.target, v] ∧ isToken r.method = true ∧
       parseVersion v = .ok r.minor ∧ parseTarget r.target = .ok (thost, r.path, r.query) ∧
       parseFields rest = some r.headers ∧
-      headerVals r.headers b!"transfer-encoding" = [] ∧ singletonsOk r.headers = true ∧
+      bodyFraming r.minor r.headers = .ok r.chunked ∧ singletonsOk r.headers = true ∧
       parseContentLength r.headers = .ok r.contentLength ∧
       parseHost r.minor thost r.headers = .ok r.host ∧ hostOk' r.host = true := by
   unfold parseRequest at h
   repeat' (first | split at h | (simp at h; done) | cases h)
-  rename_i line rest hl _ m t v hs hm _ minor hv _ thost path query ht _ fields hf hte hsg _ cl hcl
+  rename_i line rest hl _ m t v hs hm _ minor hv _ thost path query ht _ fields hf _ chunked hte hsg _ cl hcl
     _ host hh hok
   refine ⟨line, rest, v, thost, hl, hs, ?_, hv, ht, hf, ?_, ?_, hcl, hh, hok⟩
   · simpa using hm
@@ -396,8 +396,10 @@ theorem route_ends (P : Action → Prop) (h : HttpConf) (sv : Server) (req : Req
     split
     · exact hlret _ hs ‹_›
     · split
-      · exact herr 400 (by decide) (by decide)
-      · exact hproxy _ _
+      · exact herr 405 (by decide) (by decide)
+      · split
+        · exact herr 400 (by decide) (by decide)
+        · exact hproxy _ _
     · rename_i hl _
       split
       · exact herr 405 (by decide) (by decide)
@@ -642,32 +644,6 @@ theorem extOf_lower (path : Bytes) : lowerB (extOf path) = extOf path := by
   · exact lowerB_idem _
 
 /-! ## Ranges and file responses -/
-
-theorem chosenRange_cases (req : Request) (size : Nat) (tag lm : Bytes) :
-    chosenRange req size tag lm = .full ∨
-    ∃ r, header? req.headers b!"range" = some r ∧
-      (header? req.headers b!"if-range" = none ∨ header? req.headers b!"if-range" = some tag ∨
-        header? req.headers b!"if-range" = some lm) ∧
-      chosenRange req size tag lm = resolveRange size r := by
-  unfold chosenRange
-  cases hr : header? req.headers b!"range" with
-  | none => simp
-  | some r =>
-    cases hi : header? req.headers b!"if-range" with
-    | none => simp
-    | some ir =>
-      simp only
-      by_cases h1 : ir = tag
-      · subst h1; simp
-      · by_cases h2 : ir = lm
-        · subst h2; simp
-        · simp [h1, h2]
-
-theorem chosenRange_bounds (req : Request) (size : Nat) (tag lm : Bytes) (a b : Nat)
-    (h : chosenRange req size tag lm = .part a b) : a ≤ b ∧ b < size := by
-  rcases chosenRange_cases req size tag lm with h1 | ⟨r, _, _, h1⟩
-  · rw [h1] at h; cases h
-  · rw [h1] at h; exact resolveRange_bounds _ _ _ _ h
 
 /-! ## Hex digits and ETags -/
 

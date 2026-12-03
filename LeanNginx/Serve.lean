@@ -1,5 +1,6 @@
 import LeanNginx.Auth
 import LeanNginx.Response
+import LeanNginx.Chunked
 /-!
 # Serving a request (pure)
 
@@ -10,11 +11,15 @@ What the IO shell (`Main.lean`) used to decide itself, as pure functions with sp
   `try_files` fallbacks) and `error_page` hops, at most `maxHops` times. Like `route`, it is a stat
   program (`SStep`); the shell answers its `stat` questions once (`Main.runServe`) and gets a
   `Final`: what to send, never a decision left to make.
-* `filePlan`, `gzipHeaders`: status, headers and byte range of a file answer.
+* `answerRequest`: what the shell runs: 421 for a misdirected request (`misdirected`: the
+  certificate's server is not the host's, or an `https://` target without TLS), else
+  `serveRequest` with the preconditions of `return` texts and listings (`condFinal`).
+* `filePlan`, `gzipHeaders`: status, headers and byte range of a file answer (preconditions,
+  ranges, gzip; a 304 carries the 200's `ETag` and `Vary`).
 * Redirects: the `Location` is sent as routing produced it (a relative path, or the configured
   text), never built from the request's `Host` (issue #8).
 * `frame`: where a request ends in the receive buffer (head, `Content-Length` body, the next
-  request), and `keepAfter`/`connHeader`: whether the connection stays open, and the
+  request; a chunked body is handed to `chunkFeed`, `LeanNginx/Chunked.lean`; `tooLargeCode`: 414 or 431 for a head that is too large), and `keepAfter`/`connHeader`: whether the connection stays open, and the
   `Connection` header that says so.
 * `logEscape`, `accessLine`, `cycleLogLine`: log lines that cannot be forged by request bytes.
 -/
@@ -95,11 +100,15 @@ inductive Frame where
   /-- A whole request: the head is `[headStart, headEnd)`, the body `[bodyStart, bodyEnd)`, and
   the next request starts at `bodyEnd`. -/
   | ready (req : Request) (headStart headEnd bodyStart bodyEnd : Nat)
+  /-- The head `[headStart, headEnd)` of a request whose body is chunked (`req.chunked`): the body
+  starts at `bodyStart` and is read with `chunkFeed` (from `ChunkSt.start`, under the same limit);
+  the next request starts where it says the body ends. -/
+  | chunked (req : Request) (headStart headEnd bodyStart : Nat)
   deriving Inhabited
 
 /-- Frame the buffer: skip leading empty lines, find the first empty line at or after
-`scanFrom`, parse the head, and frame the body by `Content-Length` (the only framing
-`parseRequest` accepts). -/
+`scanFrom`, parse the head, and frame the body by `Content-Length`, or hand a chunked body to
+`chunkFeed` (`.chunked`). -/
 def frame (buf : ByteArray) (scanFrom maxBody : Nat) : Frame :=
   let s := skipNL buf 0
   match findHeadEndFrom buf (max s scanFrom) with
@@ -109,9 +118,25 @@ def frame (buf : ByteArray) (scanFrom maxBody : Nat) : Frame :=
     else match parseRequest (buf.extract s he).data.toList with
       | .error code => .bad code s he
       | .ok req =>
-        if req.contentLength > maxBody then .tooBig req
+        if req.chunked then .chunked req s he bs
+        else if req.contentLength > maxBody then .tooBig req
         else if buf.size < bs + req.contentLength then .needBody req bs
         else .ready req s he bs (bs + req.contentLength)
+
+/-- The position of the first LF at or after `i`, or the buffer's size. -/
+def lineEnd (b : ByteArray) (i : Nat) : Nat :=
+  if i < b.size then
+    if b.get! i == 10 then i else lineEnd b (i + 1)
+  else b.size
+termination_by b.size - i
+
+/-- The status for a head longer than `maxHead` (`Frame.tooLarge`): 414 URI Too Long when the
+request line itself (after leading empty lines, up to its LF or the end of what was read) is longer
+than `maxTarget`, since then it is the target that is too long (RFC 9112 §3); otherwise 431
+(the header fields are). -/
+def tooLargeCode (buf : ByteArray) : Nat :=
+  let s := skipNL buf 0
+  if lineEnd buf s - s > maxTarget then 414 else 431
 
 /-- The status a verdict that ends the connection answers with (the shell then closes). -/
 def Frame.rejectCode : Frame → Option Nat
@@ -137,9 +162,11 @@ inductive Final where
   /-- `return 444`: close without answering. -/
   | close
   /-- Proxy to `up` with this target and method; the client's body is forwarded only on the first
-  hop (`error_page` switches to GET); `adds` are the location's `add_header` fields. -/
+  hop (`error_page` switches to GET); `adds` are the location's `add_header` fields, `sets` its
+  effective `proxy_set_header` entries (values unexpanded) and `vars` the hop's variables to
+  expand them with (`proxyPlan`). -/
   | proxy (up : Upstream) (target : Bytes) (method : Bytes) (forwardBody : Bool)
-      (adds : List (Bytes × Bytes))
+      (adds : List (Bytes × Bytes)) (sets : List (Bytes × Bytes)) (vars : Vars)
   /-- More than `maxHops` internal redirects (an `error_page` or `try_files` cycle): answer
   `cycleFinal` and log `cycleLogLine uri`. -/
   | cycle (uri : Bytes)
@@ -149,7 +176,7 @@ inductive Final where
 def Final.source : Final → Option Action
   | .file p size mtime _ _ => some (.file p size mtime)
   | .listing dir _ _ _ => some (.autoindex dir)
-  | .proxy up t _ _ _ => some (.proxy up t)
+  | .proxy up t _ _ _ _ _ => some (.proxy up t)
   | _ => none
 
 /-- An error answer: nginx's page for `code`. -/
@@ -244,7 +271,8 @@ def hopOf (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes)
     .final (.simple code ((c.eff np).defaultType.getD b!"text/plain") t
       (allowFor code ++ addFor ((c.eff np).addHeaders.getD []) code))
   | .close => .final .close
-  | .proxy up t => .final (.proxy up t method err.isNone ((c.eff np).addHeaders.getD []))
+  | .proxy up t => .final (.proxy up t method err.isNone ((c.eff np).addHeaders.getD [])
+      ((c.eff np).proxyHeaders.getD []) (c.vars np query method))
 
 /-- Follow internal redirects for at most `fuel` hops; then `.cycle`. -/
 def serveLoop (c : ServeCtx) : Nat → NPath → Option Bytes → Bytes → Option (Nat × List (Bytes × Bytes)) → SStep
@@ -274,13 +302,12 @@ def serveRequest (h : HttpConf) (port : Nat) (req : Request) (vars : Server → 
 
 /-! ## File answers -/
 
-/-- `Content-Type`, `Last-Modified`, weak `ETag`, `Content-Encoding: gzip` and `Content-Length`
-of the compressed bytes, and `Vary: Accept-Encoding` with `gzip_vary on`. -/
-def gzipHeaders (mime : Bytes) (size : Nat) (mtime : Int) (zsize : Nat) (vary : Bool) :
-    List (Bytes × Bytes) :=
-  [(b!"Content-Type", mime), (b!"Last-Modified", httpDate mtime),
-   (b!"ETag", weakEtag (etag size mtime)), (b!"Content-Encoding", b!"gzip"),
-   (b!"Content-Length", decDigits zsize)] ++
+/-- `Content-Type`, `Last-Modified` (`lm`), `ETag` (`tag`, the weak one of a compressed answer),
+`Content-Encoding: gzip` and `Content-Length` of the compressed bytes, and `Vary: Accept-Encoding`
+with `gzip_vary on`. -/
+def gzipHeaders (mime lm tag : Bytes) (zsize : Nat) (vary : Bool) : List (Bytes × Bytes) :=
+  [(b!"Content-Type", mime), (b!"Last-Modified", lm), (b!"ETag", tag),
+   (b!"Content-Encoding", b!"gzip"), (b!"Content-Length", decDigits zsize)] ++
   (if vary then [(b!"Vary", b!"Accept-Encoding")] else [])
 
 /-- How to answer with a file. -/
@@ -291,11 +318,21 @@ inductive FilePlan where
   /-- Status, headers, and the `(offset, length)` of the file to send (`none`: no body). -/
   | plain (status : Nat) (headers : List (Bytes × Bytes)) (body : Option (Nat × Nat))
 
-/-- The answer for a file: an `error_page` file gets the error's status and extra headers; a
-normal one gets `fileResponse` (conditional requests, ranges), gzip when `gzipApplies`, and
-`add_header`. HEAD gets no body. -/
-def filePlan (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat) (mtime : Int)
-    (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) : FilePlan :=
+/-- The entity tag of a file's 200: weak when it is compressed (RFC 9110 §8.8.3, as nginx). -/
+def fileTag (gz : Bool) (size : Nat) (mtime : Int) : Bytes :=
+  if gz then weakEtag (etag size mtime) else etag size mtime
+
+/-- The `Vary` field of a file's 200: `Vary: Accept-Encoding` when it is compressed and
+`gzip_vary` is on. -/
+def fileVary (gz vary : Bool) : List (Bytes × Bytes) :=
+  if gz && vary then [(b!"Vary", b!"Accept-Encoding")] else []
+
+/-- The answer for a file at time `now`: an `error_page` file gets the error's status and extra
+headers; a normal one gets `fileResponse` (preconditions, ranges), gzip when `gzipApplies`, and
+`add_header`. The entity tag (weak for a compressed answer) and `Vary` are decided before the
+preconditions, so a 304 carries the ones the 200 would (RFC 9110 §15.4.5). HEAD gets no body. -/
+def filePlan (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat)
+    (mtime now : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) : FilePlan :=
   let mime := mimeFor types (eff.defaultType.getD b!"text/plain") path
   let head := req.method == b!"HEAD"
   let adds := eff.addHeaders.getD []
@@ -304,11 +341,71 @@ def filePlan (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (siz
     .plain code ([(b!"Content-Type", mime), (b!"Content-Length", decDigits size)] ++ ex)
       (if head then none else some (0, size))
   | none =>
-    let fr := fileResponse req mime size mtime
-    if fr.status == 200 && gzipApplies eff req mime size then
+    let gz := gzipApplies eff req mime size
+    let tag := fileTag gz size mtime
+    let vary := fileVary gz (eff.gzipVary.getD false)
+    let fr := fileResponse req mime size mtime now tag
+    if fr.status == 200 && gz then
       .gzip (eff.gzipLevel.getD 1)
-        (fun z => gzipHeaders mime size mtime z (eff.gzipVary.getD false) ++ addFor adds 200) !head
-    else .plain fr.status (fr.headers ++ addFor adds fr.status) (if head then none else fr.body)
+        (fun z => gzipHeaders mime (httpDate (lastModified mtime now)) tag z (eff.gzipVary.getD false) ++
+          addFor adds 200) !head
+    else
+      .plain fr.status (fr.headers ++ (if fr.status == 304 then vary else []) ++ addFor adds fr.status)
+        (if head then none else fr.body)
+
+/-! ## Preconditions on in-memory answers -/
+
+/-- RFC 9110 §13 for a `return` text or a directory listing answered 200. They have no entity tag
+and no modification date, so `If-Unmodified-Since` and `If-Modified-Since` are ignored, a listed
+`If-Match` tag never matches (412), `If-Match: *` holds, and `If-None-Match: *` gives 304 (412 for
+other methods than GET and HEAD). Every other answer is left alone. A 304 keeps the 200's extra
+headers (`add_header`), without content. -/
+def condFinal (h : HttpConf) (req : Request) : Final → Final
+  | .simple 200 ct body ex =>
+    match preconditions req.method req.headers none none with
+    | .proceed => .simple 200 ct body ex
+    | .notModified => .simple 304 ct [] ex
+    | .failed => errorFinal h 412 []
+  | .listing dir uri 200 ex =>
+    match preconditions req.method req.headers none none with
+    | .proceed => .listing dir uri 200 ex
+    | .notModified => .simple 304 b!"text/html" [] ex
+    | .failed => errorFinal h 412 []
+  | f => f
+
+/-! ## HTTPS: the certificate's server and the `Host`'s server (RFC 9110 §7.4) -/
+
+/-- The server whose certificate a TLS handshake sends: the one the SNI name `sni` (lower-cased)
+selects, or without SNI the port's default server, as `Main.pickIdentity` does. -/
+def certServer (servers : List Server) (port : Nat) (sni : Option Bytes) : Option Server :=
+  selectServer servers port (sni.map lowerB)
+
+/-- Is the request misdirected (RFC 9110 §7.4, §15.5.20)? On a TLS connection, when the server
+whose certificate was sent (`certServer`) is not the server the request's host selects; without
+TLS, when the target is written `https://…`. A request without a host (HTTP/1.0 without `Host`)
+is answered by the certificate's server's port default and never misdirected. -/
+def misdirected (servers : List Server) (port : Nat) (tls : Bool) (sni : Option Bytes)
+    (req : Request) : Bool :=
+  if tls then
+    match req.host with
+    | some host =>
+      ((certServer servers port sni).map (·.idx)) != ((selectServer servers port (some host)).map (·.idx))
+    | none => false
+  else isPrefixB b!"https://" (lowerB req.target)
+
+/-- Apply `f` to the final answer of a stat program. -/
+def SStep.mapFinal (f : Final → Final) : SStep → SStep
+  | .done x => .done (f x)
+  | .stat p k => .stat p fun r => (k r).mapFinal f
+
+/-- The answer to a request on a connection (`tls`: over TLS, `sni`: the name the handshake asked
+for): 421 Misdirected Request when `misdirected`, otherwise `serveRequest`, with the preconditions
+of in-memory answers (`condFinal`; files evaluate theirs in `filePlan`). Plain HTTP passes
+`tls = false` and `sni = none`. -/
+def answerRequest (h : HttpConf) (port : Nat) (tls : Bool) (sni : Option Bytes) (req : Request)
+    (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes)) : SStep :=
+  if misdirected h.servers port tls sni req then .done (errorFinal h 421 [])
+  else (serveRequest h port req vars users).mapFinal (condFinal h req)
 
 /-- The interim response sent before reading a body the client is waiting to send
 (`Expect: 100-continue`, RFC 9110 §10.1.1): a status line and an empty line. -/

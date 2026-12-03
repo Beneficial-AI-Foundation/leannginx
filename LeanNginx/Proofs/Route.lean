@@ -159,7 +159,9 @@ theorem route_confined' (h : HttpConf) (sv : Server) (req : Request) (v : Vars) 
   · simp only
     split
     · exact retAction_confined _ _ _
-    · split <;> simp [Step.Confined]
+    · split
+      · simp [Step.Confined]
+      · split <;> simp [Step.Confined]
     · split
       · simp [Step.Confined]
       · split
@@ -274,7 +276,9 @@ theorem route_redirects' (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
   · simp only
     split
     · exact retAction_redirects _ _
-    · split <;> simp [Step.RedirectsSafe, Action.RedirectSafe]
+    · split
+      · simp [Step.RedirectsSafe, Action.RedirectSafe]
+      · split <;> simp [Step.RedirectsSafe, Action.RedirectSafe]
     · split
       · simp [Step.RedirectsSafe, Action.RedirectSafe]
       · split

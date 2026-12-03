@@ -7,8 +7,8 @@ import LeanNginx.Proofs.Wire
 /-!
 # leannginx specification
 
-The contract a reader should start with is `LeanNginx/Requirements.lean`: 26 requirements, each
-restated in full and proved by theorems of this file. This file is the specification behind it,
+The contract a reader should start with is `LeanNginx/Requirements.lean`: 40 requirements (R1–R40), each
+restated in full and proved by theorems of this file and the other `Spec*.lean` files. This file is the specification behind it,
 and the test suite of the pure core: every behaviour we rely on there is a theorem here, checked
 by `lake build`; there are no runtime unit tests. Section headers name the nginx feature and,
 where there is one, the script in nginx's own Perl test suite (nginx-tests) that covers it.
@@ -60,12 +60,13 @@ theorem parseRequest_values_no_crlf (head : Bytes) (r : Request) (h : parseReque
   intro f hf
   exact validValue_no_ctl f.2 (parseRequest_fields head r h f hf).2
 
-/-- **No request smuggling via framing.** An accepted request never carries
-`Transfer-Encoding` (those get 411), so its body is framed by `Content-Length` alone… -/
+/-- **No request smuggling via framing.** An accepted request that is not chunked carries no
+`Transfer-Encoding`, so its body is framed by `Content-Length` alone (a chunked one carries
+exactly `Transfer-Encoding: chunked` and no `Content-Length`: `SpecChunked.parseRequest_chunked`)… -/
 theorem parseRequest_no_transfer_encoding (head : Bytes) (r : Request)
-    (h : parseRequest head = .ok r) :
+    (h : parseRequest head = .ok r) (hc : r.chunked = false) :
     headerVals r.headers b!"transfer-encoding" = [] :=
-  (parseRequest_ok head r h).2.2.2.1
+  (bodyFraming_ok _ _ _ (parseRequest_ok head r h).2.2.2.1).1 hc
 
 /-- …and every `Content-Length` field it carries states exactly the length the server uses. -/
 theorem parseRequest_content_length (head : Bytes) (r : Request) (h : parseRequest head = .ok r) :
@@ -97,9 +98,10 @@ theorem vector_no_host : parseRequest b!"GET / HTTP/1.1" = .error 400 := by deci
 theorem vector_http10 : (parseRequest b!"GET / HTTP/1.0").toOption.map (·.minor) = some 0 := by
   decide +kernel
 
-/-- `Content-Length` + `Transfer-Encoding` (the classic CL.TE smuggling shape) is refused. -/
+/-- `Content-Length` + `Transfer-Encoding` (the classic CL.TE smuggling shape) is refused with 400
+(nginx: "client sent Content-Length and Transfer-Encoding"; RFC 9112 §6.3 allows it). -/
 theorem vector_cl_te : parseRequest
-    b!"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nTransfer-Encoding: chunked" = .error 411 := by
+    b!"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nTransfer-Encoding: chunked" = .error 400 := by
   decide +kernel
 
 /-- Two different `Content-Length`s are refused. -/
@@ -676,7 +678,7 @@ theorem tryFiles_uri_serves_request_file (h : HttpConf) (sv : Server) (req : Req
     · simp only [hl] at hst
       split at hst
       · subst hst; exact absurd hrun (retAction_ne_file _ _ _ _ _)
-      · subst hst; split at hrun <;> simp [Step.run] at hrun
+      · subst hst; split at hrun <;> (try split at hrun) <;> simp [Step.run] at hrun
       · split at hst
         · subst hst; simp [Step.run] at hrun
         · simp only [htf] at hst
@@ -917,52 +919,35 @@ theorem keepAlive_cases (r : Request) :
     rw [List.any_eq_true]
     exact ⟨b!"close", by decide, by decide⟩
 
-/-- A `304 Not Modified` is sent only when `If-None-Match` lists this file's ETag (or `*`), or,
-without `If-None-Match`, when `If-Modified-Since` is exactly its `Last-Modified`. -/
-theorem notModified_iff (req : Request) (tag lm : Bytes) :
-    notModified req tag lm = true ↔
-      (∃ inm, header? req.headers b!"if-none-match" = some inm ∧ etagMatches inm tag = true) ∨
-      (header? req.headers b!"if-none-match" = none ∧
-        header? req.headers b!"if-modified-since" = some lm) := by
-  unfold notModified
-  cases header? req.headers b!"if-none-match" <;> simp
-
 /-- A satisfiable range lies inside the file. -/
 theorem resolveRange_in_file (size : Nat) (spec : Bytes) (a b : Nat)
     (h : resolveRange size spec = .part a b) : a ≤ b ∧ b < size :=
   resolveRange_bounds size spec a b h
 
 /-- The bytes a file response sends lie inside the file, and `Content-Length` is their count. -/
-theorem fileResponse_body_in_file (req : Request) (mime : Bytes) (size : Nat) (mtime : Int)
-    (off len : Nat) (h : (fileResponse req mime size mtime).body = some (off, len)) :
+theorem fileResponse_body_in_file (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int)
+    (tag : Bytes) (off len : Nat) (h : (fileResponse req mime size mtime now tag).body = some (off, len)) :
     off + len ≤ size ∧
-      (b!"Content-Length", decDigits len) ∈ (fileResponse req mime size mtime).headers := by
+      (b!"Content-Length", decDigits len) ∈ (fileResponse req mime size mtime now tag).headers := by
   unfold fileResponse at *
   simp only at *
-  split at *
-  · simp at h
-  · rename_i hnm
-    have hb : ∀ a b, chosenRange req size (etag size mtime) (httpDate mtime) = .part a b →
-        a ≤ b ∧ b < size := by
-      intro a b hr
-      unfold chosenRange at hr
-      simp only at hr
-      repeat' split at hr
-      all_goals first | exact resolveRange_bounds _ _ _ _ hr | cases hr
-    revert h hb
-    generalize chosenRange req size (etag size mtime) (httpDate mtime) = rr
-    intro h hb
-    cases rr with
-    | full =>
-      simp only [rangeResponse, Option.some.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl⟩ := h
-      exact ⟨by omega, by simp [rangeResponse, hnm]⟩
-    | part a b =>
-      have := hb a b rfl
-      simp only [rangeResponse, Option.some.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl⟩ := h
-      exact ⟨by omega, by simp [rangeResponse, hnm]⟩
-    | unsat => simp [rangeResponse] at h
+  have hb := fileAnswer_part_bounds req size tag (lastModified mtime now)
+  revert h hb
+  generalize fileAnswer req size tag (lastModified mtime now) = fa
+  intro h hb
+  cases fa with
+  | notModified => simp at h
+  | failed => simp at h
+  | unsat => simp [rangeResponse] at h
+  | whole =>
+    simp only [rangeResponse, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨by omega, by simp [rangeResponse]⟩
+  | part a b =>
+    have := hb a b rfl
+    simp only [rangeResponse, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨by omega, by simp [rangeResponse]⟩
 
 /-- Ranges: first-last, suffix, open-ended, unsatisfiable, multiple (ignored). -/
 theorem vector_ranges :
@@ -1002,15 +987,15 @@ theorem simpleWire_bodyless (head : Bool) (code : Nat) (pre : List (Bytes × Byt
     simpleWire head code pre ct body post = renderHead code (pre ++ post) := by
   simp [simpleWire, h]
 
-/-- **Every other in-memory response says exactly how long it is.** Its `Content-Length` is the
-length of the body, and the body follows the head, unless the request was HEAD (then the head is
+/-- **Every other in-memory response says exactly how long it is.** Apart from 205 (no content,
+`Content-Length: 0`, `simpleWire_205`), its `Content-Length` is the length of the body, and the body follows the head, unless the request was HEAD (then the head is
 the one a GET gets, and no body follows). -/
 theorem simpleWire_framed (head : Bool) (code : Nat) (pre : List (Bytes × Bytes)) (ct body : Bytes)
-    (post : List (Bytes × Bytes)) (h : bodyless code = false) :
+    (post : List (Bytes × Bytes)) (h : bodyless code = false) (h205 : code ≠ 205) :
     simpleWire head code pre ct body post =
       renderHead code (pre ++ [(b!"Content-Type", ct), (b!"Content-Length", decDigits body.length)] ++ post) ++
         (if head then [] else body) := by
-  simp [simpleWire, h]
+  simp [simpleWire, h, h205]
 
 /-- **Every file answer is framed.** For every range outcome (whole file, one range, or
 unsatisfiable) the head carries a `Content-Length` equal to the number of body bytes that go with
@@ -1293,15 +1278,66 @@ theorem authDenied_iff (eff : Settings) (users : Bytes → List (Bytes × Bytes)
   rcases hb : eff.authBasic with _ | _ | realm <;> simp
 
 /-- With `auth_basic` on, a request without valid credentials is answered 401 before any file is
-looked at (unless a `return` answers first, as in nginx). -/
+looked at (unless a `return` answers first, as in nginx, or `allow`/`deny` refuse the client
+first, `routeAuth_access_denied`: 403). -/
 theorem routeAuth_denied (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
     (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes)
     (hs : sv.ret = none)
     (hl : ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none)
+    (ha : accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      v.client = false)
     (hd : authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
       users authz = true) :
     routeAuth h sv req v np users authz = .done (.error 401) := by
-  simp [routeAuth, hs, hl, hd]
+  simp [routeAuth, hs, hl, ha, hd]
+
+/-- With `allow`/`deny` refusing the client, the request is answered 403 before any file is
+looked at and before `auth_basic` (unless a `return` answers first, as in nginx). -/
+theorem routeAuth_access_denied (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
+    (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes)
+    (hs : sv.ret = none)
+    (hl : ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none)
+    (ha : accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      v.client = true) :
+    routeAuth h sv req v np users authz = .done (.error 403) := by
+  simp [routeAuth, hs, hl, ha]
+
+/-- A `return` never hands out content. -/
+theorem retAction_not_content (v : Vars) (r : Nat × Option Bytes) : (retAction v r).isContent = false := by
+  unfold retAction; split <;> (try split) <;> rfl
+
+/-- When `routeAuth`'s answer is content, both checks ran and passed: no `return` answered, and
+neither `allow`/`deny` nor `auth_basic` refused. -/
+theorem routeAuth_content_checks (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
+    (np : NPath) (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes)
+    (o : Bytes → Option Kind)
+    (hc : ((routeAuth h sv req v np users authz).run o).isContent = true) :
+    accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      v.client = false ∧
+    authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      users authz = false := by
+  cases hs : sv.ret with
+  | some r =>
+    exfalso; simp [routeAuth, hs, route, Step.run, retAction_not_content] at hc
+  | none =>
+    cases hl : ((selectLocation sv.locations np.uri).getD defaultLocation).ret with
+    | some r =>
+      exfalso; simp [routeAuth, hs, route, hl, Step.run, retAction_not_content] at hc
+    | none =>
+      cases ha : accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+          v.client with
+      | true =>
+        exfalso
+        simp [routeAuth_access_denied h sv req v np users authz hs hl ha, Step.run,
+          Action.isContent] at hc
+      | false =>
+        cases hd : authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+            users authz with
+        | true =>
+          exfalso
+          simp [routeAuth_denied h sv req v np users authz hs hl ha hd, Step.run,
+            Action.isContent] at hc
+        | false => exact ⟨rfl, rfl⟩
 
 /-- **No content without access.** For every configuration, request, credentials and file system:
 if the answer hands out content (a file, a directory listing or a proxied response), the
@@ -1312,42 +1348,32 @@ theorem routeAuth_content_authorized (h : HttpConf) (sv : Server) (req : Request
     (o : Bytes → Option Kind)
     (hc : ((routeAuth h sv req v np users authz).run o).isContent = true) :
     authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
-      users authz = false := by
-  have hret : ∀ r, (retAction v r).isContent = false := by
-    intro r; unfold retAction; split <;> (try split) <;> rfl
-  cases hd : authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
-      users authz with
-  | false => rfl
-  | true =>
-    exfalso
-    cases hs : sv.ret with
-    | some r =>
-      simp [routeAuth, hs, route, Step.run, hret] at hc
-    | none =>
-      cases hl : ((selectLocation sv.locations np.uri).getD defaultLocation).ret with
-      | some r =>
-        simp [routeAuth, hs, route, hl, Step.run, hret] at hc
-      | none =>
-        simp [routeAuth_denied h sv req v np users authz hs hl hd, Step.run, Action.isContent] at hc
+      users authz = false :=
+  (routeAuth_content_checks h sv req v np users authz o hc).2
 
-/-- When access is granted, routing is exactly `route`, so every routing spec above still holds. -/
+/-- When access is granted (by `allow`/`deny` and by `auth_basic`), routing is exactly `route`,
+so every routing spec above still holds. -/
 theorem routeAuth_allowed (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
     (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes)
+    (ha : accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      v.client = false)
     (hd : authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
       users authz = false) :
     routeAuth h sv req v np users authz = route h sv req v np := by
-  simp [routeAuth, hd]
+  simp [routeAuth, ha, hd]
 
-/-- `routeAuth` only ever adds a 401; any other answer is `route`'s. -/
+/-- `routeAuth` only ever adds a 403 or a 401; any other answer is `route`'s. -/
 theorem routeAuth_cases (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
     (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes) :
-    routeAuth h sv req v np users authz = .done (.error 401) ∨
+    routeAuth h sv req v np users authz = .done (.error 403) ∨
+      routeAuth h sv req v np users authz = .done (.error 401) ∨
       routeAuth h sv req v np users authz = route h sv req v np := by
   simp only [routeAuth]
-  by_cases hc : ((sv.ret.isNone && ((selectLocation sv.locations np.uri).getD defaultLocation).ret.isNone) &&
-      authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)) users authz) = true
-  · exact Or.inl (if_pos hc)
-  · exact Or.inr (if_neg hc)
+  split
+  · exact Or.inl rfl
+  · split
+    · exact Or.inr (Or.inl rfl)
+    · exact Or.inr (Or.inr rfl)
 
 /-- The 401 challenge header is a token name and a value with no CR, LF or NUL, whatever realm the
 configuration gives. -/
@@ -1359,11 +1385,14 @@ theorem authChallenge_valid (eff : Settings) :
   · simp
   · simp only [List.mem_singleton, forall_eq]
     refine ⟨by decide +kernel, ?_⟩
-    simp only [validValue, List.all_append, List.all_filter, Bool.and_eq_true]
+    simp only [validValue, List.all_append, Bool.and_eq_true]
     refine ⟨⟨by decide +kernel, ?_⟩, by decide +kernel⟩
-    simp only [List.all_eq_true]
-    intro c _
-    cases fieldByteOk c <;> simp
+    simp only [List.all_eq_true, realmQuoted, List.mem_flatMap, List.mem_filter]
+    rintro c ⟨d, ⟨_, hd⟩, hc⟩
+    split at hc
+    · simp at hc; rcases hc with rfl | rfl <;> decide
+    · simp only [List.mem_singleton] at hc; subst hc
+      simp only [Bool.and_eq_true] at hd; exact hd.2
 
 theorem vector_basic_creds :
     basicCreds b!"Basic dXNlcjpwYXNz" = some (b!"user", b!"pass") ∧
@@ -1397,32 +1426,14 @@ theorem routeAuth_file_authorized (h : HttpConf) (sv : Server) (req : Request) (
       Proofs.FileOf l (effective h sv l) np' p ∧
       authDenied (effective h sv l) users authz = false := by
   intro l
-  rcases routeAuth_cases h sv req v np users authz with h401 | hroute
+  have hauth := (routeAuth_content_checks h sv req v np users authz o
+    (by rw [hr]; rfl)).2
+  rcases routeAuth_cases h sv req v np users authz with h403 | h401 | hroute
+  · rw [h403] at hr; simp [Step.run] at hr
   · rw [h401] at hr; simp [Step.run] at hr
   · rw [hroute] at hr
     obtain ⟨np', hsel, hf⟩ := Proofs.route_file_own h sv req v np o p size mtime hr
-    refine ⟨np', hsel, hf, ?_⟩
-    -- the check ran unless a `return` answers, and a `return` never serves a file
-    by_cases hd : authDenied (effective h sv l) users authz = true
-    · exfalso
-      cases hs : sv.ret with
-      | some r =>
-        unfold route at hr; simp only [hs] at hr
-        exact Proofs.retAction_ne_file _ _ _ _ _ hr
-      | none =>
-        cases hlr : l.ret with
-        | some r =>
-          unfold route at hr; simp only [hs] at hr
-          simp only [l] at hlr
-          simp only [hlr] at hr
-          exact Proofs.retAction_ne_file _ _ _ _ _ hr
-        | none =>
-          have : routeAuth h sv req v np users authz = .done (.error 401) :=
-            routeAuth_denied h sv req v np users authz hs hlr hd
-          rw [this] at hroute
-          rw [← hroute] at hr
-          simp [Step.run] at hr
-    · simpa using hd
+    exact ⟨np', hsel, hf, hauth⟩
 
 /-- The cross-location case on a concrete server (`location = /` with `try_files /q/$args.html`,
 a protected `/admin/`): `GET /?../admin/page` with the file present is an internal redirect to
@@ -1492,6 +1503,8 @@ theorem route_proxy_target (h : HttpConf) (sv : Server) (req : Request) (v : Var
     · exact absurd hr (by unfold retAction; split <;> (try split) <;> simp [Step.run])
     · split at hr
       · simp [Step.run] at hr
+      split at hr
+      · simp [Step.run] at hr
       · rename_i hamb
         simp only [Step.run, Action.proxy.injEq] at hr
         obtain ⟨rfl, rfl⟩ := hr
@@ -1555,6 +1568,8 @@ theorem route_proxy_target_clean (h : HttpConf) (sv : Server) (req : Request) (v
     split at hr
     · exact absurd hr (by unfold retAction; split <;> (try split) <;> simp [Step.run])
     · split at hr
+      · simp [Step.run] at hr
+      split at hr
       · simp [Step.run] at hr
       · simp only [Step.run, Action.proxy.injEq] at hr
         obtain ⟨rfl, rfl⟩ := hr
