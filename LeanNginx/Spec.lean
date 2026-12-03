@@ -1293,15 +1293,66 @@ theorem authDenied_iff (eff : Settings) (users : Bytes → List (Bytes × Bytes)
   rcases hb : eff.authBasic with _ | _ | realm <;> simp
 
 /-- With `auth_basic` on, a request without valid credentials is answered 401 before any file is
-looked at (unless a `return` answers first, as in nginx). -/
+looked at (unless a `return` answers first, as in nginx, or `allow`/`deny` refuse the client
+first, `routeAuth_access_denied`: 403). -/
 theorem routeAuth_denied (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
     (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes)
     (hs : sv.ret = none)
     (hl : ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none)
+    (ha : accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      v.client = false)
     (hd : authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
       users authz = true) :
     routeAuth h sv req v np users authz = .done (.error 401) := by
-  simp [routeAuth, hs, hl, hd]
+  simp [routeAuth, hs, hl, ha, hd]
+
+/-- With `allow`/`deny` refusing the client, the request is answered 403 before any file is
+looked at and before `auth_basic` (unless a `return` answers first, as in nginx). -/
+theorem routeAuth_access_denied (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
+    (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes)
+    (hs : sv.ret = none)
+    (hl : ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none)
+    (ha : accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      v.client = true) :
+    routeAuth h sv req v np users authz = .done (.error 403) := by
+  simp [routeAuth, hs, hl, ha]
+
+/-- A `return` never hands out content. -/
+theorem retAction_not_content (v : Vars) (r : Nat × Option Bytes) : (retAction v r).isContent = false := by
+  unfold retAction; split <;> (try split) <;> rfl
+
+/-- When `routeAuth`'s answer is content, both checks ran and passed: no `return` answered, and
+neither `allow`/`deny` nor `auth_basic` refused. -/
+theorem routeAuth_content_checks (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
+    (np : NPath) (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes)
+    (o : Bytes → Option Kind)
+    (hc : ((routeAuth h sv req v np users authz).run o).isContent = true) :
+    accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      v.client = false ∧
+    authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      users authz = false := by
+  cases hs : sv.ret with
+  | some r =>
+    exfalso; simp [routeAuth, hs, route, Step.run, retAction_not_content] at hc
+  | none =>
+    cases hl : ((selectLocation sv.locations np.uri).getD defaultLocation).ret with
+    | some r =>
+      exfalso; simp [routeAuth, hs, route, hl, Step.run, retAction_not_content] at hc
+    | none =>
+      cases ha : accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+          v.client with
+      | true =>
+        exfalso
+        simp [routeAuth_access_denied h sv req v np users authz hs hl ha, Step.run,
+          Action.isContent] at hc
+      | false =>
+        cases hd : authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+            users authz with
+        | true =>
+          exfalso
+          simp [routeAuth_denied h sv req v np users authz hs hl ha hd, Step.run,
+            Action.isContent] at hc
+        | false => exact ⟨rfl, rfl⟩
 
 /-- **No content without access.** For every configuration, request, credentials and file system:
 if the answer hands out content (a file, a directory listing or a proxied response), the
@@ -1312,42 +1363,32 @@ theorem routeAuth_content_authorized (h : HttpConf) (sv : Server) (req : Request
     (o : Bytes → Option Kind)
     (hc : ((routeAuth h sv req v np users authz).run o).isContent = true) :
     authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
-      users authz = false := by
-  have hret : ∀ r, (retAction v r).isContent = false := by
-    intro r; unfold retAction; split <;> (try split) <;> rfl
-  cases hd : authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
-      users authz with
-  | false => rfl
-  | true =>
-    exfalso
-    cases hs : sv.ret with
-    | some r =>
-      simp [routeAuth, hs, route, Step.run, hret] at hc
-    | none =>
-      cases hl : ((selectLocation sv.locations np.uri).getD defaultLocation).ret with
-      | some r =>
-        simp [routeAuth, hs, route, hl, Step.run, hret] at hc
-      | none =>
-        simp [routeAuth_denied h sv req v np users authz hs hl hd, Step.run, Action.isContent] at hc
+      users authz = false :=
+  (routeAuth_content_checks h sv req v np users authz o hc).2
 
-/-- When access is granted, routing is exactly `route`, so every routing spec above still holds. -/
+/-- When access is granted (by `allow`/`deny` and by `auth_basic`), routing is exactly `route`,
+so every routing spec above still holds. -/
 theorem routeAuth_allowed (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
     (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes)
+    (ha : accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+      v.client = false)
     (hd : authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
       users authz = false) :
     routeAuth h sv req v np users authz = route h sv req v np := by
-  simp [routeAuth, hd]
+  simp [routeAuth, ha, hd]
 
-/-- `routeAuth` only ever adds a 401; any other answer is `route`'s. -/
+/-- `routeAuth` only ever adds a 403 or a 401; any other answer is `route`'s. -/
 theorem routeAuth_cases (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
     (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes) :
-    routeAuth h sv req v np users authz = .done (.error 401) ∨
+    routeAuth h sv req v np users authz = .done (.error 403) ∨
+      routeAuth h sv req v np users authz = .done (.error 401) ∨
       routeAuth h sv req v np users authz = route h sv req v np := by
   simp only [routeAuth]
-  by_cases hc : ((sv.ret.isNone && ((selectLocation sv.locations np.uri).getD defaultLocation).ret.isNone) &&
-      authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)) users authz) = true
-  · exact Or.inl (if_pos hc)
-  · exact Or.inr (if_neg hc)
+  split
+  · exact Or.inl rfl
+  · split
+    · exact Or.inr (Or.inl rfl)
+    · exact Or.inr (Or.inr rfl)
 
 /-- The 401 challenge header is a token name and a value with no CR, LF or NUL, whatever realm the
 configuration gives. -/
@@ -1397,32 +1438,14 @@ theorem routeAuth_file_authorized (h : HttpConf) (sv : Server) (req : Request) (
       Proofs.FileOf l (effective h sv l) np' p ∧
       authDenied (effective h sv l) users authz = false := by
   intro l
-  rcases routeAuth_cases h sv req v np users authz with h401 | hroute
+  have hauth := (routeAuth_content_checks h sv req v np users authz o
+    (by rw [hr]; rfl)).2
+  rcases routeAuth_cases h sv req v np users authz with h403 | h401 | hroute
+  · rw [h403] at hr; simp [Step.run] at hr
   · rw [h401] at hr; simp [Step.run] at hr
   · rw [hroute] at hr
     obtain ⟨np', hsel, hf⟩ := Proofs.route_file_own h sv req v np o p size mtime hr
-    refine ⟨np', hsel, hf, ?_⟩
-    -- the check ran unless a `return` answers, and a `return` never serves a file
-    by_cases hd : authDenied (effective h sv l) users authz = true
-    · exfalso
-      cases hs : sv.ret with
-      | some r =>
-        unfold route at hr; simp only [hs] at hr
-        exact Proofs.retAction_ne_file _ _ _ _ _ hr
-      | none =>
-        cases hlr : l.ret with
-        | some r =>
-          unfold route at hr; simp only [hs] at hr
-          simp only [l] at hlr
-          simp only [hlr] at hr
-          exact Proofs.retAction_ne_file _ _ _ _ _ hr
-        | none =>
-          have : routeAuth h sv req v np users authz = .done (.error 401) :=
-            routeAuth_denied h sv req v np users authz hs hlr hd
-          rw [this] at hroute
-          rw [← hroute] at hr
-          simp [Step.run] at hr
-    · simpa using hd
+    exact ⟨np', hsel, hf, hauth⟩
 
 /-- The cross-location case on a concrete server (`location = /` with `try_files /q/$args.html`,
 a protected `/admin/`): `GET /?../admin/page` with the file present is an internal redirect to

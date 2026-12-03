@@ -108,6 +108,9 @@ structure Vars where
   /-- `$server_name`: the primary (first) name of the server that took the request, from the
   configuration, never from the request (see `Server.primaryName`). -/
   serverName : Bytes := []
+  /-- The client's address (the TCP peer, set by the shell), for `allow`/`deny`. It is not a
+  `$variable`; `$remote_addr` is its text. -/
+  client : ClientAddr := .unknown
   deriving Repr, Inhabited
 
 def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
@@ -268,7 +271,9 @@ that does not normalise is a 500.
 
 `own np` says whether the path `np` belongs to this location (selects it). A file or directory
 found for an entry that belongs to another location is not served here: routing continues with an
-internal redirect to it (without `stat`ing it, so its existence does not leak), so that location's rules, `auth_basic` among them, decide. nginx would
+internal redirect to it, so that location's rules, `auth_basic` and `allow`/`deny` among them,
+decide. When that location is `guarded` (`auth_basic` on, or `allow`/`deny` refusing this client,
+`guardedLoc`), the redirect is made without `stat`ing the path, so its existence does not leak. nginx would
 serve it under the current location; with an entry built from client input
 (`try_files /q/$args.html`, `GET /?../admin/x`) that serves another location's files without its
 access check. Here a file is only ever served for a path of the location whose access check passed
@@ -314,6 +319,15 @@ def defaultLocation : Location := { kind := .pre, uri := b!"/" }
 def effective (h : HttpConf) (sv : Server) (l : Location) : Settings :=
   l.s.merge (sv.s.merge h.s)
 
+/-- `allow`/`deny` refuse client `c` under settings `eff`: the first rule of the effective list
+that matches says `deny` (no list, or no matching rule: not refused). -/
+def accessDenied (eff : Settings) (c : ClientAddr) : Bool := !accessAllowed (eff.access.getD []) c
+
+/-- A location another location's `try_files` must not look into: it has `auth_basic` on, or its
+`allow`/`deny` refuse this client. -/
+def guardedLoc (eff : Settings) (c : ClientAddr) : Bool :=
+  (match eff.authBasic with | some (some _) => true | _ => false) || accessDenied eff c
+
 /-- Route a request whose path normalised to `np`. -/
 def route (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath) : Step :=
   match sv.ret with
@@ -338,7 +352,7 @@ def route (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath) :
         | some items =>
           tryFiles l eff v req.query (fun p => (selectLocation sv.locations p.uri).getD defaultLocation == l)
             (fun p => let l' := (selectLocation sv.locations p.uri).getD defaultLocation
-                      !(l' == l) && (match (effective h sv l').authBasic with | some (some _) => true | _ => false)) items
+                      !(l' == l) && guardedLoc (effective h sv l') v.client) items
         | none => serveStatic l eff np req.query
 
 end LeanNginx

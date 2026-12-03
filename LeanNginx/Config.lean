@@ -1,5 +1,6 @@
 import LeanNginx.Http
 import LeanNginx.Regex
+import LeanNginx.Access
 /-!
 # nginx configuration files
 
@@ -163,6 +164,9 @@ structure Settings where
   authBasic : Option (Option Bytes) := none
   /-- `auth_basic_user_file`, relative to the configuration directory. -/
   authUserFile : Option Bytes := none
+  /-- `allow`/`deny` rules of this level, in text order; `none` when the level has none (it then
+  inherits the enclosing level's list, else it replaces it entirely, as in nginx). -/
+  access : Option (List AccessRule) := none
   deriving Repr, Inhabited, DecidableEq
 
 def Settings.merge (child parent : Settings) : Settings where
@@ -182,6 +186,7 @@ def Settings.merge (child parent : Settings) : Settings where
   gzipVary := child.gzipVary <|> parent.gzipVary
   authBasic := child.authBasic <|> parent.authBasic
   authUserFile := child.authUserFile <|> parent.authUserFile
+  access := child.access <|> parent.access
 
 structure Location where
   kind : LocKind
@@ -345,7 +350,7 @@ unknown). Nothing else is accepted, so a successful elaboration has looked at ev
 
 Single-valued directives (`root`, `alias`, `auth_basic`, `proxy_pass`, `try_files`, …) may be
 given once per block, like in nginx ("is duplicate"); `index`, `add_header`, `error_page`,
-`listen` and `server_name` accumulate; of several `return`s the first one wins (nginx's rewrite
+`allow`/`deny`, `listen` and `server_name` accumulate; of several `return`s the first one wins (nginx's rewrite
 phase stops at the first). Two `location`s with the same URI and kind (`=`, or prefix/`^~`) are
 refused ("duplicate location"). -/
 
@@ -395,7 +400,7 @@ def Ctx.name : Ctx → String
 inductive Known where
   | root | index | autoindex | addHeader | errorPage | defaultType
   | gzip | gzipVary | gzipTypes | gzipMinLength | gzipCompLevel
-  | authBasic | authBasicUserFile
+  | authBasic | authBasicUserFile | allow | deny
   | sslCertificate | sslCertificateKey | clientMaxBodySize
   | alias | tryFiles | proxyPass
   | ret
@@ -412,7 +417,8 @@ def Known.name : Known → Bytes
   | .defaultType => b!"default_type" | .gzip => b!"gzip" | .gzipVary => b!"gzip_vary"
   | .gzipTypes => b!"gzip_types" | .gzipMinLength => b!"gzip_min_length"
   | .gzipCompLevel => b!"gzip_comp_level" | .authBasic => b!"auth_basic"
-  | .authBasicUserFile => b!"auth_basic_user_file" | .sslCertificate => b!"ssl_certificate"
+  | .authBasicUserFile => b!"auth_basic_user_file" | .allow => b!"allow" | .deny => b!"deny"
+  | .sslCertificate => b!"ssl_certificate"
   | .sslCertificateKey => b!"ssl_certificate_key"
   | .clientMaxBodySize => b!"client_max_body_size" | .alias => b!"alias"
   | .tryFiles => b!"try_files" | .proxyPass => b!"proxy_pass" | .ret => b!"return"
@@ -427,7 +433,7 @@ def Known.name : Known → Bytes
 
 def Known.all : List Known :=
   [.root, .index, .autoindex, .addHeader, .errorPage, .defaultType, .gzip, .gzipVary,
-   .gzipTypes, .gzipMinLength, .gzipCompLevel, .authBasic, .authBasicUserFile,
+   .gzipTypes, .gzipMinLength, .gzipCompLevel, .authBasic, .authBasicUserFile, .allow, .deny,
    .sslCertificate, .sslCertificateKey, .clientMaxBodySize, .alias, .tryFiles, .proxyPass,
    .ret, .listen, .serverName, .location, .server, .types, .accessLog, .keepaliveTimeout,
    .serverTokens, .http, .events, .workerProcesses, .errorLog, .workerConnections, .use,
@@ -439,6 +445,7 @@ def Known.ofName (n : Bytes) : Option Known := Known.all.find? (·.name == n)
 def Known.isSetting : Known → Bool
   | .root | .index | .autoindex | .addHeader | .errorPage | .defaultType | .gzip | .gzipVary
   | .gzipTypes | .gzipMinLength | .gzipCompLevel | .authBasic | .authBasicUserFile
+  | .allow | .deny
   | .sslCertificate | .sslCertificateKey | .clientMaxBodySize => true
   | _ => false
 
@@ -447,7 +454,8 @@ level (the shell checks the request body against the `http` value), so it is ref
 TLS certificates belong to servers, not locations. -/
 def Known.ctxs : Known → List Ctx
   | .root | .index | .autoindex | .addHeader | .errorPage | .defaultType | .gzip | .gzipVary
-  | .gzipTypes | .gzipMinLength | .gzipCompLevel | .authBasic | .authBasicUserFile =>
+  | .gzipTypes | .gzipMinLength | .gzipCompLevel | .authBasic | .authBasicUserFile
+  | .allow | .deny =>
     [.http, .server, .location]
   | .sslCertificate | .sslCertificateKey => [.http, .server]
   | .clientMaxBodySize => [.http]
@@ -523,6 +531,14 @@ def errorPageCodes : List Bytes → Except String (List Nat)
 
 /-- The value an `auth_basic` argument sets: `off` turns authentication off. -/
 def authArg (a : Bytes) : Option Bytes := if a == b!"off" then none else some a
+
+/-- The argument of `allow`/`deny` (`all`, `unix:`, an address, `address/len`); anything else is
+nginx's "invalid parameter". -/
+def accessArg (d : Directive) : Except String AccessAddr := do
+  let a ← oneArg d
+  match parseAccessAddr a with
+  | some (r, _) => pure r
+  | none => throw s!"invalid parameter \"{toStr a}\" in \"{toStr d.name}\" directive"
 
 /-- The arguments of `add_header name value`: a token name, a value of legal field bytes, and
 not a framing header. -/
@@ -601,6 +617,10 @@ def elabSetting (k : Known) (d : Directive) (s : Settings) : Except String Setti
     let a ← oneArg d; let v ← setOnce d s.authUserFile a; pure { s with authUserFile := v }
   | .clientMaxBodySize => do
     let n ← sizeArg d; let v ← setOnce d s.maxBody n; pure { s with maxBody := v }
+  | .allow => do
+    let r ← accessArg d; pure { s with access := some (s.access.getD [] ++ [⟨true, r⟩]) }
+  | .deny => do
+    let r ← accessArg d; pure { s with access := some (s.access.getD [] ++ [⟨false, r⟩]) }
   | _ => .error s!"\"{toStr d.name}\" is not a settings directive"
 
 /-- `try_files … =code`: the code must be written out (no variables) and be a status an error
@@ -825,13 +845,26 @@ def mainStep (st : MainSt) (d : Directive) : Except String MainSt := do
       (fun st2 => { st2 with http := st.http, cfg := { st2.cfg with http := st.cfg.http } }) <$>
         mainOwn k d st
 
-/-- Warnings for accepted directives that have no effect (`ignoredDirectives`), in text order,
-over the blocks elaboration walks (`http`, `server`, `location`). -/
+/-- The warning for an `allow`/`deny` network written with host bits set (nginx: "low address bits
+of … are meaningless"); the rule uses the masked network. -/
+def accessWarning (n : Bytes) (args : List Bytes) : List String :=
+  if n == b!"allow" || n == b!"deny" then
+    match args with
+    | [a] => match parseAccessAddr a with
+      | some (_, true) => [s!"low address bits of {toStr a} are meaningless (in \"{toStr n}\"; the host bits are ignored)"]
+      | _ => []
+    | _ => []
+  else []
+
+/-- Warnings for accepted directives that have no effect (`ignoredDirectives`) and for
+`allow`/`deny` networks with host bits set, in text order, over the blocks elaboration walks
+(`http`, `server`, `location`). -/
 def configWarnings : List Directive → List String
   | [] => []
-  | .mk n _ b :: rest =>
+  | .mk n args b :: rest =>
     (if ignoredDirectives.contains n then
       [s!"directive \"{toStr n}\" is accepted but has no effect in leannginx"] else []) ++
+    accessWarning n args ++
     (match b with
      | some body => if n == b!"http" || n == b!"server" || n == b!"location" then configWarnings body else []
      | none => []) ++

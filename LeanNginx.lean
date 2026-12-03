@@ -5,6 +5,7 @@ import LeanNginx.Config
 import LeanNginx.Route
 import LeanNginx.Response
 import LeanNginx.Auth
+import LeanNginx.Access
 import LeanNginx.Proofs.Basic
 import LeanNginx.Proofs.Route
 import LeanNginx.Proofs.Serve
@@ -16,6 +17,7 @@ import LeanNginx.Proofs.Config
 import LeanNginx.SpecCore
 import LeanNginx.Proofs.Core
 import LeanNginx.SpecAuthRegex
+import LeanNginx.SpecAccess
 import LeanNginx.Crypt
 import LeanNginx.Requirements
 import LeanNginx.Proofs.Regex

@@ -39,6 +39,11 @@ def addrString : SocketAddress → String
   | .v4 a => (IPAddr.v4 a.addr).toString
   | .v6 a => (IPAddr.v6 a.addr).toString
 
+/-- The peer's address as `allow`/`deny` see it (most significant byte first). -/
+def clientOf : SocketAddress → ClientAddr
+  | .v4 a => .v4 (digitsVal 256 (a.addr.octets.toList.map (·.toNat)))
+  | .v6 a => .v6 (digitsVal 65536 (a.addr.segments.toList.map (·.toNat)))
+
 /-! ## Configuration loading -/
 
 /-- `*` in the last path component (`conf.d/*.conf`). -/
@@ -622,14 +627,14 @@ def sendFile (env : Env) (c : Link) (req : Request) (path : Bytes) (size : Nat) 
 
 /-- Serve one parsed request: `serveRequest` decides (internal redirects, `error_page`, at most
 `maxHops` hops), this function only moves the bytes. -/
-def handle (env : Env) (port : Nat) (peer : String) (c : Link) (req : Request)
+def handle (env : Env) (port : Nat) (peer : String) (client : ClientAddr) (c : Link) (req : Request)
     (body : ByteArray) : Async Out := do
   let head := req.method == b!"HEAD"
   let ka := env.http.keepaliveTimeout
   let vars (sv : Server) : Vars :=
     { uri := [], requestUri := req.originTarget, args := [], host := hostFor req sv, method := req.method,
       remoteAddr := ofStr peer, serverPort := decDigits port, scheme := c.scheme,
-      serverName := sv.primaryName }
+      serverName := sv.primaryName, client }
   let f ← runServe env.caseless
     (serveRequest env.http port req vars (fun p => (env.users.lookup p).getD []))
   let f ← match f with
@@ -647,7 +652,7 @@ def handle (env : Env) (port : Nat) (peer : String) (c : Link) (req : Request)
 
 def firstLine (h : ByteArray) : Bytes := (headLines (h.extract 0 (min h.size 8192)).toList).headD []
 
-partial def connLoop (env : Env) (port : Nat) (peer : String) (c : Link)
+partial def connLoop (env : Env) (port : Nat) (peer : String) (client : ClientAddr) (c : Link)
     (buf : ByteArray) (first : Bool) : Async Unit := do
   let ms := if first then 60000 else env.http.keepaliveTimeout * 1000
   let deadline := (← IO.monoMsNow) + ms
@@ -667,9 +672,9 @@ partial def connLoop (env : Env) (port : Nat) (peer : String) (c : Link)
   match f with
   | .ready req hs he bs be =>
     let reqLine := firstLine (buf.extract hs he)
-    let o ← handle env port peer c req (buf.extract bs be)
+    let o ← handle env port peer client c req (buf.extract bs be)
     accessLog env peer reqLine (some req) o
-    if o.keep then connLoop env port peer c (buf.extract be buf.size) false else closeConn c
+    if o.keep then connLoop env port peer client c (buf.extract be buf.size) false else closeConn c
   | .bad code hs he =>
     let o ← sendErrorPage env c false code
     accessLog env peer (firstLine (buf.extract hs he)) none o
@@ -694,10 +699,13 @@ def pickIdentity (env : Env) (port : Nat) (sni : Option String) : Option LeanTLS
 
 def serveConn (env : Env) (port : Nat) (ssl : Bool) (c : TCP.Socket.Client) : Async Unit :=
   withWatch env c fun w => do
-  let peer ← try (addrString <$> c.getPeerName) catch _ => pure "-"
+  let sa ← try (some <$> c.getPeerName) catch _ => pure none
+  let peer := (sa.map addrString).getD "-"
+  -- the TCP peer: behind a load balancer this is the balancer (no `set_real_ip_from`)
+  let client := (sa.map clientOf).getD .unknown
   let plain := tcpLink w
   if !ssl then
-    try connLoop env port peer plain .empty true
+    try connLoop env port peer client plain .empty true
     catch _ => closeConn plain
     return
   let tr : LeanTLS.Server.Transport := { recv := recvW w, send := sendW w }
@@ -705,7 +713,7 @@ def serveConn (env : Env) (port : Nat) (ssl : Bool) (c : TCP.Socket.Client) : As
     -- the whole handshake within 60 s, however slowly its records arrive
     w.limit.set ((← IO.monoMsNow) + 60000)
     match ← LeanTLS.Server.accept tr (pickIdentity env port) 60000 with
-    | .tls t => w.limit.set 0; connLoop env port peer (tlsLink t w) .empty true
+    | .tls t => w.limit.set 0; connLoop env port peer client (tlsLink t w) .empty true
     | .plain _ =>
       let o ← sendFinalSimple env plain false false (plainOnTlsFinal env.http)
       accessLog env peer [] none o

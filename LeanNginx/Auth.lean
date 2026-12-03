@@ -12,8 +12,9 @@ is in `Crypt.lean`; the kernel checks it on Drepper's `rounds=1000` vector
 Other hash formats (`{SHA}`, `$apr1$`, `$1$`, `$6$`, plain text) are never accepted
 (`unusableUsers` lists such users).
 
-`routeAuth` puts the check in front of `route`. Like nginx, a `return` in the server or the selected
-location answers before access checks run.
+`routeAuth` puts the check in front of `route`, after the `allow`/`deny` check (403,
+`accessDenied`). Like nginx, a `return` in the server or the selected location answers before
+access checks run.
 -/
 
 namespace LeanNginx
@@ -253,11 +254,15 @@ def errorExtraHeaders (eff : Settings) (code : Nat) : List (Bytes × Bytes) :=
   (if code == 401 then authChallenge eff else []) ++
   (if code == 405 then [(b!"Allow", b!"GET, HEAD")] else [])
 
-/-- `route`, behind `auth_basic`: 401 when credentials are required and missing or wrong. -/
+/-- `route`, behind the access phase: 403 when the location's `allow`/`deny` refuse the client
+(`v.client`), else 401 when `auth_basic` requires credentials and they are missing or wrong. The
+address check comes first, as with nginx's default `satisfy all`: a refused client gets 403
+whatever credentials it sends. -/
 def routeAuth (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
     (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes) : Step :=
   let l := (selectLocation sv.locations np.uri).getD defaultLocation
-  if sv.ret.isNone && l.ret.isNone && authDenied (effective h sv l) users authz then .done (.error 401)
+  if sv.ret.isNone && l.ret.isNone && accessDenied (effective h sv l) v.client then .done (.error 403)
+  else if sv.ret.isNone && l.ret.isNone && authDenied (effective h sv l) users authz then .done (.error 401)
   else route h sv req v np
 
 end LeanNginx

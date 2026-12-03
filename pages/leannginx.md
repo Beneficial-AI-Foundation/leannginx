@@ -70,7 +70,7 @@ The promises are collected in one short file, `LeanNginx/Requirements.lean`: 33 
 | R17 | The upstream gets the routed path, and no CR, LF or space can reach its request line |
 | R18–R23 | No response splitting; every response says where it ends; ranges inside the file; 304 rules; gzip lossless and refused for `gzip;q=0`; listings inert |
 | R24–R26 | Server blocks chosen as nginx does; `$server_name` from the configuration, `$request_uri` never names a host; small RFC MUSTs |
-| R27–R28 | The configuration means what its text says; `nginx -t` refuses what the server would not enforce (`allow`, `deny`, `if`, duplicate locations, …) instead of ignoring it |
+| R27–R28 | The configuration means what its text says; `nginx -t` refuses what the server would not enforce (`satisfy`, `limit_except`, `if`, duplicate locations, …) instead of ignoring it |
 | R29 | `auth_basic` and confinement hold across index files, `try_files` and `error_page`, end to end |
 | R30 | Request framing matches a front proxy's (no desync); keep-alive announced truthfully |
 | R31 | Proxy heads unambiguous in both directions; 1xx never relayed; chunked bodies decoded exactly |

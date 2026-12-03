@@ -16,7 +16,7 @@ ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 # Only these may use such axioms; anywhere else they fail the audit.
 BV_DECIDE_OK = {"LeanNginx.Spec.gzip_roundtrip", "LeanNginx.Requirements.R22_gzip"}
 # Spec files beside Spec.lean (namespace LeanNginx.Spec). Add new ones here and in audit.sh.
-SPEC_MODULES = ["SpecConfig", "SpecCore", "SpecServe", "SpecAuthRegex"]
+SPEC_MODULES = ["SpecConfig", "SpecCore", "SpecServe", "SpecAuthRegex", "SpecAccess"]
 FILES = ([("LeanNginx/Requirements.lean", "LeanNginx.Requirements"),
           ("LeanNginx/Spec.lean", "LeanNginx.Spec")] +
          [(f"LeanNginx/{m}.lean", "LeanNginx.Spec") for m in SPEC_MODULES])

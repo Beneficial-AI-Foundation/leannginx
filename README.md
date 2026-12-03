@@ -40,12 +40,13 @@ rather than implemented).
 | R17 | The upstream gets the routed path, and no CR/LF/space can reach its request line |
 | R18–R23 | No response splitting; every response says where it ends (1xx/204/304 without a body, 416 with `Content-Length: 0`), routing errors are 4xx/5xx; ranges inside the file, 206 with the right `Content-Range`; 304 rules; gzip lossless and refused for `gzip;q=0`; listings inert |
 | R24–R26 | Server blocks chosen as nginx does (exact, then longest wildcard, then `default_server`); `$server_name` from the configuration and `$request_uri` always origin-form; small RFC MUSTs |
-| R27–R28 | The configuration means what its text says (`auth_basic` from the nearest block, servers and locations in text order, no duplicate locations, quoted strings decoded as nginx does); `nginx -t` accepts only what is implemented or a listed no-op, and refuses `allow`, `deny`, `if`, … instead of ignoring them |
+| R27–R28 | The configuration means what its text says (`auth_basic` from the nearest block, servers and locations in text order, no duplicate locations, quoted strings decoded as nginx does); `nginx -t` accepts only what is implemented or a listed no-op, and refuses `satisfy`, `limit_except`, `if`, … instead of ignoring them |
 | R29 | `auth_basic` and confinement hold for the whole answer, across index files, `try_files` and `error_page` (at most 10 hops) |
 | R30 | Request framing matches a front proxy's (no desync); keep-alive decided in one place and announced truthfully |
 | R31 | Proxy heads are unambiguous both ways: one `Host`, one `Content-Length`, no hop-by-hop fields, no 1xx relayed, chunked bodies decoded exactly, counted bodies relayed exactly |
 | R32 | Error answers keep `Allow`/`WWW-Authenticate` through `error_page`; access and error log lines cannot be forged |
 | R33 | A `Location` comes only from `return` or the directory slash redirect, and is never `//other-host` |
+| R39 | `allow`/`deny`: the first matching rule decides (no match: allowed), the nearest level's list replaces inherited ones; a refused client gets 403 before `auth_basic`, and no content of that location through index, `try_files` or `error_page`; CIDR matching is "same first `len` bits" |
 
 Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
 CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors
@@ -148,6 +149,7 @@ To install it, copy the binary somewhere on your `PATH`, for example
 | `http` | `server`, `types`, `include`, `default_type`, `access_log` (path or `off`), `keepalive_timeout`, `server_tokens`, `client_max_body_size`, plus everything inheritable below |
 | `server` | `listen` (`port`, `addr:port`, `[v6]:port`, `default_server`, `ssl`), `server_name` (exact, `*.example.com`, `.example.com`), `location`, `return` |
 | `location` | `=` exact, `^~`, prefix, `~` and `~*` regex; nginx's order (exact, longest prefix, first matching regex unless the prefix is `^~`). `root`, `alias`, `index`, `autoindex`, `try_files` (incl. `=404`, `$uri/`, fallback URI), `return code [text\|URL]` (incl. `444`), `proxy_pass http://…`, `add_header`, `error_page` |
+| Access | `allow`/`deny` (`address`, `CIDR`, IPv4 and IPv6, `unix:`, `all`) in `http`, `server`, `location`: first match wins, 403 (with `error_page 403`) before `auth_basic` (nginx's default `satisfy all`); an IPv4-mapped IPv6 peer is checked as IPv4 when the list has IPv4 rules, as nginx does; a network with host bits set is masked with a warning. The address is the TCP peer: behind a load balancer it is the balancer's (`set_real_ip_from`/`real_ip_header` are refused) |
 | HTTPS | `listen … ssl`, `ssl_certificate`, `ssl_certificate_key` (ECDSA P-256 or RSA, PEM), SNI picks the server's certificate, TLS 1.3 with ChaCha20-Poly1305 and X25519/P-256, `$scheme`, nginx's 400 for plain HTTP on a TLS port. `ssl_protocols`, `ssl_ciphers`, `ssl_session_*` are accepted and ignored |
 | gzip | `gzip`, `gzip_types` (`text/html` always, `*` for all), `gzip_min_length`, `gzip_comp_level`, `gzip_vary`; weak ETags for compressed responses, never for ranges |
 | Regex | literals, `.`, `[…]`, `[^…]`, POSIX classes `[[:digit:]]`, `\d \w \s \D \W \S`, groups, `(?:…)`, `\|`, `* + ? {n} {n,} {n,m}`, `^`, `$` (also before a final newline, as in PCRE); `~*` folds ASCII case; unsupported escapes are refused |
@@ -160,8 +162,8 @@ To install it, copy the binary somewhere on your `PATH`, for example
 Directives that only tune nginx internals (`sendfile`, `tcp_nopush`, hash sizes, timeouts, …)
 are accepted silently. Ones whose absence changes responses (`expires`, `charset`,
 `log_format`, `gzip_proxied`, …) are accepted with a warning. Access-control and
-header-rewriting directives that are not implemented (`allow`, `deny`, `satisfy`, `if`,
-`rewrite`, `proxy_set_header`, `ssl_verify_client`, …), duplicate locations, and
+header-rewriting directives that are not implemented (`satisfy`, `limit_except`, `if`,
+`rewrite`, `set_real_ip_from`, `proxy_set_header`, `ssl_verify_client`, …), duplicate locations, and
 `client_max_body_size` outside `http` are refused by `lnginx -t` (R28).
 
 ## How it is built
@@ -270,6 +272,13 @@ except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compile
   bounds the work one request can ask for (`cryptWork_bounded`). An unknown user name costs the
   same hashing as a wrong password (`basicOk_eq_timed`, the `@[csimp]` behind the compiled check),
   so response times do not reveal which users exist.
+- *allow/deny:* the decision is the first matching rule of the nearest level's list, allowed when
+  none matches (`accessDenied_iff`, `effective_access`); a refused client gets 403 before
+  `auth_basic` and before any file is looked at (`routeAuth_access_denied`); content is only ever
+  handed out by a location that lets the client in, across internal redirects
+  (`serveRequest_content_access`), and a `try_files` entry into a refusing location is redirected
+  without a `stat` (`route_tryFiles_denied`); `cidrMatch_iff_bits` proves nginx's mask comparison
+  is "same first `len` bits" (R39).
 
 **In LeanTLS** (`LeanTLS/Spec/Server.lean`, kernel-checked): the server accepts only TLS 1.3,
 ChaCha20-Poly1305, a signature scheme the client offered and a well-formed key share it sent;
@@ -288,7 +297,7 @@ ETags, server names, variables, config lexing/parsing, `listen` and size/time ar
 **Not covered by specs:** `Main.lean` (sockets, file reads, timeouts, the file cache, `include`
 expansion; the decisions it acts on, including the redirect loop, framing, keep-alive and the
 proxy's heads, are specified) and the TLS connection loop in `LeanTLS/Server.lean`.
-`scripts/smoke.sh` checks them end to end (115 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
+`scripts/smoke.sh` checks them end to end (134 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
 client being refused, gzip and regex locations).
 
 The IO shell also has limits that the specs cannot state: the request head (and the TLS

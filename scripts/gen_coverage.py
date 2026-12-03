@@ -29,7 +29,7 @@ silent = blist(config, "silentDirectives")
 ignored = blist(config, "ignoredDirectives")
 rejected = re.findall(r'\(b!"([a-z0-9_]+)",', config.split("def securityRejected")[1].split("inductive Ctx")[0])
 security_names = blist(specconfig, "securityNames")
-assert len(known) == 38, known
+assert len(known) == 40, known
 
 # --- evidence for implemented directives (hand-curated; keep in step with Requirements.lean) --
 P, PP, SH, NE = "proved", "partly proved", "implemented, not proved", "accepted, no effect"
@@ -43,6 +43,8 @@ EVIDENCE = {
     "error_page": (P, "R13, R28, R29, R32"),
     "auth_basic": (P, "R14, R15, R27, R29"),
     "auth_basic_user_file": (P, "R16"),
+    "allow": (P, "R39 (first match wins; IPv4/IPv6 CIDR, `unix:`, `all`; client = TCP peer, no real_ip)"),
+    "deny": (P, "R39 (403 before auth_basic, also across internal redirects)"),
     "proxy_pass": (P, "R17, R31 (connect/read timeouts in the unverified shell)"),
     "return": (P, "R19, R33"),
     "server_name": (P, "R24, R25 (no regex or trailing-wildcard names: refused)"),
@@ -84,6 +86,7 @@ MODULE_OF.update({
     "auth_basic": "ngx_http_auth_basic_module", "auth_basic_user_file": "ngx_http_auth_basic_module",
     "proxy_pass": "ngx_http_proxy_module", "return": "ngx_http_rewrite_module",
     "add_header": "ngx_http_headers_module", "access_log": "ngx_http_log_module",
+    "allow": "ngx_http_access_module", "deny": "ngx_http_access_module",
     "ssl_certificate": "ngx_http_ssl_module", "ssl_certificate_key": "ngx_http_ssl_module",
 })
 MODULE_OF.update({n: "ngx_http_gzip_module" for n in EVIDENCE if n.startswith("gzip")})

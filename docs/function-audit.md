@@ -155,17 +155,28 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `parseCrypt5` | HAS | `parseCrypt5_glibc_bounds`, `verifyCrypt_refuses_unparsed` (R16) |
 | `verifyCrypt`, `maxPasswordLen` | HAS | `verifyCrypt_long_password`, `verifyCrypt_drepper_rounds1000`, `verifyCrypt_drepper_other` (R16) |
 | `unusableUsers` | HAS | `unusableUsers_iff` |
-| `authDenied`, `routeAuth` | HAS | `authDenied_iff`, `routeAuth_denied`, `_allowed`, `_cases`, `_content_authorized`, `_file_authorized` (R14, R15) |
+| `authDenied`, `routeAuth` | HAS | `authDenied_iff`, `routeAuth_denied`, `_access_denied`, `_allowed`, `_cases`, `_content_checks`, `_content_authorized`, `_file_authorized` (R14, R15, R39) |
 | `authChallenge`, `errorExtraHeaders` | HAS | `authChallenge_valid`, `errorExtraHeaders_405`, `errorExtraHeaders_401` (R26, R32) |
 | `sha` | HAS | `sha_fips_empty`, `_abc`, `_two_block` (LeanTLS's kernel-checked vectors) |
 | `repeatB`, `repeatBFast` | HAS | `cryptWork_bounded` (R16), `repeatB_fast` |
 | `sha256CryptRaw`, `cryptRound`, `bitParts`, `cryptEncode256`, `b64From24`, `cycleTo` | TRANSITIVE | `drepper_encode`, `verifyCrypt_drepper_rounds1000`: one kernel-checked vector, not a theorem for all inputs; SHA-256-crypt is an algorithm, not a property, so the vector is the spec |
 
+## Access (`allow`/`deny`, `Access.lean`; specs in `SpecAccess.lean`)
+
+| Function | Label | Theorems |
+|---|---|---|
+| `accessAllowed`, `firstMatch`, `accessDenied` | HAS | `accessAllowed_spec`, `firstMatch_spec`, `firstMatch_none`, `accessDenied_iff`, `accessDenied_none`, `accessDenied_deny_all`, `vector_access_decision` (R39) |
+| `accessView`, `isV4Mapped`, `AccessRule.v4Side` | HAS | `accessView_spec`, `vector_access_decision` (R39) |
+| `cidrMatch`, `prefixMask`, `AccessAddr.matches` | HAS | `cidrMatch_iff_bits`, `cidrMatch_iff_div`, `prefixMask_testBit`, `matches_spec`, `vector_cidr` (R39) |
+| `parseAccessAddr`, `parseV4`, `parseV6`, `parseOctet`, `parseHex16`, `parseGroups`, `splitDoubleColon`, `maskNet`, `digitsVal` | HAS | `parseAccessAddr_len` (R39), `vector_parse_access` (vectors, not a theorem against RFC 4291's grammar) |
+| `accessArg`, `accessWarning` | HAS | `accessArg_ok`, `elabSetting_allow`, `elabSetting_deny` (R39), `vector_access_config` |
+| `guardedLoc` | HAS | `route_tryFiles_denied` (R39), `tryFiles_crossLoc_noLeak` |
+
 ## Serve
 
 | Function | Label | Theorems |
 |---|---|---|
-| `serveRequest`, `serveLoop`, `hopOf`, `ServeCtx.hop` | HAS | `serveRequest_file_authorized`, `_content_authorized`, `_confined`, `serveLoop_*`, `serveLoop_exhausted` (R29) |
+| `serveRequest`, `serveLoop`, `hopOf`, `ServeCtx.hop` | HAS | `serveRequest_file_authorized`, `_content_authorized`, `_confined`, `serveLoop_*`, `serveLoop_exhausted` (R29); `serveRequest_content_access`, `_access_denied`, `_deny_all`, `serveLoop_content_access` (R39) |
 | `errorFinal`, `allowFor`, `addFor`, `addHeaderCodes` | HAS | `serveRequest_405_allow`, `serveRequest_errorPage_headers` (R32), `filePlan_gzip` |
 | `frame`, `Frame.rejectCode`, `skipNL`, `isNL`, `maxHead`, `bodyLimit` | HAS | `frame_ready`, `frame_incremental`, `frame_reject` (R30), `frame_needHead_append`, `noEndBefore_zero`, `bodyLimit_spec` |
 | `keepAfter`, `connHeader`, `closesStream` | HAS | `keepAfter_spec` (R30), `proxy_keep` |

@@ -26,6 +26,10 @@ mkdir -p "$TMP/site/q" "$TMP/site/secret" "$TMP/ls"
 echo "games" > "$TMP/site/q/games.html"; echo "secret page" > "$TMP/site/secret/s.html"
 echo "custom 401" > "$TMP/site/e401.html"; echo "custom 405" > "$TMP/site/e405.html"
 touch "$TMP/ls/javascript:alert(1)"
+# allow/deny (server acl.test): files in every location's directory
+for d in open no closed mixed net net2 idx ep c403 c403b both; do mkdir -p "$TMP/acl/$d"; echo "$d page" > "$TMP/acl/$d/a.txt"; done
+echo "closed index" > "$TMP/acl/idx/index.html"; echo "closed error page" > "$TMP/acl/closed/e.html"
+echo "custom 403" > "$TMP/acl/open/e403.html"
 python3 -I scripts/smoke_upstream.py $UP "$TMP/up" >/dev/null 2>&1 & UPS=$!
 cat > "$TMP/t.conf" <<CONF
 http {
@@ -67,6 +71,24 @@ http {
     error_page 404 /404.html;
   }
   server { listen 127.0.0.1:$PORT; server_name *.vhost.test; return 200 "vhost \$host\n"; }
+  server {
+    listen 127.0.0.1:$PORT; server_name acl.test; root $TMP/acl;
+    deny all;
+    location /open/ { allow 127.0.0.1; deny all; }
+    location /no/ { deny 127.0.0.1; allow all; }
+    location /closed/ { }
+    location /mixed/ { allow 10.0.0.0/8; allow ::1; }
+    location /net/ { allow 127.0.0.0/8; deny all; }
+    location /net2/ { allow 10.0.0.0/8; deny all; }
+    location = /tf { allow all; try_files /closed/\$args /open/a.txt; }
+    location /idx/ { allow all; }
+    location = /idx/index.html { }
+    location /ep/ { allow all; error_page 404 /closed/e.html; }
+    location /c403/ { error_page 403 /closed/e.html; }
+    location /c403b/ { error_page 403 /open/e403.html; }
+    location /both/ { deny 127.0.0.1; allow all; auth_basic "acl"; auth_basic_user_file $TMP/users; }
+    location = /ret { return 200 "return before access\n"; }
+  }
   server { listen 127.0.0.1:$PORT; server_name *.a.vhost.test; return 200 "deep\n"; }
   server {
     listen 127.0.0.1:$TLSPORT ssl; server_name localhost; root $(pwd)/html;
@@ -224,12 +246,44 @@ check "crypt rounds=1000 ok"   "from upstream" "$(curl -s -u 'r1000:the minimum 
 check "crypt rounds=10 refused" 401 "$(code -u 'r10:the minimum number is still observed' $B/private/u.txt)"
 check "reject duplicate location" 1 "$(rejconf 'location /a { } location /a { auth_basic x; }')"
 check "reject body size in location" 1 "$(rejconf 'location /a { client_max_body_size 1k; }')"
-check "reject allow/deny"      "1 1" "$(rejconf 'location /a { allow 127.0.0.1; }') $(rejconf 'location /a { deny all; }')"
+# allow/deny (ngx_http_access_module), 2026-12-03
+A="-H Host:acl.test"
+check "allow 127.0.0.1; deny all"  "200 open page" "$(curl -s $A -w '%{http_code} ' -o "$TMP/o" $B/open/a.txt; cat "$TMP/o")"
+check "deny 127.0.0.1"             403 "$(code $A $B/no/a.txt)"
+check "server deny all inherited"  403 "$(code $A $B/closed/a.txt)"
+check "location list replaces"     200 "$(code $A $B/mixed/a.txt)"
+check "CIDR 127.0.0.0/8 / 10.0.0.0/8" "200 403" "$(code $A $B/net/a.txt) $(code $A $B/net2/a.txt)"
+check "try_files into denied"      "403 403" "$(code $A "$B/tf?a.txt") $(code $A "$B/tf?nope.txt")"
+check "try_files own fallback"     "open page" "$(curl -s $A "$B/tf?../open/a.txt" 2>/dev/null; true)"
+check "index into denied"          403 "$(code $A $B/idx/)"
+check "error_page into denied"     "404 0" "$(curl -s $A -w '%{http_code} ' -o "$TMP/o" $B/ep/missing; grep -c 'closed error page' "$TMP/o")"
+check "403 error_page denied"      "403 0" "$(curl -s $A -w '%{http_code} ' -o "$TMP/o" $B/c403/a.txt; grep -c 'closed error page' "$TMP/o")"
+check "403 error_page"             "403 custom 403" "$(curl -s $A -w '%{http_code} ' -o "$TMP/o" $B/c403b/a.txt; cat "$TMP/o")"
+check "deny before auth_basic"     "403 403 0" "$(code $A $B/both/a.txt) $(code $A -u smoke:hunter2 $B/both/a.txt) $(curl -s $A -D - -o /dev/null $B/both/a.txt | grep -ci '^www-authenticate')"
+check "return before access"       "return before access" "$(curl -s $A $B/ret)"
+check "access: -t refuses bad CIDR" "1 1 1 1 1 1" "$(rejconf 'allow 10.0.0.0/33;') $(rejconf 'deny 300.1.1.1;') $(rejconf 'deny 1.2.3;') $(rejconf 'allow ::1/129;') $(rejconf 'allow 1:2:3:4:5:6:7:8:9;') $(rejconf 'deny 10.0.0.1 10.0.0.2;')"
+check "access: -t accepts forms"   0 "$(rejconf 'allow 2001:db8::/32; allow ::ffff:10.0.0.0/104; allow unix:; deny 192.168.0.0/16; deny all;')"
+check "access: host bits warn"     "0 1" "$(rejconf 'allow 10.1.2.3/8;') $(printf 'http{server{listen 127.0.0.1:%d;allow 10.1.2.3/8;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" 2>&1 | grep -c 'low address bits of 10.1.2.3/8')"
+check "access: not in main/limit_except" "1 1" "$(printf 'allow all;\nhttp{server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?) $(rejconf 'location /a { limit_except GET { deny all; } }')"
 # keepalive_timeout 0: every response says Connection: close (a second server on the same port)
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 printf 'http { keepalive_timeout 0; access_log off; server { listen 127.0.0.1:%s; return 200 "ka\\n"; } }\n' $PORT > "$TMP/ka0.conf"
 "$BIN" -c "$TMP/ka0.conf" 2>/dev/null & SRV=$!
 i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
 check "keepalive_timeout 0"    "close" "$(curl -s -D - -o /dev/null $B/ | tr -d '\r' | awk -F': ' 'tolower($1)=="connection"{print $2}')"
+
+# allow/deny over IPv6 (::1), when this host has it; skipped otherwise
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+printf 'http { access_log off; server { listen [::1]:%s; listen 127.0.0.1:%s; root %s/acl; location /open/ { allow ::1; deny all; } location /no/ { deny ::1/128; } location /mixed/ { allow 127.0.0.1; deny all; } } }\n' $PORT $PORT "$TMP" > "$TMP/v6.conf"
+"$BIN" -c "$TMP/v6.conf" 2>/dev/null & SRV=$!
+i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
+if curl -g -s -o /dev/null "http://[::1]:$PORT/"; then
+  V6="http://[::1]:$PORT"
+  check "IPv6 allow ::1"     "200 403" "$(code -g $V6/open/a.txt) $(code $B/open/a.txt)"
+  check "IPv6 deny ::1/128"  "403 200" "$(code -g $V6/no/a.txt) $(code $B/no/a.txt)"
+  check "IPv4 rule, IPv6 peer" "403 200" "$(code -g $V6/mixed/a.txt) $(code $B/mixed/a.txt)"
+else
+  echo "skip IPv6 checks (no ::1 here)"
+fi
 
 [ $fail = 0 ] && echo "all smoke checks passed" || { echo "some smoke checks FAILED"; exit 1; }

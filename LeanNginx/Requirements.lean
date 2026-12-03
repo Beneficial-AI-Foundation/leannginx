@@ -2,6 +2,7 @@ import LeanNginx.SpecConfig
 import LeanNginx.SpecCore
 import LeanNginx.SpecServe
 import LeanNginx.SpecAuthRegex
+import LeanNginx.SpecAccess
 /-!
 # leannginx: the requirements
 
@@ -19,7 +20,8 @@ How to read a requirement:
   `routeAuth`, `serveRequest`, `frame`, `elabConfig`, `renderHead`, `simpleWire`, …), so it can be
   read without opening the specification.
 * **The proof** cites theorems of the specification (`LeanNginx/Spec.lean`, `SpecConfig.lean`,
-  `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, all in namespace `LeanNginx.Spec`, with
+  `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, `SpecAccess.lean`, all in namespace
+  `LeanNginx.Spec`, with
   their conformance vectors). If a definition changes so that a requirement no longer holds, the
   build fails here.
 
@@ -59,11 +61,22 @@ directives of a block, in text order. `authOf b` – the `auth_basic` value writ
 position. `Accepted ctx d` – directive `d` may stand in a block of kind `ctx`: it is not refused
 for security and is either implemented and allowed there, or a listed no-effect knob without a
 block. `securityNames`, `securityRejected` – access-control and header-rewriting directives of
-stock nginx that are not implemented (`allow`, `deny`, `satisfy`, `limit_except`, `if`,
-`rewrite`, `proxy_set_header`, `ssl_verify_client`, …). `framingHeaders` –
+stock nginx that are not implemented (`satisfy`, `limit_except`, `if`, `rewrite`,
+`set_real_ip_from`, `proxy_set_header`, `ssl_verify_client`, …). `framingHeaders` –
 `content-length`, `transfer-encoding`, `connection`. `locKey l` – the key under which nginx calls
 two locations duplicates (`=` URIs, prefix/`^~` URIs; regexes have none). `escQ w` – `w` with a
 backslash before every `"` and `\`.
+
+*Client addresses (`allow`/`deny`).* `ClientAddr` – the TCP peer the shell hands in (`v.client`
+of the request's `Vars`): an IPv4 address as a 32-bit number, IPv6 as a 128-bit one, or
+`unknown`. `AccessRule` – one `allow` (`allow = true`) or `deny` with its `AccessAddr`: `all`,
+`unix:`, or a network `v4 net len`/`v6 net len`. `cidrMatch w net len a` – nginx's test
+`(a & mask) == (net & mask)` with the mask of a `len`-bit prefix of a `w`-bit address.
+`r.addr.matches c` – rule `r`'s address matches client `c` (by family). `accessView rules c` –
+the client as the rules see it (an IPv4-mapped IPv6 address as IPv4 when the list has IPv4 rules
+or `all`). `accessDenied eff c` – the effective list `eff.access` refuses `c`.
+`parseAccessAddr b` – an `allow`/`deny` argument as a rule address (and whether host bits were
+cleared).
 
 *Serving and the proxy.* `serveRequest h port req vars users` – the whole answer to a request,
 following internal redirects and `error_page` for at most `maxHops` hops; its `.run o` is the
@@ -88,7 +101,9 @@ What these requirements do **not** cover, so that nobody reads more into them th
    discarding, since Lean 4.35 has no seek; the range's bounds are R20), the small-file cache,
    reading a directory for a listing (`listDir`), the TLS handshake (LeanTLS), worker processes,
    and filling in the request's variables (`$request_uri` from `originTarget`, R25; `$host`,
-   `$remote_addr`, `$server_name` from the chosen server).
+   `$remote_addr`, `$server_name` from the chosen server) and the client address `allow`/`deny`
+   check (R39: the TCP peer as the socket reports it; behind a load balancer that is the
+   balancer, since `set_real_ip_from`/`real_ip_header` are refused).
 2. **The file system is modelled as a function of path bytes.** Symlinks inside a served
    directory are followed; a file can change between the `stat` and the read. On a
    case-insensitive file system the shell enforces exact names below configured `root`/`alias`
@@ -680,10 +695,11 @@ accepts a configuration, every directive in it (at main level, in `events`, `htt
 `server` and every `location`) is accepted where it stands: implemented and allowed there, or a
 listed no-effect knob (`worker_processes`, `sendfile`, …). No unknown or misplaced directive is
 skipped. The access-control and header-rewriting directives of stock nginx that are not
-implemented (`allow`, `deny`, `satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`,
+implemented (`satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`, `set_real_ip_from`,
 `auth_request`, `proxy_set_header`, …) are on no no-effect list, are refused in every
 block, and a configuration with one in any location is refused: an operator who writes
-`deny all;` never gets a server that silently lets everyone in. Every effective `add_header` is a
+`satisfy any;` never gets a server that silently ignores it (`allow`/`deny` themselves are
+implemented, R39). Every effective `add_header` is a
 token name with a legal value and never a framing field (`Content-Length`, `Transfer-Encoding`,
 `Connection`), and every `error_page` code is one an error page can be shown for.
 Source: CWE-1188 (insecure default), CWE-284; nginx `nginx -t`. -/
@@ -911,5 +927,127 @@ theorem R33_redirects :
         .final (.simple code b!"text/html" body ((b!"Location", loc) :: hs))) :=
   ⟨fun h sv req v np o c loc hr => Spec.route_redirect_origin h sv req v np o c loc hr,
     Spec.hopOf_redirect_location⟩
+
+/-! ## Access by client address -/
+
+/-- **R39. `allow`/`deny` decide by the first matching rule, and a refused client gets 403 and
+nothing of the location, also through internal redirects.** (a) The client is refused exactly
+when the first rule of the list in force that matches it is a `deny`; no match lets it in. The
+list in force is the nearest level's (`location`, else `server`, else `http`) as a whole: a level
+with any rule replaces the inherited list. `allow`/`deny` each append one rule in text order and
+take exactly one argument that parses as an address (else `nginx -t` fails). An IPv4-mapped IPv6
+client is checked as IPv4 when the list has IPv4 rules or `all`, as in nginx. (b) For every
+configuration, request, client address, credentials and file system: when no `return` answers
+first and the location's rules refuse the client, the hop answers 403 before `auth_basic` and
+without looking at any file; any content `serveRequest` hands out (file, listing, proxied response)
+comes from a hop, for the request's own client, whose location lets the client in, whichever
+index, `try_files` or `error_page` redirects lead there; the request's own location refusing the
+client gives the 403 page when it has no `error_page 403`; and a `try_files` entry pointing into
+another location that refuses the client is an internal redirect made without a `stat`, so the
+answer is the same whether or not the file exists. (c) `deny all` with only `deny` rules before
+it refuses every client. (d) `cidrMatch` is exactly "same first `len` bits": as bits, and as
+equality after dropping the low `w - len` bits; parsed prefixes fit the address width.
+Not covered: the shell's reading of the peer address (unverified); an `error_page` hop for some
+other error that leads into a refusing location answers that first error's page (no recursive
+`error_page`; nginx would answer 403 there), still without the location's content; with an
+`error_page 403` the answer is that page's, as for any error (R29, R32); `satisfy`,
+`limit_except` and `real_ip` stay refused. Vectors: `vector_parse_access`, `vector_cidr`,
+`vector_access_decision`, `vector_access_config`, `vector_access_end_to_end`.
+Source: nginx `ngx_http_access_module` (`allow`, `deny`), `ngx_ptocidr`; RFC 4291 §2.2, §2.5.5.2;
+RFC 9110 §15.5.4; CWE-284. primary-spec -/
+theorem R39_access :
+    -- (a) the decision
+    (∀ (eff : Settings) (c : ClientAddr),
+      accessDenied eff c = true ↔
+        ∃ pre r post, eff.access.getD [] = pre ++ r :: post ∧ r.allow = false ∧
+          r.addr.matches (accessView (eff.access.getD []) c) = true ∧
+          ∀ r' ∈ pre, r'.addr.matches (accessView (eff.access.getD []) c) = false) ∧
+    (∀ (eff : Settings) (c : ClientAddr), eff.access = none → accessDenied eff c = false) ∧
+    (∀ (h : HttpConf) (sv : Server) (l : Location),
+      (effective h sv l).access = (l.s.access <|> sv.s.access <|> h.s.access)) ∧
+    (∀ (rules : List AccessRule) (a : Nat),
+      accessView rules (.v4 a) = .v4 a ∧ accessView rules .unknown = .unknown ∧
+      accessView rules (.v6 a) =
+        (if isV4Mapped a = true ∧ rules.any AccessRule.v4Side = true then .v4 (a % 2 ^ 32)
+         else .v6 a)) ∧
+    (∀ (d : Directive) (s s' : Settings),
+      (elabSetting .allow d s = .ok s' ↔
+        ∃ a r w, d.args = [a] ∧ d.block = none ∧ parseAccessAddr a = some (r, w) ∧
+          s' = { s with access := some (s.access.getD [] ++ [⟨true, r⟩]) }) ∧
+      (elabSetting .deny d s = .ok s' ↔
+        ∃ a r w, d.args = [a] ∧ d.block = none ∧ parseAccessAddr a = some (r, w) ∧
+          s' = { s with access := some (s.access.getD [] ++ [⟨false, r⟩]) })) ∧
+    -- (b) routing: 403 first, no stat
+    (∀ (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
+      (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes),
+      sv.ret = none →
+      ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none →
+      accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+        v.client = true →
+      routeAuth h sv req v np users authz = .done (.error 403)) ∧
+    -- (b) end to end: content only from a location that lets the client in
+    (∀ (h : HttpConf) (port : Nat) (req : Request) (vars : Server → Vars)
+      (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind) (a : Action),
+      ((serveRequest h port req vars users).run o).source = some a →
+      a.isContent = true ∧ ∃ sv np' req' v', selectServer h.servers port req.host = some sv ∧
+        v'.client = (vars sv).client ∧
+        (routeAuth h sv req' v' np' users (header? req.headers b!"authorization")).run o = a ∧
+        accessDenied (effective h sv ((selectLocation sv.locations np'.uri).getD defaultLocation))
+          (vars sv).client = false) ∧
+    -- (b) end to end: the request's own location refuses the client
+    (∀ (h : HttpConf) (port : Nat) (req : Request) (vars : Server → Vars)
+      (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind) (sv : Server) (np : NPath),
+      selectServer h.servers port req.host = some sv → normalizePath req.path = some np →
+      sv.ret = none →
+      ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none →
+      accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+        (vars sv).client = true →
+      (((effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)).errorPages.getD []).lookup 403) = none →
+      (serveRequest h port req vars users).run o = errorFinal h 403 []) ∧
+    -- (b) `try_files` into a refusing location: a redirect, the same for every file system
+    (∀ (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath) (item r : Bytes)
+      (rest : List Bytes) (np' : NPath) (base : Bytes) (segs : List Bytes) (o : Bytes → Option Kind),
+      let l := (selectLocation sv.locations np.uri).getD defaultLocation
+      sv.ret = none → l.ret = none → l.proxy = none →
+      (req.method == b!"GET" || req.method == b!"HEAD") = true →
+      l.tryFiles = some (item :: r :: rest) →
+      normalizeDecoded (expand v item) = some np' →
+      fsTarget l (effective h sv l) np' = some (base, segs) →
+      (selectLocation sv.locations np'.uri).getD defaultLocation ≠ l →
+      accessDenied (effective h sv ((selectLocation sv.locations np'.uri).getD defaultLocation))
+        v.client = true →
+      (route h sv req v np).run o = .internal np' none) ∧
+    -- (c) `deny all`
+    (∀ (eff : Settings) (pre post : List AccessRule) (c : ClientAddr),
+      eff.access = some (pre ++ ⟨false, .all⟩ :: post) → (∀ r ∈ pre, r.allow = false) →
+      accessDenied eff c = true) ∧
+    -- (d) CIDR matching
+    (∀ (w net len a : Nat), len ≤ w →
+      (cidrMatch w net len a = true ↔ ∀ i, w - len ≤ i → i < w → a.testBit i = net.testBit i) ∧
+      (a < 2 ^ w → net < 2 ^ w →
+        (cidrMatch w net len a = true ↔ a / 2 ^ (w - len) = net / 2 ^ (w - len)))) ∧
+    (∀ (n l a : Nat),
+      (AccessAddr.v4 n l).matches (.v4 a) = cidrMatch 32 n l a ∧
+      (AccessAddr.v6 n l).matches (.v6 a) = cidrMatch 128 n l a ∧
+      (AccessAddr.v4 n l).matches (.v6 a) = false ∧ (AccessAddr.v6 n l).matches (.v4 a) = false) ∧
+    (∀ (b : Bytes) (r : AccessAddr) (w : Bool), parseAccessAddr b = some (r, w) →
+      (∀ n l, r = .v4 n l → l ≤ 32) ∧ (∀ n l, r = .v6 n l → l ≤ 128)) :=
+  ⟨Spec.accessDenied_iff, Spec.accessDenied_none, Spec.effective_access, Spec.accessView_spec,
+    fun d s s' => ⟨Spec.elabSetting_allow d s s', Spec.elabSetting_deny d s s'⟩,
+    fun h sv req v np users authz hs hl ha =>
+      Spec.routeAuth_access_denied h sv req v np users authz hs hl ha,
+    fun h port req vars users o a hs => Spec.serveRequest_content_access h port req vars users o a hs,
+    fun h port req vars users o sv np hsv hnp hs hl ha hep =>
+      Spec.serveRequest_access_denied h port req vars users o sv np hsv hnp hs hl ha hep,
+    fun h sv req v np item r rest np' base segs o hs hl hp hm htf hn hf hother hden =>
+      Spec.route_tryFiles_denied h sv req v np item r rest np' base segs o hs hl hp hm htf hn hf
+        hother hden,
+    fun eff pre post c heq hpre => Spec.accessDenied_deny_all eff pre post heq hpre c,
+    fun w net len a hl => ⟨Spec.cidrMatch_iff_bits w net len a hl,
+      fun ha hn => Spec.cidrMatch_iff_div w net len a hl ha hn⟩,
+    fun n l a => by
+      obtain ⟨-, -, h1, h2, h3, h4, -, -⟩ := Spec.matches_spec n l a .unknown
+      exact ⟨h1, h2, h3, h4⟩,
+    Spec.parseAccessAddr_len⟩
 
 end LeanNginx.Requirements
