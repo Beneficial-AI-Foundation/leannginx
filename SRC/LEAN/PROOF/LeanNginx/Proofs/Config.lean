@@ -1,4 +1,5 @@
 import CODE.LeanNginx.Route
+import SPEC.LeanNginxSpec.Vocabulary
 
 set_option linter.unusedSimpArgs false
 /-! Supporting lemmas for `LeanNginx/SpecConfig.lean`: the configuration elaborator. -/
@@ -41,12 +42,6 @@ theorem setOnce_ok {α : Type} (d : Directive) (cur : Option α) (v : α) (r : O
   cases cur <;> simp [setOnce, eq_comm]
 
 /-! ## Lists of pairs -/
-
-/-- `Forall2 R xs ys`: the lists have the same length and `R` relates the elements at each
-position. -/
-inductive Forall2 {α β : Type} (R : α → β → Prop) : List α → List β → Prop
-  | nil : Forall2 R [] []
-  | cons {a b as bs} : R a b → Forall2 R as bs → Forall2 R (a :: as) (b :: bs)
 
 theorem Forall2.append {α β : Type} {R : α → β → Prop} :
     ∀ {as bs cs ds}, Forall2 R as bs → Forall2 R cs ds → Forall2 R (as ++ cs) (bs ++ ds)
@@ -104,14 +99,6 @@ theorem Known.name_inj (k k' : Known) (h : k.name = k'.name) : k = k' := by
   have h1 := Known.ofName_self k
   rw [h, Known.ofName_self k'] at h1
   exact (Option.some.inj h1).symm
-
-/-- A directive is *accepted* in a block when it is not refused for security and is either
-implemented and allowed there, or a listed no-effect knob without a block (never in `events`). -/
-def Accepted (ctx : Ctx) (d : Directive) : Prop :=
-  securityRejected.lookup d.name = none ∧
-  ((∃ k, Known.ofName d.name = some k ∧ ctx ∈ k.ctxs) ∨
-   (Known.ofName d.name = none ∧ ctx ≠ .events ∧
-    (d.name ∈ silentDirectives ∨ d.name ∈ ignoredDirectives) ∧ d.block = none))
 
 theorem classify_ok (ctx : Ctx) (d : Directive) (r : Option Known) (h : classify ctx d = .ok r) :
     Accepted ctx d ∧ (∀ k, r = some k → k.name = d.name ∧ ctx ∈ k.ctxs) ∧
@@ -452,10 +439,6 @@ theorem mainStep_ok (st : MainSt) (d : Directive) (st' : MainSt) (h : mainStep s
 
 /-! ## Folds -/
 
-/-- The `auth_basic` value a block's text sets: from its (only) `auth_basic` directive. -/
-def authOf (body : List Directive) : Option (Option Bytes) :=
-  (body.find? (·.name == b!"auth_basic")).bind fun d => d.args.head?.map authArg
-
 /-- An `add_header` entry the elaborator accepts. -/
 def HeaderOk (e : Bytes × Bytes) : Prop :=
   isToken e.1 = true ∧ validValue e.2 = true ∧ lowerB e.1 ∉ framingHeaders
@@ -574,12 +557,6 @@ theorem elabLocation_auth (d : Directive) (l : Location) (h : elabLocation d = .
   rw [fold_auth _ (·.s) (locStep_settings _) body _ l hf]
   exact orElse_none_left _
 
-/-- Locations of a server, by their `location` directives. -/
-def locDirs (body : List Directive) : List Directive := body.filter (·.name == b!"location")
-
-/-- Servers of the http block, by their `server` directives. -/
-def serverDirs (body : List Directive) : List Directive := body.filter (·.name == b!"server")
-
 theorem serverFold_locs : ∀ (body : List Directive) (sv sv' : Server),
     foldBody serverStep sv body = .ok sv' →
     ∃ ls, Forall2 (fun d l => elabLocation d = .ok l) (locDirs body) ls ∧
@@ -663,9 +640,6 @@ theorem elabHttp_ok (d : Directive) (hc : HttpConf) (h : elabHttp d = .ok hc) :
   obtain ⟨body, hb, h⟩ := h
   obtain ⟨ha, hblk⟩ := (blockBody_ok d body).mp hb
   exact ⟨body, ha, hblk, h⟩
-
-/-- `http` directives of the main level. -/
-def httpDirs (ds : List Directive) : List Directive := ds.filter (·.name == b!"http")
 
 theorem mainFold_http : ∀ (ds : List Directive) (st st' : MainSt),
     foldBody mainStep st ds = .ok st' →
@@ -904,9 +878,6 @@ theorem elabServer_ret (d : Directive) (sv : Server) (h : elabServer d = .ok sv)
   split at h <;> (subst h; rw [this]; exact orElse_none_left _)
 
 /-! ## Lexer and parser round trip -/
-
-/-- Escape a word for a double-quoted string: `"` and `\` get a backslash. -/
-def escQ (w : Bytes) : Bytes := w.flatMap fun c => if c == 34 || c == 92 then [92, c] else [c]
 
 theorem takeQuoted_escQ (rest : Bytes) : ∀ w : Bytes, takeQuoted 34 (escQ w ++ 34 :: rest) = some (w, rest)
   | [] => by simp [escQ, takeQuoted]

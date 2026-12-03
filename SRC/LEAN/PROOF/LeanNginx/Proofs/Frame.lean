@@ -1,5 +1,6 @@
 import PROOF.LeanNginx.Proofs.Misc
 import CODE.LeanNginx.Serve
+import SPEC.LeanNginxSpec.Vocabulary
 /-! Lemmas about request framing (`frame`). -/
 
 set_option linter.unusedSimpArgs false
@@ -93,10 +94,6 @@ theorem take_all_nl (b : ByteArray) (s : Nat) (h : ∀ j, j < s → j < b.size �
   rw [List.getElem_take, ← get!_eq b j hjb]
   simp only [isNL, Bool.or_eq_true, beq_iff_eq] at hnl
   exact hnl
-
-/-- No head ends at or after the first non-empty-line byte and before `k`. -/
-def NoEndBefore (b : ByteArray) (k : Nat) : Prop :=
-  ∀ j, skipNL b 0 ≤ j → j < k → headEndAt b j = none
 
 theorem findHeadEndFrom_skip (b : ByteArray) :
     ∀ n i j, j - i = n → i ≤ j → (∀ x, i ≤ x → x < j → headEndAt b x = none) →

@@ -1,5 +1,6 @@
 import PROOF.LeanNginx.Proofs.Misc
 import CODE.LeanNginx.Proxy
+import SPEC.LeanNginxSpec.Vocabulary
 /-! Lemmas about the proxy wire format: the chunked decoder and the header lists. -/
 
 set_option linter.unusedSimpArgs false
@@ -94,12 +95,6 @@ theorem feed_data : ∀ (d rest : Bytes), d ≠ [] →
     simp only
     rw [ih]
     simp
-
-/-- A well-formed chunk: a non-empty run of at most 16 hex digits whose value is the length of
-the (non-empty) data. -/
-def GoodChunk (ch : Bytes × Bytes) : Prop :=
-  ch.1 ≠ [] ∧ ch.1.length ≤ maxChunkDigits ∧ (∀ c ∈ ch.1, (hexVal? c).isSome = true) ∧
-    hexNum ch.1 = ch.2.length ∧ ch.2 ≠ []
 
 theorem feed_chunk (ds d rest : Bytes) (h : GoodChunk (ds, d)) :
     Dechunk.start.feed (encodeChunk ds d ++ rest) =

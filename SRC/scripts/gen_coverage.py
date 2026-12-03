@@ -5,7 +5,7 @@
 Usage: scripts/gen_coverage.py [dirindex.html]   (downloads the index if no file is given)
 
 The directive lists (implemented, no-effect, refused) are read from SRC/LEAN/CODE/LeanNginx/Config.lean and
-SRC/LEAN/PROOF/LeanNginx/SpecConfig.lean, so the table follows the code. The *evidence* column (which
+SRC/LEAN/SPEC/LeanNginxSpec/Vocabulary.lean, so the table follows the code. The *evidence* column (which
 requirement or theorem states the directive's behaviour) is curated by hand in EVIDENCE below
 and has to be kept in step with the requirements (SRC/LEAN/SPEC).
 """
@@ -16,7 +16,7 @@ INDEX_URL = "https://nginx.org/en/docs/dirindex.html"
 
 # --- what the code accepts -------------------------------------------------------------------
 config = (ROOT / "SRC/LEAN/CODE/LeanNginx/Config.lean").read_text()
-specconfig = (ROOT / "SRC/LEAN/PROOF/LeanNginx/SpecConfig.lean").read_text()
+specconfig = (ROOT / "SRC/LEAN/SPEC/LeanNginxSpec/Vocabulary.lean").read_text()   # securityNames
 
 def blist(src, name):
     m = re.search(rf"def {name}\b[^=]*:=\s*\[(.*?)\]\s*\n\s*\n", src, re.S)
@@ -147,7 +147,7 @@ w(f"{len({n for n, _ in entries})} distinct directive names. leannginx serves HT
 w("`stream`, `mail` and other non-HTTP modules are counted as out of scope.\n")
 w("What the statuses mean:\n")
 w("- **proved**: what the directive does is stated by a requirement in")
-w("  [`Requirements.lean`](../SRC/LEAN/PROOF/LeanNginx/Requirements.lean) (R1–R33) or a named spec theorem, proved for")
+w("  [`Requirements.lean`](../SRC/LEAN/SPEC/LeanNginxSpec/SPECS_FOR_HUMANS) (R1–R33) or a named spec theorem, proved for")
 w("  every configuration, request and file-system state. It does not mean every nginx option of the")
 w("  directive is supported; limits are noted in the evidence column.")
 w("- **partly proved**: parsing and inheritance are proved (`effective_nearest`), or only part of the")

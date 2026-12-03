@@ -1,21 +1,11 @@
 import PROOF.LeanNginx.Spec
 import CODE.LeanNginx.Serve
+import SPEC.LeanNginxSpec.Vocabulary
 /-! Lemmas about the serve loop (`serveLoop`): internal redirects and `error_page` hops. -/
 
 set_option linter.unusedSimpArgs false
 
 namespace LeanNginx
-
-/-- What a final answer touches on disk: the file or directory of its source action. -/
-def Final.Touches (P : Bytes → Prop) (f : Final) : Prop :=
-  match f.source with
-  | some a => a.Touches P
-  | none => True
-
-/-- Every path a serve program asks about, serves or lists satisfies `P`, whatever the answers. -/
-def SStep.Confined (P : Bytes → Prop) : SStep → Prop
-  | .done f => f.Touches P
-  | .stat p k => P p ∧ ∀ r, (k r).Confined P
 
 /-- A path is in the tree of some location: below its directory, for a path of safe segments that
 selects it. -/

@@ -1,4 +1,5 @@
 import PROOF.LeanNginx.Proofs.Route
+import SPEC.LeanNginxSpec.Vocabulary
 /-! Lemmas about serving files: which file is served, when a directory is listed, and that
 answers about paths outside the served directory cannot change the result. -/
 
@@ -456,10 +457,6 @@ theorem tryFiles_uri_file (l : Location) (eff : Settings) (v : Vars) (q : Option
         · simp [Step.run] at h
 
 /-! ## A served file belongs to the location that was selected -/
-
-/-- `p` is the file the path `np` names in location `l`. -/
-def FileOf (l : Location) (eff : Settings) (np : NPath) (p : Bytes) : Prop :=
-  ∃ base segs, fsTarget l eff np = some (base, segs) ∧ p = base ++ joinSegs segs
 
 /-- A file served by `try_files` is the file of an entry path that `own` accepts. -/
 theorem tryFiles_file_owned (l : Location) (eff : Settings) (v : Vars) (q : Option Bytes)

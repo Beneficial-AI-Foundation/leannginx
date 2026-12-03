@@ -1,4 +1,5 @@
 import PROOF.LeanNginx.Proofs.RegexSyntax
+import SPEC.LeanNginxSpec.Vocabulary
 /-! Counted repetition (`a{n}`, `a{n,}`, `a{n,m}`), `*`, and the byte classes `\d \w \s` and
 `[:name:]`. -/
 
@@ -149,28 +150,6 @@ theorem wordR_mem (x : UInt8) : CClass.mem ⟨false, wordR⟩ x = (isDigit x || 
 /-- `\s` is exactly space, TAB, LF, VT, FF, CR (PCRE2's `\s`). -/
 theorem spaceR_mem (x : UInt8) : CClass.mem ⟨false, spaceR⟩ x = (x == 32 || (9 ≤ x && x ≤ 13)) :=
   u8_forall (P := fun x => CClass.mem ⟨false, spaceR⟩ x = (x == 32 || (9 ≤ x && x ≤ 13))) spaceR_nat x
-
-/-- The POSIX classes, each with its ASCII definition (PCRE2 without UCP). -/
-def posixSpec (name : Bytes) (x : UInt8) : Bool :=
-  if name == b!"alpha" then isAlpha x
-  else if name == b!"digit" then isDigit x
-  else if name == b!"alnum" then isAlpha x || isDigit x
-  else if name == b!"upper" then isUpper x
-  else if name == b!"lower" then isLowerA x
-  else if name == b!"space" then x == 32 || (9 ≤ x && x ≤ 13)
-  else if name == b!"blank" then x == 32 || x == 9
-  else if name == b!"punct" then 33 ≤ x && x ≤ 126 && !(isAlpha x || isDigit x)
-  else if name == b!"xdigit" then isDigit x || (65 ≤ x && x ≤ 70) || (97 ≤ x && x ≤ 102)
-  else if name == b!"word" then isAlpha x || isDigit x || x == 95
-  else if name == b!"cntrl" then x < 32 || x == 127
-  else if name == b!"graph" then 33 ≤ x && x ≤ 126
-  else if name == b!"print" then 32 ≤ x && x ≤ 126
-  else if name == b!"ascii" then x < 128
-  else false
-
-def posixNames : List Bytes :=
-  [b!"alpha", b!"digit", b!"alnum", b!"upper", b!"lower", b!"space", b!"blank", b!"punct",
-   b!"xdigit", b!"word", b!"cntrl", b!"graph", b!"print", b!"ascii"]
 
 theorem posix_nat : ∀ name ∈ posixNames, ∃ rs, posixClass name = some rs ∧
     ∀ n, n < 256 → CClass.mem ⟨false, rs⟩ n.toUInt8 = posixSpec name n.toUInt8 := by

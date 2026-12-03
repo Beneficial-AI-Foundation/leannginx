@@ -1,5 +1,6 @@
 import PROOF.LeanNginx.Spec
 import PROOF.LeanNginx.Proofs.Config
+import SPEC.LeanNginxSpec.Vocabulary
 /-!
 # leannginx specification: configuration elaboration
 
@@ -243,16 +244,6 @@ theorem elabSetting_errorPages_ok (k : Known) (d : Directive) (s s' : Settings)
   · rw [elabSetting_errorPages k d _ _ hka h]; exact h0
 
 /-! ## 4. Closed world: nothing is silently dropped -/
-
-/-- Access-control and header-rewriting directives of stock nginx that leannginx does not
-implement. Accepting any of them silently would leave a hole the operator believes is closed. -/
-def securityNames : List Bytes :=
-  [b!"allow", b!"deny", b!"satisfy", b!"limit_except", b!"internal", b!"if", b!"rewrite",
-   b!"set", b!"ssl_verify_client", b!"ssl_client_certificate", b!"ssl_verify_depth", b!"ssl_crl",
-   b!"proxy_set_header", b!"proxy_hide_header", b!"proxy_pass_header", b!"proxy_ssl_verify",
-   b!"auth_request", b!"auth_jwt", b!"limit_req", b!"limit_conn", b!"limit_rate",
-   b!"valid_referers", b!"secure_link", b!"set_real_ip_from", b!"real_ip_header", b!"add_trailer",
-   b!"more_set_headers", b!"more_clear_headers", b!"user", b!"include", b!"map", b!"geo", b!"upstream", b!"disable_symlinks"]
 
 /-- **No security-relevant directive is on a no-effect list or implemented under another name**:
 none of `securityNames` is in `silentDirectives` or `ignoredDirectives`, and none is a `Known`

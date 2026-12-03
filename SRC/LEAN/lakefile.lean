@@ -33,12 +33,12 @@ lean_lib CODE where
 @[default_target]
 lean_lib SPEC where
   roots := #[`SPEC.LeanNginxSpec]
-  globs := #[.one `SPEC.LeanNginxSpec]
+  globs := #[.andSubmodules `SPEC.LeanNginxSpec]
 
 @[default_target]
 lean_lib PROOF where
   roots := #[`PROOF.LeanNginxProofs]
-  globs := #[.one `PROOF.LeanNginxProofs, .submodules `PROOF.LeanNginx]
+  globs := #[.andSubmodules `PROOF.LeanNginxProofs, .submodules `PROOF.LeanNginx]
 
 -- SO_REUSEPORT bind for the worker processes: project-local stopgap until Std.Async has it
 -- (leanprover/lean4#16687). Tied to the Lean v4.35 runtime internals; see c/reuseport.c.
