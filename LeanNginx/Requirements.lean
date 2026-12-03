@@ -1335,8 +1335,8 @@ theorem R40d_proxy_fields :
     (∀ host m hs n x, x ∉ hopByHop → x ∉ connTokens hs →
       (upstreamFields host m hs n).filter (fun f => wireName f.1 == x) =
         hs.filter (fun f => wireName f.1 == x)) ∧
-    (∀ h port req vars users o up t m fwd adds,
-      (serveRequest h port req vars users).run o = .proxy up t m fwd adds →
+    (∀ h port req vars users o up t m fwd adds sets pv,
+      (serveRequest h port req vars users).run o = .proxy up t m fwd adds sets pv →
       (∀ u, up.uri = some u → u.head? = some 47) → t.head? = some 47) ∧
     (∀ s up, parseUpstream s = .ok up → ∀ u, up.uri = some u → u.head? = some 47) ∧
     (∀ tokens date code hs fr adds keep x, x ∉ hiddenUpstream → x ∉ connTokens hs →
@@ -1355,8 +1355,8 @@ theorem R40d_proxy_fields :
         (fun f => wireName f.1 == b!"date") = [(b!"Date", date)]) :=
   ⟨Spec.upstreamHead_request_line, Spec.upstreamHead_host_first, Spec.upstreamFields_connection,
     fun host m hs n x h1 h2 => Spec.upstreamFields_forwarded host m hs n x h1 h2,
-    fun h port req vars users o up t m fwd adds hr hu =>
-      Spec.serveRequest_proxy_origin h port req vars users o up t m fwd adds hr hu,
+    fun h port req vars users o up t m fwd adds sets pv hr hu =>
+      Spec.serveRequest_proxy_origin h port req vars users o up t m fwd adds sets pv hr hu,
     fun s up h => Spec.parseUpstream_uri_rooted s up h,
     fun tokens date code hs fr adds keep x h1 h2 =>
       ⟨Spec.clientFields_relayed tokens date code hs fr adds keep x h1 h2,

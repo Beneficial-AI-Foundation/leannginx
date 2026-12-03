@@ -53,11 +53,11 @@ theorem qdtext_of_field (c : UInt8) (h : fieldByteOk c = true) (h1 : c ≠ 34) (
   u8_forall_rfc (P := fun c => fieldByteOk c = true → c ≠ 34 → c ≠ 92 → qdtextB c = true) qdtext_nat c h h1 h2
 
 /-- Splitting at a separator that occurs between `a` and `b` splits `a` and `b` separately. -/
-theorem splitOnByte_append_sep (sep : UInt8) : ∀ (a b : Bytes),
+theorem splitOnByte_append_sep_r (sep : UInt8) : ∀ (a b : Bytes),
     splitOnByte sep (a ++ sep :: b) = splitOnByte sep a ++ splitOnByte sep b
   | [], b => by simp [splitOnByte]
   | c :: a, b => by
-    have ih := splitOnByte_append_sep sep a b
+    have ih := splitOnByte_append_sep_r sep a b
     by_cases hc : c = sep
     · subst hc; simp [splitOnByte, ih]
     · have hne : (c == sep) = false := by simpa using hc
@@ -67,12 +67,12 @@ theorem splitOnByte_append_sep (sep : UInt8) : ∀ (a b : Bytes),
       | cons h t => simp
 
 /-- A value without the separator is one element. -/
-theorem splitOnByte_single (sep : UInt8) : ∀ (a : Bytes), sep ∉ a → splitOnByte sep a = [a]
+theorem splitOnByte_single_r (sep : UInt8) : ∀ (a : Bytes), sep ∉ a → splitOnByte sep a = [a]
   | [], _ => rfl
   | c :: a, h => by
     have hc : (c == sep) = false := by
       simp only [beq_eq_false_iff_ne]; intro e; subst e; exact h (by simp)
-    have ih := splitOnByte_single sep a (fun h' => h (by simp [h']))
+    have ih := splitOnByte_single_r sep a (fun h' => h (by simp [h']))
     simp [splitOnByte, hc, ih]
 
 /-- A list value is read back as exactly its elements: splitting `e₁,e₂,…,eₙ` at the commas gives
@@ -80,11 +80,11 @@ theorem splitOnByte_single (sep : UInt8) : ∀ (a : Bytes), sep ∉ a → splitO
 theorem splitOnByte_joinWith (sep : UInt8) : ∀ (es : List Bytes), es ≠ [] → (∀ e ∈ es, sep ∉ e) →
     splitOnByte sep (joinWith [sep] es) = es
   | [], h, _ => absurd rfl h
-  | [x], _, hs => by simp [joinWith, splitOnByte_single sep x (hs x (by simp))]
+  | [x], _, hs => by simp [joinWith, splitOnByte_single_r sep x (hs x (by simp))]
   | x :: y :: rest, _, hs => by
     have ih := splitOnByte_joinWith sep (y :: rest) (by simp) (fun e he => hs e (by simp_all))
     simp only [joinWith, List.append_assoc, List.singleton_append]
-    rw [splitOnByte_append_sep, ih, splitOnByte_single sep x (hs x (by simp))]
+    rw [splitOnByte_append_sep_r, ih, splitOnByte_single_r sep x (hs x (by simp))]
     simp
 
 /-- Lower-casing a list value lower-cases each element. -/
@@ -673,7 +673,7 @@ theorem aeItem_blank (e : Bytes) (hb : trimWS e = []) :
   have hw := (trimWS_eq_nil_iff e).mp hb
   have h59 : (59 : UInt8) ∉ e := by
     intro hm; have := hw 59 hm; simp [isWS] at this
-  rw [splitOnByte_single 59 e h59]
+  rw [splitOnByte_single_r 59 e h59]
   simp [hb, lowerB]
 
 /-- Blank items, which read as no coding, never decide an `any` test that the empty item fails. -/
@@ -975,16 +975,18 @@ theorem route_proxy_origin (h : HttpConf) (sv : Server) (req : Request) (v : Var
     · exact absurd hr (by unfold retAction; split <;> (try split) <;> simp [Step.run])
     · split at hr
       · simp [Step.run] at hr
-      · simp only [Step.run, Action.proxy.injEq] at hr
-        obtain ⟨rfl, rfl⟩ := hr
-        apply withQuery_head
-        split
-        · rename_i u hu'
-          have h1 := percentEncode_head u (hu u hu')
-          cases hp : percentEncode u with
-          | nil => rw [hp] at h1; cases h1
-          | cons c t => rw [hp] at h1; simpa using h1
-        · exact percentEncodeStrict_head _ (npath_uri_head np)
+      · split at hr
+        · simp [Step.run] at hr
+        · simp only [Step.run, Action.proxy.injEq] at hr
+          obtain ⟨rfl, rfl⟩ := hr
+          apply withQuery_head
+          split
+          · rename_i u hu'
+            have h1 := percentEncode_head u (hu u hu')
+            cases hp : percentEncode u with
+            | nil => rw [hp] at h1; cases h1
+            | cons c t => rw [hp] at h1; simpa using h1
+          · exact percentEncodeStrict_head _ (npath_uri_head np)
     · split at hr
       · simp [Step.run] at hr
       · split at hr
@@ -998,15 +1000,15 @@ went through, the target of a proxied answer starts with `/`, given a `proxy_pas
 starts with `/` (every parsed one does). -/
 theorem serveRequest_proxy_origin (h : HttpConf) (port : Nat) (req : Request) (vars : Server → Vars)
     (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind) (up : Upstream) (t m : Bytes)
-    (fwd : Bool) (adds : List (Bytes × Bytes))
-    (hr : (serveRequest h port req vars users).run o = .proxy up t m fwd adds)
+    (fwd : Bool) (adds : List (Bytes × Bytes)) (sets : List (Bytes × Bytes)) (pv : Vars)
+    (hr : (serveRequest h port req vars users).run o = .proxy up t m fwd adds sets pv)
     (hu : ∀ u, up.uri = some u → u.head? = some 47) : t.head? = some 47 := by
   have hs : ((serveRequest h port req vars users).run o).source = some (.proxy up t) := by
     rw [hr]; rfl
   obtain ⟨_, sv, np', req', v', _, hra, _⟩ := serveRequest_content_authorized h port req vars users o _ hs
-  unfold routeAuth at hra
-  simp only at hra
-  split at hra
+  rcases routeAuth_cases h sv req' v' np' users (header? req.headers b!"authorization") with
+    he | he | he <;> rw [he] at hra
+  · simp [Step.run] at hra
   · simp [Step.run] at hra
   · exact route_proxy_origin h sv req' v' np' o up t hra hu
 
