@@ -2,8 +2,10 @@ import LeanNginx.Route
 /-!
 # Responses (pure)
 
-Status lines and headers (`renderHead`), nginx-style error pages, MIME types, HTTP dates,
-`ETag`/`Last-Modified`/conditional requests, byte ranges, and the autoindex listing.
+Status lines and headers (`renderHead`), nginx-style error pages, MIME types, HTTP dates
+(written as IMF-fixdate, read in all three formats: `parseHttpDate`), `ETag`/`Last-Modified`,
+preconditions in RFC 9110 §13.2.2 order (`preconditions`, `fileAnswer`), byte ranges (GET only),
+and the autoindex listing.
 
 Header injection is impossible by construction: `renderHead` drops every byte that is not a
 legal field byte from names and values, so a CR or LF can never reach the wire inside a header
@@ -17,13 +19,15 @@ def crlf : Bytes := [13, 10]
 def reason (code : Nat) : Bytes :=
   match code with
   | 100 => b!"Continue" | 200 => b!"OK" | 201 => b!"Created" | 204 => b!"No Content"
+  | 205 => b!"Reset Content"
   | 206 => b!"Partial Content" | 301 => b!"Moved Permanently" | 302 => b!"Found"
   | 303 => b!"See Other" | 304 => b!"Not Modified" | 307 => b!"Temporary Redirect"
   | 308 => b!"Permanent Redirect" | 400 => b!"Bad Request" | 401 => b!"Unauthorized"
   | 403 => b!"Forbidden" | 404 => b!"Not Found" | 405 => b!"Not Allowed"
   | 408 => b!"Request Time-out" | 409 => b!"Conflict" | 410 => b!"Gone" | 411 => b!"Length Required" | 412 => b!"Precondition Failed"
   | 413 => b!"Request Entity Too Large" | 414 => b!"Request-URI Too Large"
-  | 416 => b!"Requested Range Not Satisfiable" | 429 => b!"Too Many Requests"
+  | 416 => b!"Requested Range Not Satisfiable" | 421 => b!"Misdirected Request"
+  | 429 => b!"Too Many Requests"
   | 431 => b!"Request Header Fields Too Large"
   | 500 => b!"Internal Server Error" | 501 => b!"Not Implemented" | 502 => b!"Bad Gateway"
   | 503 => b!"Service Temporarily Unavailable" | 504 => b!"Gateway Time-out"
@@ -49,11 +53,13 @@ def bodyless (code : Nat) : Bool := code / 100 == 1 || code == 204 || code == 30
 /-- The bytes of a response whose body is in memory (`return`, error pages, directory listings).
 `pre` and `post` are the headers around the content headers (`Server`/`Date`, and
 `add_header`/`Connection`). A bodyless status gets no `Content-Type`, no `Content-Length` and no
-body (RFC 9110 §8.6, §15.3.5); a HEAD request gets the head a GET would get, without the body
-(§9.3.2). -/
+body (RFC 9110 §8.6, §15.3.5); a 205 gets `Content-Length: 0` and no body, whatever text the
+configuration gave it (§15.3.6: a server MUST NOT generate content in a 205); a HEAD request gets
+the head a GET would get, without the body (§9.3.2). -/
 def simpleWire (head : Bool) (code : Nat) (pre : List (Bytes × Bytes)) (ctype body : Bytes)
     (post : List (Bytes × Bytes)) : Bytes :=
   if bodyless code then renderHead code (pre ++ post)
+  else if code == 205 then renderHead code (pre ++ [(b!"Content-Length", b!"0")] ++ post)
   else
     renderHead code (pre ++ [(b!"Content-Type", ctype), (b!"Content-Length", decDigits body.length)] ++ post) ++
       (if head then [] else body)
@@ -146,6 +152,120 @@ def listingDate (t : Int) : Bytes :=
   pad2 d ++ [45] ++ monthNames.getD (m - 1) [] ++ [45] ++ decDigits y ++ [32] ++
     pad2 (rem / 3600) ++ [58] ++ pad2 (rem % 3600 / 60)
 
+/-! ## Parsing HTTP dates (RFC 9110 §5.6.7)
+
+A recipient must accept all three formats: IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`, the only
+one this server generates), the obsolete RFC 850 form (`Sunday, 06-Nov-94 08:49:37 GMT`) and C's
+asctime (`Sun Nov  6 08:49:37 1994`). Day and month names and `GMT` are case-sensitive, as in the
+grammar. The day name is checked for its form only, not against the date (the grammar does not
+ask for more). A date that does not exist (`31 Feb`) is not an HTTP-date. -/
+
+/-- Years of the 400-year era, from the day of the era (Hinnant's `civil_from_days`). -/
+def yoeOf (doe : Nat) : Nat := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+
+/-- Month of the March-based year, from the day of that year. -/
+def mpOf (doy : Nat) : Nat := (5 * doy + 2) / 153
+
+/-- Days since 0000-03-01 → (year, month 1-12, day 1-31) (H. Hinnant's `civil_from_days`;
+`civil d = civilZ (d + 719468)`). -/
+def civilZ (z : Nat) : Nat × Nat × Nat :=
+  let era := z / 146097
+  let doe := z - era * 146097
+  let yoe := yoeOf doe
+  let doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp := mpOf doy
+  let d := doy - (153 * mp + 2) / 5 + 1
+  let m := if mp < 10 then mp + 3 else mp - 9
+  let y := yoe + era * 400 + (if m ≤ 2 then 1 else 0)
+  (y, m, d)
+
+/-- (year, month, day) → days since 0000-03-01 (Hinnant's `days_from_civil`); the inverse of
+`civilZ` (`zOfCivil_civilZ`). -/
+def zOfCivil (y m d : Nat) : Nat :=
+  let y' := if m ≤ 2 then y - 1 else y
+  let era := y' / 400
+  let yoe := y' - era * 400
+  let mp := if m > 2 then m - 3 else m + 9
+  let doy := (153 * mp + 2) / 5 + d - 1
+  let doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe
+
+/-- A decimal digit's value. -/
+def digitVal? (c : UInt8) : Option Nat := if isDigit c then some (c.toNat - 48) else none
+
+/-- Two digits. -/
+def num2? (a b : UInt8) : Option Nat := do
+  let x ← digitVal? a; let y ← digitVal? b; pure (x * 10 + y)
+
+/-- Four digits. -/
+def num4? (a b c d : UInt8) : Option Nat := do
+  let x ← num2? a b; let y ← num2? c d; pure (x * 100 + y)
+
+/-- `Jan` → 1 … `Dec` → 12. -/
+def monthNum? (m : Bytes) : Option Nat := (monthNames.idxOf? m).map (· + 1)
+
+/-- Full day names of the RFC 850 format. -/
+def longDayNames : List Bytes :=
+  [b!"Sunday", b!"Monday", b!"Tuesday", b!"Wednesday", b!"Thursday", b!"Friday", b!"Saturday"]
+
+/-- Seconds since the epoch of a calendar date and time of day (GMT), if the date exists
+(`civilZ` gives it back) and the time is in range (second 60: a leap second). -/
+def instantOf (y mo d hh mi ss : Nat) : Option Int :=
+  if 1 ≤ mo ∧ mo ≤ 12 ∧ 1 ≤ d ∧ d ≤ 31 ∧ (3 ≤ mo ∨ 1 ≤ y) ∧ hh < 24 ∧ mi < 60 ∧ ss ≤ 60 then
+    let z := zOfCivil y mo d
+    if civilZ z = (y, mo, d) then
+      some (((z : Int) - 719468) * 86400 + hh * 3600 + mi * 60 + ss)
+    else none
+  else none
+
+/-- The time part `HH:MM:SS` and a date: the instant. -/
+def instantAt (y mo d : Nat) (h1 h2 n1 n2 s1 s2 : UInt8) : Option Int := do
+  let hh ← num2? h1 h2; let mi ← num2? n1 n2; let ss ← num2? s1 s2
+  instantOf y mo d hh mi ss
+
+/-- IMF-fixdate: `Sun, 06 Nov 1994 08:49:37 GMT`. -/
+def parseImfDate : Bytes → Option Int
+  | [a, b, c, 44, 32, d1, d2, 32, m1, m2, m3, 32, y1, y2, y3, y4, 32, h1, h2, 58, n1, n2, 58, s1, s2,
+      32, 71, 77, 84] =>
+    if dayNames.contains [a, b, c] then do
+      let d ← num2? d1 d2; let mo ← monthNum? [m1, m2, m3]; let y ← num4? y1 y2 y3 y4
+      instantAt y mo d h1 h2 n1 n2 s1 s2
+    else none
+  | _ => none
+
+/-- The year of a two-digit RFC 850 year: 70–99 are 1970–1999, 00–69 are 2000–2069. RFC 9110
+§5.6.7 asks that no year more than 50 years in the future be read; 2069 is less than 50 years
+after every year from 2019 on (`rfc850Year_le`). -/
+def rfc850Year (yy : Nat) : Nat := if yy < 70 then 2000 + yy else 1900 + yy
+
+/-- Obsolete RFC 850 date: `Sunday, 06-Nov-94 08:49:37 GMT`. -/
+def parseRfc850Date (b : Bytes) : Option Int :=
+  match splitFirst 44 b with
+  | (dn, some rest) =>
+    if longDayNames.contains dn then
+      match rest with
+      | [32, d1, d2, 45, m1, m2, m3, 45, y1, y2, 32, h1, h2, 58, n1, n2, 58, s1, s2, 32, 71, 77, 84] => do
+        let d ← num2? d1 d2; let mo ← monthNum? [m1, m2, m3]; let yy ← num2? y1 y2
+        instantAt (rfc850Year yy) mo d h1 h2 n1 n2 s1 s2
+      | _ => none
+    else none
+  | _ => none
+
+/-- asctime date: `Sun Nov  6 08:49:37 1994` (the day is two digits or a space and a digit). -/
+def parseAsctimeDate : Bytes → Option Int
+  | [a, b, c, 32, m1, m2, m3, 32, d1, d2, 32, h1, h2, 58, n1, n2, 58, s1, s2, 32, y1, y2, y3, y4] =>
+    if dayNames.contains [a, b, c] then do
+      let d ← if d1 == 32 then digitVal? d2 else num2? d1 d2
+      let mo ← monthNum? [m1, m2, m3]; let y ← num4? y1 y2 y3 y4
+      instantAt y mo d h1 h2 n1 n2 s1 s2
+    else none
+  | _ => none
+
+/-- An HTTP-date in any of the three formats, as seconds since the epoch (RFC 9110 §5.6.7).
+Spec: `parseHttpDate_httpDate` (every date this server writes reads back as its instant). -/
+def parseHttpDate (b : Bytes) : Option Int :=
+  parseImfDate b <|> parseRfc850Date b <|> parseAsctimeDate b
+
 /-- nginx's ETag: `"<mtime hex>-<size hex>"`. -/
 def etag (size : Nat) (mtime : Int) : Bytes :=
   [34] ++ hexDigitsB mtime.toNat ++ [45] ++ hexDigitsB size ++ [34]
@@ -194,27 +314,117 @@ structure FileResp where
   body : Option (Nat × Nat)
   deriving Repr
 
-/-- Does an `If-None-Match` list contain `tag` (weak comparison) or `*`? -/
+/-! ## Conditional requests (RFC 9110 §13) -/
+
+/-- An entity tag without its weakness marker `W/`. -/
+def opaqueTag (t : Bytes) : Bytes := (stripPrefix? b!"W/" t).getD t
+
+/-- Is the entity tag weak (`W/"…"`)? -/
+def weakTag (t : Bytes) : Bool := isPrefixB b!"W/" t
+
+/-- Strong comparison (RFC 9110 §8.8.3.2): both tags are strong and equal byte for byte. -/
+def strongMatch (a b : Bytes) : Bool := !weakTag a && !weakTag b && a == b
+
+/-- Weak comparison (§8.8.3.2): the opaque tags are equal, whether or not either is weak. -/
+def weakMatch (a b : Bytes) : Bool := opaqueTag a == opaqueTag b
+
+/-- The members of an entity-tag list field, trimmed. -/
+def tagList (v : Bytes) : List Bytes := (splitOnByte 44 v).map trimWS
+
+/-- `If-None-Match` matches (§13.1.2): it is `*` or lists a tag weakly equal to `tag`. -/
 def etagMatches (inm tag : Bytes) : Bool :=
-  (splitOnByte 44 inm).any fun t =>
-    let t := trimWS t
-    let t := (stripPrefix? b!"W/" t).getD t
-    t == tag || t == b!"*"
+  (tagList inm).any fun t => weakMatch t tag || t == b!"*"
 
-/-- `If-None-Match` (preferred) or `If-Modified-Since` (exact, nginx's default) matches. -/
-def notModified (req : Request) (tag lm : Bytes) : Bool :=
-  match header? req.headers b!"if-none-match" with
-  | some inm => etagMatches inm tag
-  | none => header? req.headers b!"if-modified-since" == some lm
+/-- `If-Match` holds (§13.1.1): it is `*` (the representation exists), or it lists a tag strongly
+equal to the representation's (`tag = none`: it has none, so no listed tag matches). -/
+def ifMatchHolds (v : Bytes) (tag : Option Bytes) : Bool :=
+  (tagList v).any fun t => t == b!"*" || tag.any (strongMatch t)
 
-/-- The range to send: `Range`, unless `If-Range` names another version of the file. -/
-def chosenRange (req : Request) (size : Nat) (tag lm : Bytes) : RangeRes :=
-  let rangeOk := match header? req.headers b!"if-range" with
-    | some ir => ir == tag || ir == lm
-    | none => true
-  match header? req.headers b!"range" with
-  | some r => if rangeOk then resolveRange size r else .full
-  | none => .full
+/-- `If-Range` holds (§13.1.5): an entity tag (it starts with `"` or `W/`) strongly equal to the
+file's, or an HTTP-date exactly equal to its `Last-Modified` time. -/
+def ifRangeHolds (ir tag : Bytes) (lm : Int) : Bool :=
+  if ir.head? == some 34 || weakTag ir then strongMatch ir tag else parseHttpDate ir == some lm
+
+/-- The `Last-Modified` time of a file: its modification time, or the response time if that is in
+the future (RFC 9110 §8.8.2.1: never later than the message's `Date`). -/
+def lastModified (mtime now : Int) : Int := min mtime now
+
+/-- What the preconditions decide (RFC 9110 §13.2.2 steps 1–4). -/
+inductive Cond where
+  /-- Go on and answer normally. -/
+  | proceed
+  /-- 304 Not Modified. -/
+  | notModified
+  /-- 412 Precondition Failed. -/
+  | failed
+  deriving Repr, DecidableEq
+
+/-- Evaluate `If-Match`, `If-Unmodified-Since`, `If-None-Match` and `If-Modified-Since` for a
+representation with entity tag `tag` and modification time `lm` (`none`: it has none). An invalid
+date is ignored; `If-Unmodified-Since` only counts without `If-Match`, `If-Modified-Since` only
+without `If-None-Match` and only for GET and HEAD. Spec: `fileAnswer_rfc` (R37). -/
+def preconditions (method : Bytes) (hs : List (Bytes × Bytes)) (tag : Option Bytes)
+    (lm : Option Int) : Cond :=
+  let safe := method == b!"GET" || method == b!"HEAD"
+  let date (n : Bytes) : Option Int := (header? hs n).bind parseHttpDate
+  let pass : Bool :=
+    match header? hs b!"if-match" with
+    | some v => ifMatchHolds v tag
+    | none =>
+      match date b!"if-unmodified-since", lm with
+      | some d, some t => decide (t ≤ d)
+      | _, _ => true
+  if !pass then .failed else
+  let unchanged : Bool :=
+    match header? hs b!"if-none-match" with
+    | some v => tag.any (etagMatches v) || (tagList v).contains b!"*"
+    | none =>
+      safe && match date b!"if-modified-since", lm with
+        | some d, some t => decide (t ≤ d)
+        | _, _ => false
+  if unchanged then (if safe then .notModified else .failed) else .proceed
+
+/-- The `Range` that applies: only to GET (RFC 9110 §14.2: range handling is defined for GET only;
+a HEAD gets the head of the whole file). -/
+def rangeFor (req : Request) (size : Nat) : RangeRes :=
+  if req.method == b!"GET" then
+    match header? req.headers b!"range" with
+    | some r => resolveRange size r
+    | none => .full
+  else .full
+
+/-- How a file is answered. -/
+inductive FileAnswer where
+  /-- 200, the whole file. -/
+  | whole
+  /-- 206, bytes `a` to `b`. -/
+  | part (a b : Nat)
+  /-- 416 Range Not Satisfiable. -/
+  | unsat
+  /-- 304 Not Modified. -/
+  | notModified
+  /-- 412 Precondition Failed. -/
+  | failed
+  deriving Repr, DecidableEq
+
+/-- The answer for a file with entity tag `tag` and `Last-Modified` time `lm`. An unsatisfiable
+range is 416 before any precondition (§13.2.1: preconditions are ignored when the answer without
+them would not be 2xx or 412); then the preconditions; then `If-Range` and `Range`. Spec: equal
+to the step-by-step algorithm of RFC 9110 §13.2.2 (`fileAnswer_rfc`, R37). -/
+def fileAnswer (req : Request) (size : Nat) (tag : Bytes) (lm : Int) : FileAnswer :=
+  match rangeFor req size with
+  | .unsat => .unsat
+  | rr =>
+    match preconditions req.method req.headers (some tag) (some lm) with
+    | .failed => .failed
+    | .notModified => .notModified
+    | .proceed =>
+      match rr with
+      | .part a b =>
+        match header? req.headers b!"if-range" with
+        | some ir => if ifRangeHolds ir tag lm then .part a b else .whole
+        | none => .part a b
+      | _ => .whole
 
 def rangeResponse (mime : Bytes) (size : Nat) (tag lm : Bytes) : RangeRes → FileResp
   | .full =>
@@ -230,13 +440,21 @@ def rangeResponse (mime : Bytes) (size : Nat) (tag lm : Bytes) : RangeRes → Fi
     { status := 416, body := none,
       headers := [(b!"Content-Range", b!"bytes */" ++ decDigits size), (b!"Content-Length", b!"0")] }
 
-/-- Status, headers and byte range for serving a file. -/
-def fileResponse (req : Request) (mime : Bytes) (size : Nat) (mtime : Int) : FileResp :=
-  let lm := httpDate mtime
-  let tag := etag size mtime
-  if notModified req tag lm then
-    { status := 304, headers := [(b!"Last-Modified", lm), (b!"ETag", tag)], body := none }
-  else rangeResponse mime size tag lm (chosenRange req size tag lm)
+/-- Status, headers and byte range for serving a file of `size` bytes modified at `mtime`, at time
+`now`; `tag` is the entity tag its 200 carries (the file's `etag`, or its weak form when the answer
+is compressed), so a 304 carries the same one (RFC 9110 §15.4.5). `Last-Modified` is
+`lastModified mtime now`, never later than `now`. A 412 and a 416 have no body and say so
+(`Content-Length: 0`). -/
+def fileResponse (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag : Bytes) :
+    FileResp :=
+  let lmT := lastModified mtime now
+  let lm := httpDate lmT
+  match fileAnswer req size tag lmT with
+  | .notModified => { status := 304, headers := [(b!"Last-Modified", lm), (b!"ETag", tag)], body := none }
+  | .failed => { status := 412, headers := [(b!"Content-Length", b!"0")], body := none }
+  | .unsat => rangeResponse mime size tag lm .unsat
+  | .part a b => rangeResponse mime size tag lm (.part a b)
+  | .whole => rangeResponse mime size tag lm .full
 
 /-! ## gzip (the compressor itself is lean-zip's, with its roundtrip theorem) -/
 

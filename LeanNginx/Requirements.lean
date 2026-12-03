@@ -2,6 +2,7 @@ import LeanNginx.SpecConfig
 import LeanNginx.SpecCore
 import LeanNginx.SpecServe
 import LeanNginx.SpecAuthRegex
+import LeanNginx.SpecCond
 /-!
 # leannginx: the requirements
 
@@ -19,7 +20,8 @@ How to read a requirement:
   `routeAuth`, `serveRequest`, `frame`, `elabConfig`, `renderHead`, `simpleWire`, …), so it can be
   read without opening the specification.
 * **The proof** cites theorems of the specification (`LeanNginx/Spec.lean`, `SpecConfig.lean`,
-  `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, all in namespace `LeanNginx.Spec`, with
+  `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, `SpecCond.lean`, all in namespace
+  `LeanNginx.Spec`, with
   their conformance vectors). If a definition changes so that a requirement no longer holds, the
   build fails here.
 
@@ -50,6 +52,20 @@ top-level `|` alternatives. `startAnchored`/`endAnchored`/`altBody` – an alter
 ] { }`. `posixSpec name` – the ASCII definition of the POSIX class `[:name:]`.
 
 *Responses.* `bodyless code` – 1xx, 204 or 304: statuses whose responses never carry content.
+`httpDate t` – the IMF-fixdate of `t` seconds since the epoch; `parseHttpDate b` – the instant of
+an HTTP-date in any of its three formats (IMF-fixdate, RFC 850, asctime). `lastModified mtime now`
+– `min mtime now`, the `Last-Modified` time of a file. `etag size mtime` – nginx's entity tag;
+`weakEtag t` – its `W/` form; `fileTag gz size mtime` – the tag of a file's 200 (weak when
+compressed, `gz`); `fileVary gz vary` – its `Vary` field (only when compressed, with
+`gzip_vary`). `tagList v` – the comma-separated members of an entity-tag list field;
+`etagMatches v t`, `ifMatchHolds v t`, `ifRangeHolds ir t lm` – `If-None-Match` (weak
+comparison, `*`), `If-Match` (strong comparison, `*`), `If-Range` (strong comparison or exact
+date). `preconditions m hs tag lm` – what `If-Match`, `If-Unmodified-Since`, `If-None-Match`,
+`If-Modified-Since` decide (`proceed`, `notModified`, `failed`). `rangeFor req size` – the range
+of a GET (`resolveRange`), `full` for every other method. `fileAnswer req size tag lm` – the
+answer for a file (`whole`, `part a b`, `unsat`, `notModified`, `failed`); `rfcFileAnswer` – the
+same question answered by RFC 9110 §13.2.2's steps, written out one by one in `SpecCond.lean`.
+`condFinal h req f` – the preconditions of a `return` text or listing answered 200.
 `aeItems hs`/`aeRefused ps` – the `Accept-Encoding` codings with their parameters, and whether
 the parameters say `q=0`. `wildScore h s` – the length of `s`'s longest wildcard name matching `h`.
 
@@ -68,7 +84,11 @@ backslash before every `"` and `\`.
 *Serving and the proxy.* `serveRequest h port req vars users` – the whole answer to a request,
 following internal redirects and `error_page` for at most `maxHops` hops; its `.run o` is the
 `Final` answer the shell sends. `Final.source` – the routing action (file, listing, proxy) a final
-answer hands out. `closesStream` – statuses after which the connection is closed. `NoEndBefore
+answer hands out. `answerRequest h port tls sni req vars users` – what the shell runs: 421 when
+`misdirected`, else `serveRequest` with `condFinal` on its answer (`tls`: the connection is TLS,
+`sni`: the name its handshake asked for). `certServer servers port sni` – the server whose
+certificate the handshake sent (the SNI name's, or the port's default without SNI). `tooLargeCode buf` – 414 or 431 for a head over `maxHead`;
+`skipNL buf 0` – where the request line starts. `closesStream` – statuses after which the connection is closed. `NoEndBefore
 buf k` – no request head ends in `buf` before position `k`. `wireName n` – a field name as
 rendered, lower-cased. `hopByHop`, `hiddenUpstream` – fields never forwarded to the upstream,
 never relayed from it. `connTokens hs` – the field names listed in `Connection`. `UpFrame` – how
@@ -97,7 +117,9 @@ What these requirements do **not** cover, so that nobody reads more into them th
    the values of relayed upstream fields. A proxied response carries the upstream's fields except
    hop-by-hop, framing and hidden ones (R31); their values are only cleaned by `renderHead` (R18),
    not checked against their meaning.
-4. **Not implemented, and not claimed:** `If-Match`/`If-Unmodified-Since` (412); trailing
+4. **Not implemented, and not claimed:** preconditions on answers other than files, `return`
+   texts and listings answered 200 (proxied answers are forwarded unevaluated, as RFC 9110 §13.2.1
+   asks of a server that is not the origin); trailing
    wildcard and regex server names (refused by `nginx -t`); listen-address based server
    selection (port only); regex captures. `client_max_body_size` is enforced only in `http`;
    inside `server`/`location` it is refused by `nginx -t` rather than ignored. An `error_page`
@@ -129,6 +151,8 @@ namespace LeanNginx.Requirements
 open LeanNginx LeanNginx.Proofs
 -- `securityNames` is defined next to its theorems in `SpecConfig.lean` (see the vocabulary).
 open LeanNginx.Spec (securityNames)
+-- `rfcFileAnswer` (RFC 9110 §13.2.2 step by step) is defined in `SpecCond.lean` (see the vocabulary).
+open LeanNginx.Spec (rfcFileAnswer rfcStep3 rfcStep4 rfcStep5)
 
 /-! ## Requests (RFC 9112) -/
 
@@ -472,8 +496,8 @@ theorem R18_no_response_splitting (code : Nat) (hs : List (Bytes × Bytes)) :
 
 /-- **R19. Every response says where it ends, and an error status is an error.** A response with
 an in-memory body (`return`, error pages, listings) and a bodyless status (1xx, 204, 304) is its
-head alone, with no `Content-Length` and no body; any other carries `Content-Length` equal to its
-body length, and the body follows unless the request was HEAD. Every file answer (whole, partial,
+head alone, with no `Content-Length` and no body; a 205 has `Content-Length: 0` and no body (R38);
+any other carries `Content-Length` equal to its body length, and the body follows unless the request was HEAD. Every file answer (whole, partial,
 or 416) carries a `Content-Length` equal to the bytes that go with it. The decimal numbers the
 server writes read back as the numbers it means. `return` only produces 200–599 or 444, and every
 error routing produces is a 4xx or 5xx (400, 403, 404, 405, 500, or a `try_files … =code` clamped
@@ -483,7 +507,7 @@ primary-spec -/
 theorem R19_response_framing :
     (∀ head code pre ct body post, bodyless code = true →
       simpleWire head code pre ct body post = renderHead code (pre ++ post)) ∧
-    (∀ head code pre ct body post, bodyless code = false →
+    (∀ head code pre ct body post, bodyless code = false → code ≠ 205 →
       simpleWire head code pre ct body post =
         renderHead code (pre ++ [(b!"Content-Type", ct), (b!"Content-Length", decDigits body.length)] ++ post) ++
           (if head then [] else body)) ∧
@@ -497,7 +521,7 @@ theorem R19_response_framing :
       let l := (selectLocation sv.locations np.uri).getD defaultLocation
       (400 ≤ c ∧ c ≤ 599) ∨ sv.ret = some (c, none) ∨ (sv.ret = none ∧ l.ret = some (c, none))) :=
   ⟨fun head code pre ct body post hb => Spec.simpleWire_bodyless head code pre ct body post hb,
-    fun head code pre ct body post hb => Spec.simpleWire_framed head code pre ct body post hb,
+    fun head code pre ct body post hb h205 => Spec.simpleWire_framed head code pre ct body post hb h205,
     fun mime size tag lm rr => Spec.rangeResponse_framed mime size tag lm rr,
     Spec.parseNat_decDigits_roundtrip,
     fun args c t h => Spec.parseReturn_code args c t h,
@@ -508,30 +532,36 @@ Whatever `Range`, `If-Range` and conditional headers the client sends, the byte 
 response sends lies within the file, and its `Content-Length` is that range's length. A 206 sends
 bytes `a` to `b` of the file (`a ≤ b < size`) and says so in `Content-Range: bytes a-b/size`.
 Source: RFC 9110 §14.4, §15.3.7; CWE-125. primary-spec -/
-theorem R20_ranges_in_file (req : Request) (mime : Bytes) (size : Nat) (mtime : Int) :
-    (∀ off len, (fileResponse req mime size mtime).body = some (off, len) →
+theorem R20_ranges_in_file (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag : Bytes) :
+    (∀ off len, (fileResponse req mime size mtime now tag).body = some (off, len) →
       off + len ≤ size ∧
-        (b!"Content-Length", decDigits len) ∈ (fileResponse req mime size mtime).headers) ∧
-    ((fileResponse req mime size mtime).status = 206 →
-      ∃ a b, a ≤ b ∧ b < size ∧ (fileResponse req mime size mtime).body = some (a, b + 1 - a) ∧
+        (b!"Content-Length", decDigits len) ∈ (fileResponse req mime size mtime now tag).headers) ∧
+    ((fileResponse req mime size mtime now tag).status = 206 →
+      ∃ a b, a ≤ b ∧ b < size ∧ (fileResponse req mime size mtime now tag).body = some (a, b + 1 - a) ∧
         (b!"Content-Range",
             b!"bytes " ++ decDigits a ++ [45] ++ decDigits b ++ [47] ++ decDigits size) ∈
-          (fileResponse req mime size mtime).headers) :=
-  ⟨fun off len h => Spec.fileResponse_body_in_file req mime size mtime off len h,
-    fun hs => Spec.fileResponse_partial req mime size mtime hs⟩
+          (fileResponse req mime size mtime now tag).headers) :=
+  ⟨fun off len h => Spec.fileResponse_body_in_file req mime size mtime now tag off len h,
+    fun hs => Spec.fileResponse_partial req mime size mtime now tag hs⟩
 
-/-- **R21. 304 Not Modified exactly when the client's copy is current.** `If-None-Match` decides
-when present (weak comparison, `*` matches); otherwise `If-Modified-Since` must equal the file's
-`Last-Modified`. Equal ETags mean equal size and modification time, so a changed file never
-matches an old tag.
-Source: RFC 9110 §8.8.3, §13.1.2, §13.1.3, §13.2.2. primary-spec -/
+/-- **R21. 304 Not Modified only when the client's copy is current.** A file is answered 304 only
+for GET or HEAD, and only when `If-None-Match` lists its entity tag (weak comparison: `W/` is
+ignored on both sides) or `*`, or, without `If-None-Match`, when the file was not modified after
+the `If-Modified-Since` date (any of the three HTTP-date formats; an invalid date is ignored).
+Equal ETags mean equal size and modification time, so a changed file never matches an old tag.
+R37 gives the whole order of evaluation, including when a 304 is sent.
+Source: RFC 9110 §8.8.3, §13.1.2, §13.1.3, §13.2.2. -/
 theorem R21_not_modified :
-    (∀ (req : Request) (tag lm : Bytes), notModified req tag lm = true ↔
-      (∃ inm, header? req.headers b!"if-none-match" = some inm ∧ etagMatches inm tag = true) ∨
-      (header? req.headers b!"if-none-match" = none ∧
-        header? req.headers b!"if-modified-since" = some lm)) ∧
+    (∀ (req : Request) (size : Nat) (tag : Bytes) (lm : Int),
+      fileAnswer req size tag lm = .notModified →
+      (req.method = b!"GET" ∨ req.method = b!"HEAD") ∧
+      ((∃ inm, header? req.headers b!"if-none-match" = some inm ∧ etagMatches inm tag = true) ∨
+       (header? req.headers b!"if-none-match" = none ∧
+         ∃ d, (header? req.headers b!"if-modified-since").bind parseHttpDate = some d ∧ lm ≤ d))) ∧
+    (∀ inm tag, etagMatches inm tag = true ↔
+      ∃ t ∈ tagList inm, opaqueTag t = opaqueTag tag ∨ t = b!"*") ∧
     (∀ (s s' : Nat) (m m' : Int), etag s m = etag s' m' → s = s' ∧ m.toNat = m'.toNat) :=
-  ⟨Spec.notModified_iff, Spec.etag_injective⟩
+  ⟨Spec.fileAnswer_304, Spec.etagMatches_iff, Spec.etag_injective⟩
 
 /-- **R22. gzip is lossless and only used when it may be.** Decompressing what the gzip encoder
 produces gives back the original bytes, for every input and level. A gzip encoding is chosen only
@@ -911,5 +941,151 @@ theorem R33_redirects :
         .final (.simple code b!"text/html" body ((b!"Location", loc) :: hs))) :=
   ⟨fun h sv req v np o c loc hr => Spec.route_redirect_origin h sv req v np o c loc hr,
     Spec.hopOf_redirect_location⟩
+
+/-! ## Conditional requests (RFC 9110 §13) -/
+
+/-- **R37. Preconditions are evaluated in the order RFC 9110 §13.2.2 gives.** For a file, the
+server's answer (`fileAnswer`) is exactly the RFC's algorithm written out step by step
+(`rfcFileAnswer`), for every request, size, entity tag and modification time: an unsatisfiable
+range on a GET is 416 before any precondition (§13.2.1: preconditions are ignored when the answer
+without them would not be 2xx); `If-Match` (strong comparison, `*` holds), or without it a valid
+`If-Unmodified-Since` (the file not modified after the date), failing is 412; then
+`If-None-Match` (weak comparison, `*` matches) matching is 304 for GET and HEAD and 412 otherwise;
+without it, for GET and HEAD, a valid `If-Modified-Since` the file was not modified after is 304;
+then `If-Range` decides whether the range is sent. Dates are read in all three HTTP-date formats,
+and every date the server writes reads back as its instant. The status of a file response is this
+answer's. A 304 carries the `Last-Modified`, entity tag, `Vary` and `add_header` fields its 200
+carries: the weak tag,
+and `Vary: Accept-Encoding` under `gzip_vary on`, when the 200 would be compressed. A `return`
+text or listing answered 200 has no validators: an `If-Match` without `*` is 412,
+`If-None-Match: *` is 304 for GET and HEAD (412 otherwise), the date fields are ignored, and
+everything else is answered as before.
+Not covered: proxied answers are not evaluated (they are forwarded, §13.2.1); answers other than
+200 ignore preconditions; entity-tag lists are split at every comma, so a tag that contains a
+comma never matches; `If-Modified-Since` is the RFC's "not modified since" (nginx's
+`if_modified_since before`), not nginx's default exact comparison.
+Source: RFC 9110 §5.6.7, §8.8.3.2, §13.1.1–§13.1.5, §13.2.1, §13.2.2, §15.4.5. primary-spec -/
+theorem R37_preconditions :
+    (∀ (req : Request) (size : Nat) (tag : Bytes) (lm : Int),
+      fileAnswer req size tag lm = rfcFileAnswer req size tag lm) ∧
+    (∀ t : Int, 0 ≤ t → t < 253402300800 → parseHttpDate (httpDate t) = some t) ∧
+    parseHttpDate b!"Sun, 06 Nov 1994 08:49:37 GMT" = some 784111777 ∧
+    parseHttpDate b!"Sunday, 06-Nov-94 08:49:37 GMT" = some 784111777 ∧
+    parseHttpDate b!"Sun Nov  6 08:49:37 1994" = some 784111777 ∧
+    (∀ (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag : Bytes),
+      (fileResponse req mime size mtime now tag).status =
+        match fileAnswer req size tag (lastModified mtime now) with
+        | .whole => 200 | .part _ _ => 206 | .unsat => 416 | .notModified => 304 | .failed => 412) ∧
+    (∀ (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat) (mtime now : Int)
+      (eff : Settings) (hs : List (Bytes × Bytes)) (body : Option (Nat × Nat)),
+      filePlan types req path size mtime now eff none = .plain 304 hs body →
+      ∃ mime, let gz := gzipApplies eff req mime size
+        body = none ∧
+        fileAnswer req size (fileTag gz size mtime) (lastModified mtime now) = .notModified ∧
+        (b!"ETag", fileTag gz size mtime) ∈ hs ∧
+        (b!"Last-Modified", httpDate (lastModified mtime now)) ∈ hs ∧
+        (∀ f ∈ fileVary gz (eff.gzipVary.getD false), f ∈ hs) ∧
+        ∀ f ∈ addFor (eff.addHeaders.getD []) 200, f ∈ hs) ∧
+    (∀ (size : Nat) (mtime : Int) (vary : Bool),
+      fileTag true size mtime = weakEtag (etag size mtime) ∧ fileTag false size mtime = etag size mtime ∧
+      fileVary false vary = [] ∧ (fileVary true vary = [(b!"Vary", b!"Accept-Encoding")] ↔ vary = true)) ∧
+    (∀ (m : Bytes) (hs : List (Bytes × Bytes)),
+      preconditions m hs none none =
+        if (match header? hs b!"if-match" with
+            | some v => (tagList v).contains b!"*" | none => true) = false then .failed
+        else if (match header? hs b!"if-none-match" with
+            | some v => (tagList v).contains b!"*" | none => false) then
+          (if m == b!"GET" || m == b!"HEAD" then .notModified else .failed)
+        else .proceed) ∧
+    (∀ (h : HttpConf) (req : Request),
+      (∀ ct body ex, condFinal h req (.simple 200 ct body ex) =
+        match preconditions req.method req.headers none none with
+        | .proceed => .simple 200 ct body ex
+        | .notModified => .simple 304 ct [] ex
+        | .failed => errorFinal h 412 []) ∧
+      (∀ dir uri ex, condFinal h req (.listing dir uri 200 ex) =
+        match preconditions req.method req.headers none none with
+        | .proceed => .listing dir uri 200 ex
+        | .notModified => .simple 304 b!"text/html" [] ex
+        | .failed => errorFinal h 412 []) ∧
+      (∀ p size mtime eff err, condFinal h req (.file p size mtime eff err) = .file p size mtime eff err) ∧
+      (∀ code ct body ex, code ≠ 200 →
+        condFinal h req (.simple code ct body ex) = .simple code ct body ex)) :=
+  ⟨Spec.fileAnswer_rfc, fun t h0 h1 => Spec.parseHttpDate_httpDate t h0 h1,
+    Spec.vector_http_date_formats.1, Spec.vector_http_date_formats.2.1,
+    Spec.vector_http_date_formats.2.2.1, Spec.fileResponse_status,
+    fun types req path size mtime now eff hs body h =>
+      Spec.filePlan_304 types req path size mtime now eff hs body h,
+    Spec.fileTag_fileVary, Spec.preconditions_none, Spec.condFinal_spec⟩
+
+/-! ## HTTPS names, and small framing rules -/
+
+/-- **R38. The certificate's server answers, or the answer is 421; and four small rules.** On a
+TLS connection, when the server whose certificate was sent (the one the SNI name selects, or the
+port's default without SNI; the shell picks the certificate with the same `certServer`) is not the
+server the request's host selects, the answer is 421 Misdirected Request, whatever the file system
+says; an `https://` target on a connection without TLS is 421 too. Plain HTTP is otherwise
+answered exactly as before (`serveRequest`, with the preconditions of R37). Every
+`Last-Modified` a file answer carries is `lastModified mtime now`: the file's time, or the
+response time if that is in the future, never later than `now` (the shell uses one clock reading
+for `now` and `Date`). A 205 carries `Content-Length: 0` and no content. `Range` is only for GET:
+any other method (HEAD included) gets the whole file. A head over `maxHead` is answered 414 exactly
+when its request line has no line feed within its first `maxTarget + 1` bytes (the target is what
+is too long), else 431 (the shell answers `frame`'s `tooLarge` with `tooLargeCode`). Absolute-form
+`https://` targets are accepted like `http://` ones, their authority being the host.
+Not covered: the certificate's server and the host's are compared as servers, so two names of one
+server never conflict, and a certificate is assumed to cover its server's names (the
+configuration's job); a request without a host (HTTP/1.0 without `Host`) is never 421; an
+`http://` target over TLS is served.
+Source: RFC 9110 §7.4, §8.8.2.1, §14.2, §15.3.6, §15.5.20; RFC 9112 §3, §3.2.2. primary-spec -/
+theorem R38_misdirected_and_small :
+    (∀ (h : HttpConf) (port : Nat) (sni : Option Bytes) (host : Bytes) (req : Request)
+      (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind),
+      req.host = some host →
+      (certServer h.servers port sni).map (·.idx) ≠ (selectServer h.servers port (some host)).map (·.idx) →
+      (answerRequest h port true sni req vars users).run o = errorFinal h 421 []) ∧
+    (∀ (h : HttpConf) (port : Nat) (sni : Option Bytes) (host : Bytes) (req : Request)
+      (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind),
+      req.host = some host →
+      (certServer h.servers port sni).map (·.idx) = (selectServer h.servers port (some host)).map (·.idx) →
+      (answerRequest h port true sni req vars users).run o =
+        condFinal h req ((serveRequest h port req vars users).run o)) ∧
+    (∀ (h : HttpConf) (port : Nat) (sni : Option Bytes) (req : Request)
+      (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind),
+      isPrefixB b!"https://" (lowerB req.target) = true →
+      (answerRequest h port false sni req vars users).run o = errorFinal h 421 []) ∧
+    (∀ (h : HttpConf) (port : Nat) (sni : Option Bytes) (req : Request) (vars : Server → Vars)
+      (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind),
+      isPrefixB b!"https://" (lowerB req.target) = false →
+      (answerRequest h port false sni req vars users).run o =
+        condFinal h req ((serveRequest h port req vars users).run o)) ∧
+    (∀ (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag v : Bytes),
+      (b!"Last-Modified", v) ∈ (fileResponse req mime size mtime now tag).headers →
+      v = httpDate (lastModified mtime now)) ∧
+    (∀ mtime now : Int, lastModified mtime now ≤ now ∧ (mtime ≤ now → lastModified mtime now = mtime)) ∧
+    (∀ head pre ct body post, simpleWire head 205 pre ct body post =
+      renderHead 205 (pre ++ [(b!"Content-Length", b!"0")] ++ post)) ∧
+    (∀ (req : Request) (size : Nat), req.method ≠ b!"GET" → rangeFor req size = .full) ∧
+    (∀ buf : ByteArray, (tooLargeCode buf = 414 ∨ tooLargeCode buf = 431) ∧
+      (tooLargeCode buf = 414 ↔ ∀ j, skipNL buf 0 ≤ j → j ≤ skipNL buf 0 + maxTarget →
+        j < buf.size ∧ buf.get! j ≠ 10)) ∧
+    (∀ r, absoluteRest (b!"http://" ++ r) = some r ∧ absoluteRest (b!"https://" ++ r) = some r) ∧
+    (∀ t rest, t.length ≤ maxTarget → t.all targetByteOk = true → t.head? ≠ some 47 →
+      absoluteRest t = some rest → hostOk (splitFirst 47 rest).1 = true →
+      ∃ p q, parseTarget t = .ok (some (hostName (splitFirst 47 rest).1), p, q)) ∧
+    (parseRequest b!"GET https://a.example/x?y HTTP/1.1\r\nHost: b.example").toOption.map
+      (fun r => (r.host, r.path, r.originTarget)) = some (some b!"a.example", b!"/x", b!"/x?y") :=
+  ⟨fun h port sni host req vars users o hh hd =>
+      Spec.answerRequest_misdirected h port true sni req vars users
+        (Spec.misdirected_tls h.servers port sni host req hh hd) o,
+    fun h port sni host req vars users o hh hs =>
+      Spec.answerRequest_tls_same h port sni host req vars users hh hs o,
+    fun h port sni req vars users o ht =>
+      Spec.answerRequest_misdirected h port false sni req vars users
+        (Spec.misdirected_https_plain h.servers port sni req ht) o,
+    fun h port sni req vars users o ht => Spec.answerRequest_plain h port sni req vars users ht o,
+    fun req mime size mtime now tag v hv => Spec.fileResponse_lastModified req mime size mtime now tag v hv,
+    Spec.lastModified_le, Spec.simpleWire_205, Spec.rangeFor_get, Spec.tooLargeCode_spec,
+    Spec.absoluteRest_schemes, Spec.parseTarget_absolute, Spec.vector_https_absolute_form.1⟩
 
 end LeanNginx.Requirements

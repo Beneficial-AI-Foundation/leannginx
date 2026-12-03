@@ -10,7 +10,8 @@ request smuggling or header injection:
 * field values contain no NUL, CR, LF or other controls except HTAB,
 * `Transfer-Encoding` is never accepted (411), so a body is framed only by `Content-Length`,
   and every `Content-Length` value must agree,
-* HTTP/1.1 needs a `Host` field; it is taken from the absolute-form target or the `Host` header.
+* HTTP/1.1 needs a `Host` field; it is taken from the absolute-form target (`http://` or
+  `https://`) or the `Host` header.
 
 The first three are stated for all inputs in `Spec.lean`; the Host rules are pinned by vectors
 (`vector_host_required`, `vector_bad_host`), and `hostName` strips a port and repairs a bracket
@@ -140,19 +141,28 @@ def parseVersion : Bytes → Except Nat Nat
 
 def maxTarget : Nat := 8192
 
-/-- Origin-form `/p?q`, or absolute-form `http://host/p?q` (its host overrides `Host`). -/
+/-- What follows the scheme of an absolute-form target: `http://` or `https://`, in any letter
+case (RFC 9112 §3.2.2: a server MUST accept the absolute-form; schemes are case-insensitive). -/
+def absoluteRest (t : Bytes) : Option Bytes :=
+  if isPrefixB b!"http://" (lowerB t) then some (t.drop 7)
+  else if isPrefixB b!"https://" (lowerB t) then some (t.drop 8)
+  else none
+
+/-- Origin-form `/p?q`, or absolute-form `http://host/p?q` or `https://host/p?q` (its host
+overrides `Host`). Whether an `https` target may be answered on this connection is decided later
+(`misdirected`). -/
 def parseTarget (t : Bytes) : Except Nat (Option Bytes × Bytes × Option Bytes) :=
   if t.length > maxTarget then .error 414
   else if !t.all targetByteOk then .error 400
   else match t with
     | 47 :: _ => let (p, q) := splitTarget t; .ok (none, p, q)
     | _ =>
-      if isPrefixB b!"http://" (lowerB t) then
-        let rest := t.drop 7
+      match absoluteRest t with
+      | some rest =>
         let (auth, path?) := splitFirst 47 rest
         let (p, q) := splitTarget (47 :: path?.getD [])
         if hostOk auth then .ok (some (hostName auth), p, q) else .error 400
-      else .error 400
+      | none => .error 400
 
 def parseContentLength (hs : List (Bytes × Bytes)) : Except Nat Nat :=
   match headerVals hs b!"content-length" with

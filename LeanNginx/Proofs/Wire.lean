@@ -87,6 +87,15 @@ theorem internalTarget_query_ok' (u : Bytes) (np : NPath) (q : Bytes)
       subst hq
       exact encodeTargetBytes_ok q''
 
+/-- What follows an absolute-form target's scheme is part of the target. -/
+theorem absoluteRest_sub (t rest : Bytes) (h : absoluteRest t = some rest) : ∀ c ∈ rest, c ∈ t := by
+  unfold absoluteRest at h
+  split at h
+  · cases h; exact fun c hc => List.mem_of_mem_drop hc
+  · split at h
+    · cases h; exact fun c hc => List.mem_of_mem_drop hc
+    · cases h
+
 theorem parseTarget_query_ok (t : Bytes) (th : Option Bytes) (p q : Bytes)
     (h : parseTarget t = .ok (th, p, some q)) : ∀ c ∈ q, targetByteOk c = true := by
   unfold parseTarget at h
@@ -102,8 +111,10 @@ theorem parseTarget_query_ok (t : Bytes) (th : Option Bytes) (p q : Bytes)
         obtain ⟨_, _, hq⟩ := h
         exact fun c hc => hall' c (splitFirst_snd_sub 63 _ q hq c hc)
       · split at h
-        · simp only at h
-          generalize hs : splitFirst 47 (t.drop 7) = sp at h
+        · rename_i rest hrest
+          have hsub : ∀ c ∈ rest, c ∈ t := absoluteRest_sub t rest hrest
+          simp only at h
+          generalize hs : splitFirst 47 rest = sp at h
           obtain ⟨auth, path?⟩ := sp
           simp only [splitTarget] at h
           generalize hs2 : splitFirst 63 (47 :: path?.getD []) = sp2 at h
@@ -121,7 +132,7 @@ theorem parseTarget_query_ok (t : Bytes) (th : Option Bytes) (p q : Bytes)
               | none => simp [hp] at h2
               | some r =>
                 rw [hp] at h2
-                exact hall' c (List.mem_of_mem_drop
+                exact hall' c (hsub c
                   (splitFirst_snd_sub 47 _ r (by rw [hs]; simp [hp]) c (by simpa using h2)))
           · simp at h
         · simp at h

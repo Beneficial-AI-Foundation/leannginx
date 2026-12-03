@@ -643,32 +643,6 @@ theorem extOf_lower (path : Bytes) : lowerB (extOf path) = extOf path := by
 
 /-! ## Ranges and file responses -/
 
-theorem chosenRange_cases (req : Request) (size : Nat) (tag lm : Bytes) :
-    chosenRange req size tag lm = .full ∨
-    ∃ r, header? req.headers b!"range" = some r ∧
-      (header? req.headers b!"if-range" = none ∨ header? req.headers b!"if-range" = some tag ∨
-        header? req.headers b!"if-range" = some lm) ∧
-      chosenRange req size tag lm = resolveRange size r := by
-  unfold chosenRange
-  cases hr : header? req.headers b!"range" with
-  | none => simp
-  | some r =>
-    cases hi : header? req.headers b!"if-range" with
-    | none => simp
-    | some ir =>
-      simp only
-      by_cases h1 : ir = tag
-      · subst h1; simp
-      · by_cases h2 : ir = lm
-        · subst h2; simp
-        · simp [h1, h2]
-
-theorem chosenRange_bounds (req : Request) (size : Nat) (tag lm : Bytes) (a b : Nat)
-    (h : chosenRange req size tag lm = .part a b) : a ≤ b ∧ b < size := by
-  rcases chosenRange_cases req size tag lm with h1 | ⟨r, _, _, h1⟩
-  · rw [h1] at h; cases h
-  · rw [h1] at h; exact resolveRange_bounds _ _ _ _ h
-
 /-! ## Hex digits and ETags -/
 
 theorem hexDigit_ok : ∀ d, d < 16 →

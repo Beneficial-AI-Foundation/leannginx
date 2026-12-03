@@ -8,9 +8,9 @@ import Std.Data.HashMap
 # lnginx — the IO shell
 
 Everything that touches sockets, files and clocks lives here; every decision is made by the
-pure, specified code in `LeanNginx/`: request framing (`frame`, `keepAfter`), request parsing
-(`parseRequest`), the whole answer with internal redirects and `error_page` (`serveRequest`,
-over `route`/`routeAuth`), file answers (`filePlan`, `gzipHeaders`), the proxy's request and
+pure, specified code in `LeanNginx/`: request framing (`frame`, `keepAfter`, `tooLargeCode`),
+request parsing (`parseRequest`), the whole answer with internal redirects and `error_page`
+(`answerRequest`: 421, then `serveRequest` over `route`/`routeAuth`, then `condFinal`), file answers (`filePlan`, `gzipHeaders`), the proxy's request and
 response heads and body framing (`upstreamHead`, `upstreamVerdict`, `clientFields`,
 `relayMode`, `Dechunk`), responses (`renderHead`, `simpleWire`, `errorPage`, `autoindexPage`) and
 log lines (`accessLine`, `cycleLogLine`). This file only moves bytes; it is not covered by specs.
@@ -291,6 +291,8 @@ structure Link where
   close : Async Unit
   /-- `http` or `https` -/
   scheme : Bytes
+  /-- The SNI name the TLS handshake asked for (`none` on plain TCP, or without SNI). -/
+  sni : Option Bytes := none
   /-- Set the connection's hard read limit (monotonic ms, 0 = none); see `Watch.limit`. -/
   limit : Nat → BaseIO Unit
 
@@ -306,6 +308,7 @@ def tlsLink (t : LeanTLS.Server.Conn) (w : Watch) : Link where
   send := t.write
   close := do t.close; try w.sock.shutdown catch _ => pure ()
   scheme := b!"https"
+  sni := t.serverName.map ofStr
   limit := w.limit.set
 
 def sendB (c : Link) (b : Bytes) : Async Unit := c.send (bytesOf b)
@@ -392,12 +395,16 @@ def gzipCached (env : Env) (path : String) (size : Nat) (mtime : Int) (level : N
 def baseHeadersIO (env : Env) : IO (List (Bytes × Bytes)) := do
   return baseHeaders env.http.serverTokens (← dateFor env (← nowSecs))
 
+/-- `Server` and `Date` for the time `now`. -/
+def baseHeadersAt (env : Env) (now : Int) : BaseIO (List (Bytes × Bytes)) := do
+  return baseHeaders env.http.serverTokens (← dateFor env now)
+
 /-- Send an in-memory response (`simpleWire`); `keep` is the pure `keepAfter` decision, and the
 `Connection` header says the same. -/
 def sendSimple (env : Env) (c : Link) (head : Bool) (keep : Bool) (code : Nat)
     (ctype : Bytes) (body : Bytes) (extra : List (Bytes × Bytes)) : Async Out := do
   sendB c (simpleWire head code (← baseHeadersIO env) ctype body (extra ++ [connHeader keep]))
-  return { status := code, sent := if head || bodyless code then 0 else body.length, keep }
+  return { status := code, sent := if head || bodyless code || code == 205 then 0 else body.length, keep }
 
 /-- Send an in-memory `Final` (`.simple`); other answers are not in-memory and send nothing. -/
 def sendFinalSimple (env : Env) (c : Link) (head keep : Bool) : Final → Async Out
@@ -590,23 +597,26 @@ def runServe (caseless : List Bytes) : SStep → IO Final
     let r ← statPath caseless p
     runServe caseless (k r)
 
-/-- Send a file answer as `filePlan` says. -/
+/-- Send a file answer as `filePlan` says. One clock reading is both the `Date` and the `now` of
+`filePlan`, so `Last-Modified` is never later than `Date`. -/
 def sendFile (env : Env) (c : Link) (req : Request) (path : Bytes) (size : Nat) (mtime : Int)
     (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) : Async Out := do
   let head := req.method == b!"HEAD"
   let ka := env.http.keepaliveTimeout
   -- `statPath` only reports paths that are valid UTF-8, so this is never taken
   let some pathS := toStrStrict? path | sendErrorPage env c head 500
-  match filePlan env.http.types req path size mtime eff err with
+  let now ← nowSecs
+  let base ← baseHeadersAt env now
+  match filePlan env.http.types req path size mtime now eff err with
   | .gzip level hdrs sendBody =>
     let z ← gzipCached env pathS size mtime level
     let keep := keepAfter ka req 200 true
-    sendB c (renderHead 200 ((← baseHeadersIO env) ++ hdrs z.size ++ [connHeader keep]))
+    sendB c (renderHead 200 (base ++ hdrs z.size ++ [connHeader keep]))
     if sendBody then c.send z
     return { status := 200, sent := if sendBody then z.size else 0, keep }
   | .plain st hs body =>
     let keep := keepAfter ka req st true
-    let hdr := renderHead st ((← baseHeadersIO env) ++ hs ++ [connHeader keep])
+    let hdr := renderHead st (base ++ hs ++ [connHeader keep])
     match body with
     | some (off, len) =>
       -- small whole files: header and body in one write (one event-loop operation)
@@ -620,8 +630,9 @@ def sendFile (env : Env) (c : Link) (req : Request) (path : Bytes) (size : Nat) 
       return { status := st, sent := n, keep := keepAfter ka req st (n == len) }
     | none => sendB c hdr; return { status := st, sent := 0, keep }
 
-/-- Serve one parsed request: `serveRequest` decides (internal redirects, `error_page`, at most
-`maxHops` hops), this function only moves the bytes. -/
+/-- Serve one parsed request: `answerRequest` decides (421 for a misdirected request, internal
+redirects, `error_page`, at most `maxHops` hops, preconditions), this function only moves the
+bytes. -/
 def handle (env : Env) (port : Nat) (peer : String) (c : Link) (req : Request)
     (body : ByteArray) : Async Out := do
   let head := req.method == b!"HEAD"
@@ -631,7 +642,8 @@ def handle (env : Env) (port : Nat) (peer : String) (c : Link) (req : Request)
       remoteAddr := ofStr peer, serverPort := decDigits port, scheme := c.scheme,
       serverName := sv.primaryName }
   let f ← runServe env.caseless
-    (serveRequest env.http port req vars (fun p => (env.users.lookup p).getD []))
+    (answerRequest env.http port (c.scheme == b!"https") c.sni req vars
+      (fun p => (env.users.lookup p).getD []))
   let f ← match f with
     | .cycle uri => do eprintln (toStr (cycleLogLine uri)); pure (cycleFinal env.http)
     | f => pure f
@@ -679,16 +691,15 @@ partial def connLoop (env : Env) (port : Nat) (peer : String) (c : Link)
     accessLog env peer [] (some req) o
     closeConn c
   | .tooLarge =>
-    let o ← sendErrorPage env c false 431
+    let o ← sendErrorPage env c false (tooLargeCode buf)
     accessLog env peer [] none o
     closeConn c
   | .needHead _ | .needBody .. => closeConn c
 
 /-- The TLS identity for an SNI name on `port`: the matching server's, else the port's default. -/
 def pickIdentity (env : Env) (port : Nat) (sni : Option String) : Option LeanTLS.Server.Identity :=
-  let host := sni.map fun s => lowerB (ofStr s)
   let ofServer (sv : Server) := (env.idents[sv.idx]?).join
-  match (selectServer env.http.servers port host).bind ofServer with
+  match (certServer env.http.servers port (sni.map ofStr)).bind ofServer with
   | some i => some i
   | none => (serversOn env.http.servers port).findSome? ofServer
 
