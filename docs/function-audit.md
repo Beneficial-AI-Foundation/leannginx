@@ -60,9 +60,10 @@ name in passing (for example a type in a binder) does not count as HAS.
 
 | Function | Label | Theorems |
 |---|---|---|
-| `parseRequest` | HAS | R1, R2: `parseRequest_head_lines`, `_fields`, `_names_lower`, `_singletons`, `_http11_host`, `_content_length`, `_no_content_length`, `_no_transfer_encoding`, `_values_no_crlf`, `_host_safe`, `_query_ok`, `_target_bound` |
+| `parseRequest` | HAS | R1, R2: `parseRequest_head_lines`, `_fields`, `_names_lower`, `_singletons`, `_http11_host`, `_content_length`, `_no_content_length`, `_no_transfer_encoding`, `_chunked` (R34), `_values_no_crlf`, `_host_safe`, `_query_ok`, `_target_bound` |
 | `parseVersion`, `parseTarget`, `parseField`, `headLines` | HAS | `parseRequest_head_lines` (R1), `vector_minor_versions`, `parseTarget_forms`, `parseRequest_target_forms` (R40a), `parseField_trimmed` (R40b) |
 | `parseContentLength`, `parseHost`, `hostOk'`, `singletonsOk`, `stripCR`, `fieldByteOk`, `hasDotDot` | TRANSITIVE | the `parseRequest_*` theorems |
+| `bodyFraming`, `teCodings` | HAS | `bodyFraming_refusals`, `parseRequest_chunked`, `vector_te_requests` (R1, R34) |
 | `hostName`, `hostOk`, `hostByteOk` | HAS | `hostName_chars` |
 | `Request.originTarget` | HAS | `parseRequest_originTarget_rooted`, `_origin` (R25) |
 | `Request.keepAlive` | HAS | `keepAlive_iff`, `keepAlive_cases`; used by `keepAfter_spec` (R30); `keepAlive_ignores_empty` (R40b) |
@@ -183,7 +184,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 |---|---|---|
 | `serveRequest`, `serveLoop`, `hopOf`, `ServeCtx.hop` | HAS | `serveRequest_file_authorized`, `_content_authorized`, `_confined`, `serveLoop_*`, `serveLoop_exhausted` (R29); `serveRequest_content_access`, `_access_denied`, `_deny_all`, `serveLoop_content_access` (R39) |
 | `errorFinal`, `allowFor`, `addFor`, `addHeaderCodes` | HAS | `serveRequest_405_allow`, `serveRequest_errorPage_headers` (R32), `filePlan_gzip` |
-| `frame`, `Frame.rejectCode`, `skipNL`, `isNL`, `maxHead`, `bodyLimit` | HAS | `frame_ready`, `frame_incremental`, `frame_reject` (R30), `frame_head_bounded` (R40b), `frame_needHead_append`, `noEndBefore_zero`, `bodyLimit_spec` |
+| `frame`, `Frame.rejectCode`, `skipNL`, `isNL`, `maxHead`, `bodyLimit` | HAS | `frame_ready`, `frame_incremental`, `frame_reject` (R30), `frame_head_bounded` (R40b), `frame_chunked`, `frame_chunked_prefix` (R34), `frame_needHead_append`, `noEndBefore_zero`, `bodyLimit_spec` |
 | `keepAfter`, `connHeader`, `closesStream` | HAS | `keepAfter_spec` (R30), `proxy_keep` |
 | `hostShape`, `regNameByte`, `v6Byte`, `portOk` | HAS | `hostOk_shape`, `vector_host_shape` (issue #8) |
 | `filePlan`, `gzipHeaders` | HAS | `filePlan_error`, `filePlan_plain`, `filePlan_gzip`, `gzipHeaders_spec`, `filePlan_head`, `filePlan_304_no_length`, `filePlan_fields_distinct` (R40c) |
@@ -193,13 +194,20 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `hostFor` | WORTH | `$host`: the request's host (RFC 3986 shape by `hostOk_shape`) or a configured name. Redirects no longer use it (`hopOf_redirect_location`, issue #8); no theorem of its own |
 | `Step.andThen`, `SStep.run`, `ServeCtx.loc`, `.eff`, `.vars` | SKIP | plumbing the loop theorems are stated with |
 
+## Chunked
+
+| Function | Label | Theorems |
+|---|---|---|
+| `chunkFeed`, `chunkVerdict`, `BodyStep.after`, `ChunkSt.feed`, `.run`, `.step`, `.pending`, `.afterSize`, `.stopped` | HAS | `chunkFeed_complete`, `_sound`, `_no_lookahead`, `_bad_final`, `_limit`, `_append`, `chunked_unique`, `vector_chunked` (R34) |
+| `extStep`, `extRun`, `extEnd`, `qdtext`, `qpByte`, `hexValue`, `sizeDigitsOk`, `extOk`, `Chunk.ok`, `Chunk.wire`, `trailerWire`, `trailerLen`, `trailerOk`, `chunkedWire`, `chunkedOk` | TRANSITIVE | the grammar side of `chunkFeed_complete`/`_sound` (R34) |
+
 ## Proxy
 
 | Function | Label | Theorems |
 |---|---|---|
 | `upstreamFields`, `forwardable`, `hopByHop`, `connTokens`, `needsLength`, `wireName` | HAS | `upstreamFields_host`, `_cl`, `forwardable_spec` (R31), `upstreamFields_forwarded`, `upstreamFields_connection` (R40d) |
 | `upstreamHead`, `upstreamLine` | HAS | `upstreamHead_lf` (R31), `upstreamLine_lf` (`upstreamHead` is no longer used by the shell; `proxyHead` is) |
-| `parseUpstreamHead`, `upstreamVerdict`, `upstreamFraming` | HAS | `parseUpstreamHead_spec`, `upstreamVerdict_final`, `upstreamFraming_spec` (R31), `upstreamVerdict_interim` (R35), `upstream_ws_refused`, `parseUpstreamHead_values_trimmed` (R40b) |
+| `parseUpstreamHead`, `upstreamVerdict`, `upstreamFraming` | HAS | `parseUpstreamHead_spec`, `upstreamVerdict_final`, `upstreamFraming_spec` (R31), `upstreamVerdict_interim` (R35), `upstreamVerdict_http10_te` (R34), `upstream_ws_refused`, `parseUpstreamHead_values_trimmed` (R40b) |
 | `clientFields`, `relayable`, `hiddenUpstream`, `notFraming` | HAS | `clientFields_cl`, `clientFields_te`, `relayable_spec` (R31), `clientFields_relayed`, `clientFields_relayed_exact`, `clientFields_date`, `relayable_disjoint_generated` (R40d) |
 | `relayMode`, `relayCounted`, `relayTake`, `UpFrame.delimited` | HAS | `relay_counted` (R31), `proxy_keep` |
 | `Dechunk.feed`, `.step`, `.feedAux`, `.afterSize`, `encodeChunk`, `hexNum` | HAS | `dechunk_exact` (R31), `dechunk_incremental` |
@@ -223,7 +231,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | Function | Label | Where the decision lives now |
 |---|---|---|
 | `handle` | EXTRACT | `serveRequest` (R29), `cycleFinal`/`cycleLogLine` (R29, R32), `hopOf_redirect_location` (R33: `Location` sent as routed, never from `Host`) |
-| `connLoop`, `readFrame`, `readBody` | EXTRACT | `frame` (R30), `keepAfter`/`connHeader` (R30), `continueWire`, `plainOnTlsFinal` |
+| `connLoop`, `readFrame`, `readBody`, `readChunked` | EXTRACT | `frame` (R30), `chunkFeed` (R34), `keepAfter`/`connHeader` (R30), `continueWire`, `plainOnTlsFinal` |
 | `proxyRequest`, `readUpHead`, `relayBody`, `relayExact`, `relayAll`, `relayDechunk` | EXTRACT | `proxyPlan`, `proxyHead` (R35, R36), `upstreamVerdict`, `interimWire` (R35), `clientFields`, `relayMode`, `Dechunk`, `upstreamErrorCode` (R31) |
 | `sendFile`, `sendFileRange` | EXTRACT | `filePlan`, `fileResponse` (R20); the range is reached by reading (no seek in Lean 4.35) |
 | `sendSimple`, `sendFinalSimple`, `sendErrorPage` | EXTRACT | `simpleWire` (R19), `errorFinal` |

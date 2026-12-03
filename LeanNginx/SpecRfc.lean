@@ -452,45 +452,12 @@ theorem frame_head_bounded (buf : ByteArray) (k mb : Nat) :
     (∀ s, frame buf k mb = .needHead s → buf.size ≤ maxHead) ∧
     (∀ req hs he bs be, frame buf k mb = .ready req hs he bs be → he ≤ maxHead) ∧
     (∀ code hs he, frame buf k mb = .bad code hs he → he ≤ maxHead) ∧
+    (∀ req hs he bs, frame buf k mb = .chunked req hs he bs → he ≤ maxHead) ∧
     Frame.tooLarge.rejectCode = some 431 := by
-  refine ⟨?_, ?_, ?_, rfl⟩
-  · intro s h
-    unfold frame at h; dsimp only at h
-    split at h
-    · split at h
-      · cases h
-      · omega
-    · split at h
-      · cases h
-      · split at h
-        · cases h
-        · split at h
-          · cases h
-          · split at h <;> cases h
-  · intro req hs he bs be h
-    unfold frame at h; dsimp only at h
-    split at h
-    · split at h <;> cases h
-    · split at h
-      · cases h
-      · split at h
-        · cases h
-        · split at h
-          · cases h
-          · split at h
-            · cases h
-            · cases h; omega
-  · intro code hs he h
-    unfold frame at h; dsimp only at h
-    split at h
-    · split at h <;> cases h
-    · split at h
-      · cases h
-      · split at h
-        · cases h; omega
-        · split at h
-          · cases h
-          · split at h <;> cases h
+  refine ⟨?_, ?_, ?_, ?_, rfl⟩ <;> intros <;> rename_i h <;>
+    (unfold frame at h; dsimp only at h; repeat' split at h) <;>
+    (try simp only [Frame.needHead.injEq, Frame.ready.injEq, Frame.bad.injEq,
+      Frame.chunked.injEq, reduceCtorEq] at h) <;> (try omega)
 
 /-! ## RFC 9110 §5.5: field values are trimmed -/
 

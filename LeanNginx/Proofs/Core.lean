@@ -16,12 +16,12 @@ theorem parseRequest_shape (head : Bytes) (r : Request) (h : parseRequest head =
       splitOnByte 32 line = [r.method, r.target, v] ∧ isToken r.method = true ∧
       parseVersion v = .ok r.minor ∧ parseTarget r.target = .ok (thost, r.path, r.query) ∧
       parseFields rest = some r.headers ∧
-      headerVals r.headers b!"transfer-encoding" = [] ∧ singletonsOk r.headers = true ∧
+      bodyFraming r.minor r.headers = .ok r.chunked ∧ singletonsOk r.headers = true ∧
       parseContentLength r.headers = .ok r.contentLength ∧
       parseHost r.minor thost r.headers = .ok r.host ∧ hostOk' r.host = true := by
   unfold parseRequest at h
   repeat' (first | split at h | (simp at h; done) | cases h)
-  rename_i line rest hl _ m t v hs hm _ minor hv _ thost path query ht _ fields hf hte hsg _ cl hcl
+  rename_i line rest hl _ m t v hs hm _ minor hv _ thost path query ht _ fields hf _ chunked hte hsg _ cl hcl
     _ host hh hok
   refine ⟨line, rest, v, thost, hl, hs, ?_, hv, ht, hf, ?_, ?_, hcl, hh, hok⟩
   · simpa using hm

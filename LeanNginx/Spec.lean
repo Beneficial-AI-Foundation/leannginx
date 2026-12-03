@@ -60,12 +60,13 @@ theorem parseRequest_values_no_crlf (head : Bytes) (r : Request) (h : parseReque
   intro f hf
   exact validValue_no_ctl f.2 (parseRequest_fields head r h f hf).2
 
-/-- **No request smuggling via framing.** An accepted request never carries
-`Transfer-Encoding` (those get 411), so its body is framed by `Content-Length` alone… -/
+/-- **No request smuggling via framing.** An accepted request that is not chunked carries no
+`Transfer-Encoding`, so its body is framed by `Content-Length` alone (a chunked one carries
+exactly `Transfer-Encoding: chunked` and no `Content-Length`: `SpecChunked.parseRequest_chunked`)… -/
 theorem parseRequest_no_transfer_encoding (head : Bytes) (r : Request)
-    (h : parseRequest head = .ok r) :
+    (h : parseRequest head = .ok r) (hc : r.chunked = false) :
     headerVals r.headers b!"transfer-encoding" = [] :=
-  (parseRequest_ok head r h).2.2.2.1
+  (bodyFraming_ok _ _ _ (parseRequest_ok head r h).2.2.2.1).1 hc
 
 /-- …and every `Content-Length` field it carries states exactly the length the server uses. -/
 theorem parseRequest_content_length (head : Bytes) (r : Request) (h : parseRequest head = .ok r) :
@@ -97,9 +98,10 @@ theorem vector_no_host : parseRequest b!"GET / HTTP/1.1" = .error 400 := by deci
 theorem vector_http10 : (parseRequest b!"GET / HTTP/1.0").toOption.map (·.minor) = some 0 := by
   decide +kernel
 
-/-- `Content-Length` + `Transfer-Encoding` (the classic CL.TE smuggling shape) is refused. -/
+/-- `Content-Length` + `Transfer-Encoding` (the classic CL.TE smuggling shape) is refused with 400
+(nginx: "client sent Content-Length and Transfer-Encoding"; RFC 9112 §6.3 allows it). -/
 theorem vector_cl_te : parseRequest
-    b!"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nTransfer-Encoding: chunked" = .error 411 := by
+    b!"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nTransfer-Encoding: chunked" = .error 400 := by
   decide +kernel
 
 /-- Two different `Content-Length`s are refused. -/

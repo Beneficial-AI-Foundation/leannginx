@@ -32,3 +32,7 @@ import LeanNginx.Proofs.Frame
 import LeanNginx.Proofs.Proxy
 import LeanNginx.ProxyManners
 import LeanNginx.SpecProxy2
+import LeanNginx.Chunked
+import LeanNginx.Proofs.Chunked
+import LeanNginx.SpecChunked
+import LeanNginx.Proofs.FrameAgree

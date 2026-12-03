@@ -14,6 +14,8 @@ RAW = {
     "/dupcl": b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd",
     "/extra": b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcEXTRA",
     "/switch": b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: upgrade\r\n\r\n",
+    # RFC 9112 §6.1: Transfer-Encoding in an HTTP/1.0 response is faulty framing (502)
+    "/chunked10": b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
 }
 
 class H(http.server.SimpleHTTPRequestHandler):
@@ -47,6 +49,17 @@ class H(http.server.SimpleHTTPRequestHandler):
             self.close_connection = True
         else:
             super().do_GET()
+
+    def do_POST(self):
+        # /echo: what framing the proxy sent (Content-Length, Transfer-Encoding) and the body
+        cl = self.headers.get("Content-Length")
+        te = self.headers.get("Transfer-Encoding")
+        body = self.rfile.read(int(cl)) if cl else b""
+        out = b"cl=%s te=%s body=%s" % ((cl or "-").encode(), (te or "-").encode(), body)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
 
 class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True

@@ -621,7 +621,7 @@ theorem upstreamVerdict_interim (head : Bytes) (code : Nat) (hs : List (Bytes ×
         simp only [UpVerdict.interim.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
         exact ⟨(parseUpstreamHead_spec head _ _ hp).1, hc, by simpa using h101, hp⟩
-    · split at h <;> simp at h
+    · (repeat' split at h) <;> simp at h
 
 /-- **R35 (1xx): interim answers go to HTTP/1.1 clients only, without framing fields.** An HTTP/1.0
 client gets nothing (RFC 9110 §15.2: no 1xx to HTTP/1.0); an HTTP/1.1 client gets the status line

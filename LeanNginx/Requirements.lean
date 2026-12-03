@@ -5,6 +5,7 @@ import LeanNginx.SpecAuthRegex
 import LeanNginx.SpecAccess
 import LeanNginx.SpecProxy2
 import LeanNginx.SpecRfc
+import LeanNginx.SpecChunked
 /-!
 # leannginx: the requirements
 
@@ -94,6 +95,23 @@ never relayed from it. `connTokens hs` – the field names listed in `Connection
 an upstream body ends (`none`, `length n`, `chunked`, `close`). `GoodChunk ch` – a chunk with a
 non-empty hex size of at most 16 digits equal to its (non-empty) data's length.
 
+*Chunked request bodies.* `r.chunked` – the request's body is framed by `Transfer-Encoding:
+chunked`. `teCodings hs` – the transfer codings the request lists (all `Transfer-Encoding` fields
+split at commas, trimmed, lower-cased, empty elements dropped). `bodyFraming minor hs` – which
+framing a head asks for (`.ok false`: `Content-Length`; `.ok true`: chunked) or the status that
+refuses it. `chunkFeed limit st total piece` – one piece of a chunked body fed to the decoder in
+state `st` (`ChunkSt.start` at first) with `total` bytes decoded before, under the body limit: a
+`BodyStep` (`more st' total'`, `done used` – the body ends `used` bytes into the piece –, `bad`,
+`tooBig`) and the data bytes decoded. `st.pending` – the declared size of the chunk being read
+that is not decoded yet. `v.after k` – the verdict `v` for a piece that follows `k` bytes (an
+end `used` bytes in becomes `k + used`). `Chunk` – a chunk as sent (`size` digits, `ext`
+extension, `data`). `chunkedWire cs zeros lastExt tr` – the bytes of a chunked body: each chunk
+as size, extension, CRLF, data, CRLF; the last chunk; trailer lines `name:value` CRLF; the final
+CRLF. `chunkedOk cs zeros lastExt tr` – it is well-formed: sizes of 1–16 hex digits equal to the
+non-empty data's length, a last chunk of 1–16 zeros, extensions `*(BWS ";" BWS token [BWS "=" BWS
+(token / quoted-string)])` of at most 4096 bytes, trailer fields with token names and field-byte
+values of at most 32768 bytes in all.
+
 ## Outside this contract
 
 What these requirements do **not** cover, so that nobody reads more into them than is there:
@@ -122,7 +140,8 @@ What these requirements do **not** cover, so that nobody reads more into them th
    shell (R35).
 4. **Not implemented, and not claimed:** `If-Match`/`If-Unmodified-Since` (412); trailing
    wildcard and regex server names (refused by `nginx -t`); listen-address based server
-   selection (port only); regex captures. `client_max_body_size` is enforced only in `http`;
+   selection (port only); regex captures; request transfer codings other than `chunked` (501;
+   R34). `client_max_body_size` is enforced only in `http`;
    inside `server`/`location` it is refused by `nginx -t` rather than ignored. An `error_page`
    hop is a GET (HEAD stays HEAD), so a proxied error page is fetched with GET and without the
    request body.
@@ -159,10 +178,12 @@ open LeanNginx.Spec (securityNames)
 The method is a token, the version is HTTP/1.0 or 1.1, every field name is a token (stored in
 lower case) and every value is made of legal field bytes. The request is exactly what its head
 says: the request line split at single spaces, then one field per line, in order, nothing
-dropped, merged or invented. A request with `Transfer-Encoding` is refused (411); every
-`Content-Length` it carries states the length the server uses, and without one the body is empty,
-so a front proxy and this server cannot disagree about where the request ends (request
-smuggling, CWE-444). `Host`, `Authorization`, the conditional fields and `Expect` occur at most
+dropped, merged or invented. A request with `Transfer-Encoding` is accepted only if it is
+HTTP/1.1, carries no `Content-Length` and lists exactly one coding, `chunked` (its body is then
+read as R34 says); every other request with `Transfer-Encoding` is refused. Every
+`Content-Length` a request carries states the length the server uses, and without one (and
+without chunked) the body is empty, so a front proxy and this server cannot disagree about where
+the request ends (request smuggling, CWE-444). `Host`, `Authorization`, the conditional fields and `Expect` occur at most
 once (nginx: "client sent duplicate header line"), and an HTTP/1.1 request has exactly one
 `Host`.
 Source: RFC 9112 §2–§6.3, §3.2; nginx `ngx_http_process_unique_header_line`. primary-spec -/
@@ -172,7 +193,9 @@ theorem R1_request_head (head : Bytes) (r : Request) (h : parseRequest head = .o
     (∃ line rest v thost, headLines head = line :: rest ∧
       splitOnByte 32 line = [r.method, r.target, v] ∧ parseVersion v = .ok r.minor ∧
       parseTarget r.target = .ok (thost, r.path, r.query) ∧ rest.mapM parseField = some r.headers) ∧
-    headerVals r.headers b!"transfer-encoding" = [] ∧
+    (r.chunked = false → headerVals r.headers b!"transfer-encoding" = []) ∧
+    (r.chunked = true → r.minor = 1 ∧ headerVals r.headers b!"content-length" = [] ∧
+      teCodings r.headers = [b!"chunked"]) ∧
     (∀ v ∈ headerVals r.headers b!"content-length", parseNat? v = some r.contentLength) ∧
     (headerVals r.headers b!"content-length" = [] → r.contentLength = 0) ∧
     (∀ n ∈ singletonFields, (headerVals r.headers n).length ≤ 1) ∧
@@ -181,7 +204,10 @@ theorem R1_request_head (head : Bytes) (r : Request) (h : parseRequest head = .o
     fun f hf => ⟨(Spec.parseRequest_fields head r h f hf).1, (Spec.parseRequest_fields head r h f hf).2,
       Spec.parseRequest_names_lower head r h f hf⟩,
     Spec.parseRequest_head_lines head r h,
-    Spec.parseRequest_no_transfer_encoding head r h, Spec.parseRequest_content_length head r h,
+    Spec.parseRequest_no_transfer_encoding head r h,
+    fun hc => ⟨(Spec.parseRequest_chunked head r h hc).1, (Spec.parseRequest_chunked head r h hc).2.1,
+      (Spec.parseRequest_chunked head r h hc).2.2.1⟩,
+    Spec.parseRequest_content_length head r h,
     Spec.parseRequest_no_content_length head r h, Spec.parseRequest_singletons head r h,
     Spec.parseRequest_http11_host head r h⟩
 
@@ -784,7 +810,7 @@ theorem R29_end_to_end (h : HttpConf) (port : Nat) (req : Request) (vars : Serve
 says a request is ready, the buffer is exactly: empty-line bytes (CR/LF, ignored before a request,
 RFC 9112 §2.2), the head, the empty line that ends it (LF LF or LF CR LF; no earlier empty line
 ends it), a body of exactly `Content-Length` bytes within the limit, and the rest, where the next
-request starts; the head parses to the request (R1). Scanning only the newly read bytes gives the
+request starts; the head parses to the request (R1); a chunked body is framed as R34 says. Scanning only the newly read bytes gives the
 same verdict as scanning the whole buffer. Every other verdict that answers is a refusal that
 closes the connection: 431 (head too large), 413 (body over the limit), or the head's own parse
 error. The connection stays open exactly when `keepalive_timeout` is not 0, the client asked for
@@ -1223,6 +1249,7 @@ theorem R40b_received_fields :
       (∀ s, frame buf k mb = .needHead s → buf.size ≤ maxHead) ∧
       (∀ req hs he bs be, frame buf k mb = .ready req hs he bs be → he ≤ maxHead) ∧
       (∀ code hs he, frame buf k mb = .bad code hs he → he ≤ maxHead) ∧
+      (∀ req hs he bs, frame buf k mb = .chunked req hs he bs → he ≤ maxHead) ∧
       Frame.tooLarge.rejectCode = some 431) ∧
     (∀ head r, parseRequest head = .ok r → ∀ f ∈ r.headers,
       (∀ c, f.2.head? = some c → isWS c = false) ∧ (∀ c, f.2.getLast? = some c → isWS c = false)) ∧
@@ -1364,5 +1391,93 @@ theorem R40d_proxy_fields :
     Spec.relayable_disjoint_generated,
     fun tokens date code hs fr adds keep hadd =>
       Spec.clientFields_date tokens date code hs fr adds keep hadd⟩
+/-! ## Chunked request bodies (RFC 9112 §6.1, §6.3, §7.1) -/
+
+/-- **R34. A chunked request body ends exactly where the grammar says, and the proxy forwards it
+with its length.** A request may be chunked only on HTTP/1.1, with `chunked` as its one coding
+and no `Content-Length`; `Transfer-Encoding` on HTTP/1.0 or with `Content-Length`, chunked not
+last or twice is 400, another coding before chunked is 501, and each closes the connection. The
+head of a chunked request is framed as any other (R30) and the request is what the head parses
+to; it stays the same whatever bytes follow the head (chunks, extensions, trailer section, next
+requests), so no trailer field is ever one of its fields or changes it. The decoder is strict and exact: every well-formed chunked body (sizes of 1–16 hex
+digits, extensions and trailer fields per the grammar, every line ending in CR LF) is read whole,
+whatever follows it, and decodes to its chunks' data, extensions and trailer ignored (complete);
+whatever it accepts is such a body, so a bare LF, a bare CR, a malformed size, extension or
+trailer line is refused (sound); two well-formed bodies that start the same stream are the same
+bytes, so its end is the only one the grammar allows (CWE-444); it never looks past that end,
+and a refusal stays a refusal whatever follows. The body limit (`client_max_body_size`) holds
+at every point, counting the declared size of the chunk being read before its data arrives
+(413). Reading piece by piece gives what reading the whole stream gives. Towards the upstream
+(HTTP/1.0), the decoded body is sent with exactly one `Content-Length`, its length, and no
+`Transfer-Encoding`; an HTTP/1.0 upstream response that carries `Transfer-Encoding` is refused
+(502), not decoded. Not covered: bodies are held in memory (at most `maxBodyBuffered`); the
+shell's loop (`Main.readChunked`) that feeds the pieces and its timeouts.
+Source: RFC 9112 §6.1, §6.3, §7.1, §7.1.1, §7.1.2; RFC 9110 §5.6.1; nginx `client_max_body_size`,
+"client sent unknown Transfer-Encoding"; CWE-444. primary-spec -/
+theorem R34_chunked_requests :
+    (∀ head r, parseRequest head = .ok r → r.chunked = true →
+      r.minor = 1 ∧ headerVals r.headers b!"content-length" = [] ∧
+        teCodings r.headers = [b!"chunked"] ∧ r.contentLength = 0) ∧
+    (∀ minor hs, headerVals hs b!"transfer-encoding" ≠ [] →
+      (minor = 0 ∨ headerVals hs b!"content-length" ≠ [] ∨
+        (teCodings hs).getLast? ≠ some b!"chunked") → bodyFraming minor hs = .error 400) ∧
+    (∀ minor hs e, bodyFraming minor hs = .error e → (e = 400 ∨ e = 501) ∧ e ∈ closesStream) ∧
+    (∀ buf k mb req hs he bs, frame buf k mb = .chunked req hs he bs →
+      let l := buf.data.toList
+      l = l.take hs ++ l.extract hs he ++ l.extract he bs ++ l.drop bs ∧
+      (l.extract he bs = [10, 10] ∨ l.extract he bs = [10, 13, 10]) ∧
+      parseRequest (l.extract hs he) = .ok req ∧ req.chunked = true ∧ bs ≤ buf.size) ∧
+    (∀ buf k mb req hs he bs, frame buf k mb = .chunked req hs he bs →
+      ∀ d, frame (buf.extract 0 bs ++ d) k mb = .chunked req hs he bs) ∧
+    (∀ limit cs zs x tr rest, chunkedOk cs zs x tr = true →
+      chunkFeed limit .start 0 (chunkedWire cs zs x tr ++ rest) =
+        (if (cs.flatMap Chunk.data).length ≤ limit then .done (chunkedWire cs zs x tr).length
+         else .tooBig, cs.flatMap Chunk.data)) ∧
+    (∀ limit l body used, chunkFeed limit .start 0 l = (.done used, body) →
+      used ≤ l.length ∧ body.length ≤ limit ∧
+        ∃ cs zs x tr, chunkedOk cs zs x tr = true ∧ l.take used = chunkedWire cs zs x tr ∧
+          body = cs.flatMap Chunk.data) ∧
+    (∀ cs₁ zs₁ x₁ tr₁ cs₂ zs₂ x₂ tr₂ (r₁ r₂ : Bytes),
+      chunkedOk cs₁ zs₁ x₁ tr₁ = true → chunkedOk cs₂ zs₂ x₂ tr₂ = true →
+      chunkedWire cs₁ zs₁ x₁ tr₁ ++ r₁ = chunkedWire cs₂ zs₂ x₂ tr₂ ++ r₂ →
+      chunkedWire cs₁ zs₁ x₁ tr₁ = chunkedWire cs₂ zs₂ x₂ tr₂ ∧
+        cs₁.flatMap Chunk.data = cs₂.flatMap Chunk.data) ∧
+    (∀ limit st total l body used, chunkFeed limit st total l = (.done used, body) →
+      ∀ r, chunkFeed limit st total (l.take used ++ r) = (.done used, body)) ∧
+    (∀ limit st total l, (chunkFeed limit st total l).1 = .bad →
+      ∀ r, (chunkFeed limit st total (l ++ r)).1 = .bad) ∧
+    (∀ limit st total l st' total' out, chunkFeed limit st total l = (.more st' total', out) →
+      total' = total + out.length ∧ total' + st'.pending ≤ limit) ∧
+    (∀ limit st total a b st' total' o₁, chunkFeed limit st total a = (.more st' total', o₁) →
+      chunkFeed limit st total (a ++ b) =
+        ((chunkFeed limit st' total' b).1.after a.length, o₁ ++ (chunkFeed limit st' total' b).2)) ∧
+    (∀ host m hs n,
+      (upstreamFields host m hs n).filter (fun f => wireName f.1 == b!"transfer-encoding") = [] ∧
+      (upstreamFields host m hs n).filter (fun f => wireName f.1 == b!"content-length") =
+        if n > 0 || needsLength m then [(b!"Content-Length", decDigits n)] else []) ∧
+    (∀ head code hs, isPrefixB b!"HTTP/1.0" head = true →
+      parseUpstreamHead head = some (code, hs) → 200 ≤ code →
+      headerVals hs b!"transfer-encoding" ≠ [] → upstreamVerdict head = .bad) :=
+  ⟨fun head r h hc => Spec.parseRequest_chunked head r h hc,
+    fun minor hs hte hor => by
+      rcases hor with hm | hcl | hlast
+      · exact (Spec.bodyFraming_refusals minor hs).1 hte hm
+      · exact (Spec.bodyFraming_refusals minor hs).2.1 hte hcl
+      · exact (Spec.bodyFraming_refusals minor hs).2.2.1 hte hlast,
+    fun minor hs e he => (Spec.bodyFraming_refusals minor hs).2.2.2 e he,
+    fun buf k mb req hs he bs h =>
+      let f := Spec.frame_chunked buf k mb req hs he bs h
+      ⟨f.1, f.2.2.1, f.2.2.2.1, f.2.2.2.2.1, f.2.2.2.2.2.1⟩,
+    fun buf k mb req hs he bs h d => Spec.frame_chunked_prefix buf k mb req hs he bs h d,
+    fun limit cs zs x tr rest h => Spec.chunkFeed_complete limit cs zs x tr h rest,
+    fun limit l body used h => Spec.chunkFeed_sound limit l body used h,
+    fun cs₁ zs₁ x₁ tr₁ cs₂ zs₂ x₂ tr₂ r₁ r₂ h₁ h₂ he =>
+      Spec.chunked_unique cs₁ zs₁ x₁ tr₁ cs₂ zs₂ x₂ tr₂ r₁ r₂ h₁ h₂ he,
+    fun limit st total l body used h r => Spec.chunkFeed_no_lookahead limit st total l body used h r,
+    fun limit st total l h r => Spec.chunkFeed_bad_final limit st total l h r,
+    fun limit st total l st' total' out h => (Spec.chunkFeed_limit limit st total l).1 st' total' out h,
+    fun limit st total a b st' total' o₁ h => Spec.chunkFeed_append limit st total a b st' total' o₁ h,
+    Spec.upstreamFields_no_te,
+    fun head code hs h10 hp hc hte => Spec.upstreamVerdict_http10_te head code hs h10 hp hc hte⟩
 
 end LeanNginx.Requirements

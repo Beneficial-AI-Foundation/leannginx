@@ -43,7 +43,8 @@ theorem parseRequest_names_lower (head : Bytes) (r : Request) (h : parseRequest 
   exact parseFields_lower rest r.headers hf
 
 /-- **No `Content-Length`, no body.** An accepted request without a `Content-Length` field has
-content length 0 (there is no `Transfer-Encoding` either: `parseRequest_no_transfer_encoding`). -/
+content length 0 (and unless it is chunked there is no `Transfer-Encoding` either:
+`parseRequest_no_transfer_encoding`; a chunked body is read by `chunkFeed`, `SpecChunked`). -/
 theorem parseRequest_no_content_length (head : Bytes) (r : Request) (h : parseRequest head = .ok r)
     (hn : headerVals r.headers b!"content-length" = []) : r.contentLength = 0 :=
   parseContentLength_none _ _ (parseRequest_ok head r h).2.2.2.2.1 hn
