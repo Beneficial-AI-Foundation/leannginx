@@ -402,7 +402,10 @@ theorem route_ends (P : Action → Prop) (h : HttpConf) (sv : Server) (req : Req
         · exact hproxy _ _
     · rename_i hl _
       split
-      · exact herr 405 (by decide) (by decide)
+      · show P _
+        split
+        · exact herr 405 (by decide) (by decide)
+        · exact herr 501 (by decide) (by decide)
       · split
         · exact tryFiles_ends P _ _ _ _ _ _ hfile hint hauto herr _
         · exact serveStatic_ends P _ _ _ _ hfile hint hauto herr (hred hs hl)

@@ -130,6 +130,18 @@ def lineEnd (b : ByteArray) (i : Nat) : Nat :=
   else b.size
 termination_by b.size - i
 
+/-- A request line that already decides the answer, before the head is complete: when the first
+line (after leading empty lines) has arrived whole and `requestLineError` refuses it, the status
+and the line's byte range. The shell asks this while `frame` says `needHead`, so a client that
+sends `GET /x` and a line end (HTTP/0.9), or any unusable request line, gets its 400/414/505 at
+once and not after `client_header_timeout`. -/
+def earlyReject (buf : ByteArray) : Option (Nat × Nat × Nat) :=
+  let s := skipNL buf 0
+  let e := lineEnd buf s
+  if e < buf.size then
+    (requestLineError (stripCR (buf.extract s e).data.toList)).map fun code => (code, s, e)
+  else none
+
 /-- The status for a head longer than `maxHead` (`Frame.tooLarge`): 414 URI Too Long when the
 request line itself (after leading empty lines, up to its LF or the end of what was read) is longer
 than `maxTarget`, since then it is the target that is too long (RFC 9112 §3); otherwise 431

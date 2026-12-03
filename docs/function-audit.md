@@ -62,6 +62,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 |---|---|---|
 | `parseRequest` | HAS | R1, R2: `parseRequest_head_lines`, `_fields`, `_names_lower`, `_singletons`, `_http11_host`, `_content_length`, `_no_content_length`, `_no_transfer_encoding`, `_chunked` (R34), `_values_no_crlf`, `_host_safe`, `_query_ok`, `_target_bound` |
 | `parseVersion`, `parseTarget`, `absoluteRest`, `parseField`, `headLines` | HAS | `parseRequest_head_lines` (R1), `vector_minor_versions`, `vector_https_absolute_form` (R38), `absoluteRest_some`, `parseTarget_forms`, `parseRequest_target_forms` (R40a), `parseField_trimmed` (R40b) |
+| `requestLineError`, `knownMethod` | HAS | `requestLineError_parseRequest`, `requestLineError_any_rest`, `parseRequest_ok_requestLine`, `vector_requestLineError`; `knownMethod_iff`, `route_method_status`, `vector_method_status` (R41) |
 | `parseContentLength`, `parseHost`, `hostOk'`, `singletonsOk`, `stripCR`, `fieldByteOk`, `hasDotDot` | TRANSITIVE | the `parseRequest_*` theorems |
 | `bodyFraming`, `teCodings` | HAS | `bodyFraming_refusals`, `parseRequest_chunked`, `vector_te_requests` (R1, R34) |
 | `hostName`, `hostOk`, `hostByteOk` | HAS | `hostName_chars` |

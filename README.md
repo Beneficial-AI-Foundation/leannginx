@@ -24,7 +24,7 @@ That excludes path traversal, including nginx's well-known `alias` off-by-slash 
 ## The contract
 
 [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 40
-requirements (R1–R40, R40 as four theorems R40a–R40d) in a few pages. Each is a plain sentence with its source (RFC section, nginx
+requirements (R1–R41, R40 as four theorems R40a–R40d) in a few pages. Each is a plain sentence with its source (RFC section, nginx
 documentation, CWE), followed by the exact Lean statement, written out in full and proved by
 the specification (the `LeanNginx/Spec*.lean` files). The file also lists, just as explicitly,
 what is **outside** the contract (the IO shell, the file-system model, features that are refused
@@ -53,6 +53,7 @@ rather than implemented).
 | R38 | 421 when the TLS certificate's server is not the one the `Host` selects, or for an `https://` target without TLS; `Last-Modified` never in the future; 205 without content; `Range` only for GET; 414 for a too-long request line (431 for too-long fields); `https://` absolute-form targets accepted |
 | R39 | `allow`/`deny`: the first matching rule decides (no match: allowed), the nearest level's list replaces inherited ones; a refused client gets 403 before `auth_basic`, and no content of that location through index, `try_files` or `error_page`; CIDR matching is "same first `len` bits" |
 | R40a–R40d | RFC 9110/9112 MUSTs of the pure layer: only origin-form and `http://`/`https://` absolute-form targets with a host; heads over 32 KiB refused (414 or 431); field values trimmed; empty list elements ignored; upstream heads with whitespace before a colon or obs-fold refused (502); generated heads well-formed (`HTTP/1.1`, no whitespace before colons, HEAD = GET head without `Range`, no `Content-Length` on 304, no duplicate fields in file answers, `Basic realm` a valid quoted-string); the head the proxy sends upstream says `HTTP/1.0`, starts with `Host`, has one `Connection: close`, `Content-Length` and no `Transfer-Encoding`, an origin-form target, and every other client field unchanged and in order unless `proxy_set_header` names it; responses relay the upstream's fields unchanged and in order |
+| R41 | A request line that cannot be used (not `method SP target SP version`, such as HTTP/0.9's `GET /path`; a bad method, version or target) is refused as soon as the line is complete, with the status the whole head would get whatever followed; no accepted request is refused early. A file location answers 405 to a standard method other than GET and HEAD and 501 to an unknown one (`get` is unknown: methods are case-sensitive) |
 
 Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
 CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors
@@ -160,7 +161,7 @@ To install it, copy the binary somewhere on your `PATH`, for example
 | gzip | `gzip`, `gzip_types` (`text/html` always, `*` for all), `gzip_min_length`, `gzip_comp_level`, `gzip_vary`; weak ETags for compressed responses, never for ranges |
 | Regex | literals, `.`, `[…]`, `[^…]`, POSIX classes `[[:digit:]]`, `\d \w \s \D \W \S`, groups, `(?:…)`, `\|`, `* + ? {n} {n,} {n,m}`, `^`, `$` (also before a final newline, as in PCRE); `~*` folds ASCII case; unsupported escapes are refused |
 | Variables | `$uri`, `$document_uri`, `$request_uri`, `$args`, `$query_string`, `$is_args`, `$host`, `$server_name`, `$request_method`, `$remote_addr`, `$server_port`, `$scheme`, also as `${name}` |
-| HTTP | HTTP/1.0 and 1.1, keep-alive, pipelining, `Expect: 100-continue`, `HEAD`, absolute-form targets, `405` for non-GET on static files |
+| HTTP | HTTP/1.0 and 1.1, keep-alive, pipelining, `Expect: 100-continue`, `HEAD`, absolute-form targets, `405` for other standard methods on static files and `501` for unknown ones; a request line that cannot be used (HTTP/0.9's `GET /path` included) is refused as soon as it is complete |
 | Static files | MIME types, `Last-Modified` (never later than `Date`), nginx-format `ETag`, preconditions in RFC 9110 order (`If-Match`, `If-Unmodified-Since`, `If-None-Match`, `If-Modified-Since`, `If-Range`; dates in all three HTTP-date formats; `412`, `304` with the 200's `ETag` and `Vary`), single byte ranges for GET (`206`/`416`), streaming of large files |
 | Errors | nginx's built-in error pages; `error_page` internal redirects (keeping the status code); at most 10 internal redirects |
 | Proxy | `proxy_pass http://host[:port][/uri]` with DNS, nginx's URI replacement rule, hop-by-hop header removal, `502`/`504`; `proxy_set_header` (inherited as in nginx; an empty value removes the field; `$proxy_host`, `$proxy_port`, `$proxy_add_x_forwarded_for`, `$http_<name>` and the variables above; framing, connection, `Via` and `Max-Forwards` fields are refused); `Via` on upstream requests with loop detection (508), `Max-Forwards` for `OPTIONS`, `TRACE` refused (405), 1xx relayed to HTTP/1.1 clients |
@@ -188,7 +189,7 @@ LeanNginx/Serve.lean     internal redirects, error_page, framing │
 LeanNginx/Proxy.lean     upstream heads, relaying, chunked       │
 LeanNginx/ProxyManners.lean  Via, Max-Forwards, proxy_set_header ─┘
 LeanNginx/Proofs/        supporting lemmas (CryptVector/: generated by scripts/gen_crypt_vector.py)
-LeanNginx/Requirements.lean  the contract: 40 requirements, read this first
+LeanNginx/Requirements.lean  the contract: 41 requirements, read this first
 LeanNginx/Spec*.lean     the specification (the test suite): Spec, SpecConfig, SpecCore,
                          SpecServe, SpecAuthRegex, SpecProxy2
 LeanNginx/Audit.lean     generated axiom audit of every requirement and spec
@@ -210,8 +211,8 @@ toolchain, which lean-zip does not build with yet.
 
 ## What's proved
 
-In the ten `LeanNginx/Spec*.lean` files: 537 theorems, restated as the 40 requirements (43
-theorems) of [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 580 are pinned by
+In the eleven `LeanNginx/Spec*.lean` files: 545 theorems, restated as the 41 requirements (44
+theorems) of [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 589 are pinned by
 the axiom audit.
 They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`),
 except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compiled checker that
@@ -310,7 +311,7 @@ ETags, server names, variables, config lexing/parsing, `listen` and size/time ar
 **Not covered by specs:** `Main.lean` (sockets, file reads, timeouts, the file cache, `include`
 expansion; the decisions it acts on, including the redirect loop, framing, keep-alive and the
 proxy's heads, are specified) and the TLS connection loop in `LeanTLS/Server.lean`.
-`scripts/smoke.sh` checks them end to end (195 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
+`scripts/smoke.sh` checks them end to end (201 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
 client being refused, gzip and regex locations).
 
 The IO shell also has limits that the specs cannot state: the request head (and the TLS

@@ -247,6 +247,31 @@ def parseRequest (head : Bytes) : Except Nat Request :=
       else .error 400
     | _ => .error 400
 
+/-- The status the request line alone already decides, if any: not exactly `method SP target SP
+version`, a method that is not a token, a version or target that does not parse. A line without a
+version (HTTP/0.9's `GET /path`) is 400 (RFC 9112 §2.3: a server need not speak HTTP/0.9, and
+leannginx does not). Whatever follows such a line, the head is refused with this status
+(`requestLineError_parseRequest`), so the shell answers as soon as the line is complete instead of
+waiting for the end of the head. -/
+def requestLineError (line : Bytes) : Option Nat :=
+  match splitOnByte 32 line with
+  | [m, t, v] =>
+    if !isToken m then some 400 else
+    match parseVersion v with
+    | .error e => some e
+    | .ok _ =>
+      match parseTarget t with
+      | .error e => some e
+      | .ok _ => none
+  | _ => some 400
+
+/-- The methods of RFC 9110 §9.3 and PATCH (RFC 5789): the ones a server is expected to
+recognise. A static location answers 405 to one of these other than GET and HEAD, and 501 to any
+other method (§9.1, §15.6.2). Method names are case-sensitive: `get` is not `GET`. -/
+def knownMethod (m : Bytes) : Bool :=
+  [b!"GET", b!"HEAD", b!"POST", b!"PUT", b!"DELETE", b!"CONNECT", b!"OPTIONS", b!"TRACE",
+   b!"PATCH"].contains m
+
 /-- nginx's `$request_uri`: the path and query as received, in origin form. For an origin-form
 target this is the target itself; for an absolute-form target (`GET http://host/x?y`) the
 scheme and authority are dropped (`/x?y`), so `$request_uri` always starts with `/` and can never

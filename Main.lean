@@ -328,11 +328,13 @@ def closeConn (c : Link) : Async Unit := do
 /-- Read from `c` until `frame` has a verdict other than `needHead`. The head must be complete by
 `deadline` (monotonic ms), as nginx's `client_header_timeout`: a client that sends a byte now and
 then cannot keep the connection open by doing so. Each read scans only the new bytes for the end
-of the head (`frame`'s `scanFrom`). `none`: the client closed or timed out. -/
+of the head (`frame`'s `scanFrom`). A request line that is already refused (`earlyReject`) is
+answered without waiting for the rest. `none`: the client closed or timed out. -/
 partial def readFrame (c : Link) (buf : ByteArray) (scan deadline maxBody : Nat) :
     Async (Option (ByteArray × Frame)) := do
   match frame buf scan maxBody with
   | .needHead k =>
+    if let some (code, s, e) := earlyReject buf then return some (buf, .bad code s e)
     let now ← IO.monoMsNow
     if now ≥ deadline then return none
     match ← c.recv (deadline - now) with

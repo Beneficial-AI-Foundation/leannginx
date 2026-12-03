@@ -351,7 +351,10 @@ def route (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath) :
         | none => percentEncodeStrict np.uri
       .done (.proxy up (withQuery uri req.query))
     | none, none =>
-      if !(req.method == b!"GET" || req.method == b!"HEAD") then .done (.error 405)
+      -- RFC 9110 §9.1: a method the server knows but does not allow here is 405; one it does not
+      -- know is 501 (nginx answers 405 or 400).
+      if !(req.method == b!"GET" || req.method == b!"HEAD") then
+        .done (.error (if knownMethod req.method then 405 else 501))
       else match l.tryFiles with
         | some items =>
           tryFiles l eff v req.query (fun p => (selectLocation sv.locations p.uri).getD defaultLocation == l)
