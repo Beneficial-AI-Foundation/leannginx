@@ -919,52 +919,35 @@ theorem keepAlive_cases (r : Request) :
     rw [List.any_eq_true]
     exact ⟨b!"close", by decide, by decide⟩
 
-/-- A `304 Not Modified` is sent only when `If-None-Match` lists this file's ETag (or `*`), or,
-without `If-None-Match`, when `If-Modified-Since` is exactly its `Last-Modified`. -/
-theorem notModified_iff (req : Request) (tag lm : Bytes) :
-    notModified req tag lm = true ↔
-      (∃ inm, header? req.headers b!"if-none-match" = some inm ∧ etagMatches inm tag = true) ∨
-      (header? req.headers b!"if-none-match" = none ∧
-        header? req.headers b!"if-modified-since" = some lm) := by
-  unfold notModified
-  cases header? req.headers b!"if-none-match" <;> simp
-
 /-- A satisfiable range lies inside the file. -/
 theorem resolveRange_in_file (size : Nat) (spec : Bytes) (a b : Nat)
     (h : resolveRange size spec = .part a b) : a ≤ b ∧ b < size :=
   resolveRange_bounds size spec a b h
 
 /-- The bytes a file response sends lie inside the file, and `Content-Length` is their count. -/
-theorem fileResponse_body_in_file (req : Request) (mime : Bytes) (size : Nat) (mtime : Int)
-    (off len : Nat) (h : (fileResponse req mime size mtime).body = some (off, len)) :
+theorem fileResponse_body_in_file (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int)
+    (tag : Bytes) (off len : Nat) (h : (fileResponse req mime size mtime now tag).body = some (off, len)) :
     off + len ≤ size ∧
-      (b!"Content-Length", decDigits len) ∈ (fileResponse req mime size mtime).headers := by
+      (b!"Content-Length", decDigits len) ∈ (fileResponse req mime size mtime now tag).headers := by
   unfold fileResponse at *
   simp only at *
-  split at *
-  · simp at h
-  · rename_i hnm
-    have hb : ∀ a b, chosenRange req size (etag size mtime) (httpDate mtime) = .part a b →
-        a ≤ b ∧ b < size := by
-      intro a b hr
-      unfold chosenRange at hr
-      simp only at hr
-      repeat' split at hr
-      all_goals first | exact resolveRange_bounds _ _ _ _ hr | cases hr
-    revert h hb
-    generalize chosenRange req size (etag size mtime) (httpDate mtime) = rr
-    intro h hb
-    cases rr with
-    | full =>
-      simp only [rangeResponse, Option.some.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl⟩ := h
-      exact ⟨by omega, by simp [rangeResponse, hnm]⟩
-    | part a b =>
-      have := hb a b rfl
-      simp only [rangeResponse, Option.some.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl⟩ := h
-      exact ⟨by omega, by simp [rangeResponse, hnm]⟩
-    | unsat => simp [rangeResponse] at h
+  have hb := fileAnswer_part_bounds req size tag (lastModified mtime now)
+  revert h hb
+  generalize fileAnswer req size tag (lastModified mtime now) = fa
+  intro h hb
+  cases fa with
+  | notModified => simp at h
+  | failed => simp at h
+  | unsat => simp [rangeResponse] at h
+  | whole =>
+    simp only [rangeResponse, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨by omega, by simp [rangeResponse]⟩
+  | part a b =>
+    have := hb a b rfl
+    simp only [rangeResponse, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨by omega, by simp [rangeResponse]⟩
 
 /-- Ranges: first-last, suffix, open-ended, unsatisfiable, multiple (ignored). -/
 theorem vector_ranges :
@@ -1004,15 +987,15 @@ theorem simpleWire_bodyless (head : Bool) (code : Nat) (pre : List (Bytes × Byt
     simpleWire head code pre ct body post = renderHead code (pre ++ post) := by
   simp [simpleWire, h]
 
-/-- **Every other in-memory response says exactly how long it is.** Its `Content-Length` is the
-length of the body, and the body follows the head, unless the request was HEAD (then the head is
+/-- **Every other in-memory response says exactly how long it is.** Apart from 205 (no content,
+`Content-Length: 0`, `simpleWire_205`), its `Content-Length` is the length of the body, and the body follows the head, unless the request was HEAD (then the head is
 the one a GET gets, and no body follows). -/
 theorem simpleWire_framed (head : Bool) (code : Nat) (pre : List (Bytes × Bytes)) (ct body : Bytes)
-    (post : List (Bytes × Bytes)) (h : bodyless code = false) :
+    (post : List (Bytes × Bytes)) (h : bodyless code = false) (h205 : code ≠ 205) :
     simpleWire head code pre ct body post =
       renderHead code (pre ++ [(b!"Content-Type", ct), (b!"Content-Length", decDigits body.length)] ++ post) ++
         (if head then [] else body) := by
-  simp [simpleWire, h]
+  simp [simpleWire, h, h205]
 
 /-- **Every file answer is framed.** For every range outcome (whole file, one range, or
 unsatisfiable) the head carries a `Content-Length` equal to the number of body bytes that go with

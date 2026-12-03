@@ -31,6 +31,7 @@ touch "$TMP/ls/javascript:alert(1)"
 for d in open no closed mixed net net2 idx ep c403 c403b both; do mkdir -p "$TMP/acl/$d"; echo "$d page" > "$TMP/acl/$d/a.txt"; done
 echo "closed index" > "$TMP/acl/idx/index.html"; echo "closed error page" > "$TMP/acl/closed/e.html"
 echo "custom 403" > "$TMP/acl/open/e403.html"
+echo "from the future" > "$TMP/site/q/future.txt"; touch -t 203501010000 "$TMP/site/q/future.txt"
 python3 -I scripts/smoke_upstream.py $UP "$TMP/up" >/dev/null 2>&1 & UPS=$!
 cat > "$TMP/t.conf" <<CONF
 http {
@@ -49,7 +50,7 @@ http {
     location ~* \.(gif|jpe?g)$ { return 200 "regex\n"; }
     location ~ ^/redos/(a|aa|aaa|a?a?a?)+b$ { return 200 "redos\n"; }
     location ^~ /pics/ { return 200 "noregex\n"; }
-    location /gz/ { alias $TMP/; gzip on; gzip_types text/css; }
+    location /gz/ { alias $TMP/; gzip on; gzip_types text/css; gzip_vary on; }
     location /old/ { return 301 /; }
     location /private/ { alias $TMP/up/; auth_basic "smoke"; auth_basic_user_file $TMP/users; }
     location = /cat { root $TMP/site; try_files /q/\$args.html =404; }
@@ -57,6 +58,7 @@ http {
     location /secret/ { root $TMP/site; auth_basic "smoke"; auth_basic_user_file $TMP/users; }
     location /ls/ { alias $TMP/ls/; autoindex on; }
     location = /nocontent { return 204 "must not be sent"; }
+    location = /reset { return 205 "must not be sent"; }
     location = /sn { return 200 "\$server_name\n"; }
     location ~ ^/zz|\.bak$ { return 200 "alt\n"; }
     location /up2/ { proxy_pass http://127.0.0.1:$UP/; add_header X-Smoke proxied; }
@@ -324,6 +326,35 @@ check "chunked 413 (declared)" 413 "$(raw "POST /health HTTP/1.1\r\nHost: a\r\n$
 check "chunked 413 (data)"     413 "$(head -c 2000000 /dev/zero | curl -s -o /dev/null -w '%{http_code}' -H 'Transfer-Encoding: chunked' --data-binary @- $B/api/echo)"
 check "chunked 400 closes"     1 "$(printf "POST /health HTTP/1.1\r\nHost: a\r\n${TEC}\r\n5\nhello\r\n0\r\n\r\nGET /health HTTP/1.1\r\nHost: a\r\n\r\n" | nc -w 3 127.0.0.1 $PORT | grep -c '^HTTP/1.1')"
 check "proxy HTTP/1.0 + TE 502" 502 "$(code $B/up2/chunked10)"
+# conditional requests, 421, small fixes (RFC 9110 §5.6.7, §7.4, §8.8.2.1, §13, §14.2, §15.3.6; RFC 9112 §3)
+check "If-Match mismatch 412"  412 "$(code -H 'If-Match: "nope"' $B/files/hello.txt)"
+check "If-Match ETag 200"      200 "$(code -H "If-Match: $ET" $B/files/hello.txt)"
+check "If-Match * 200"         200 "$(code -H 'If-Match: *' $B/files/hello.txt)"
+check "If-Unmodified-Since past 412" 412 "$(code -H 'If-Unmodified-Since: Thu, 01 Jan 1998 00:00:00 GMT' $B/files/hello.txt)"
+check "If-Unmodified-Since now 200"  200 "$(code -H "If-Unmodified-Since: $LM" $B/files/hello.txt)"
+check "If-Match beats IUS"     200 "$(code -H "If-Match: $ET" -H 'If-Unmodified-Since: Thu, 01 Jan 1998 00:00:00 GMT' $B/files/hello.txt)"
+LM850=$(python3 -c "import email.utils,sys; print(email.utils.parsedate_to_datetime(sys.argv[1]).strftime('%A, %d-%b-%y %H:%M:%S GMT'))" "$LM")
+LMASC=$(python3 -c "import email.utils,sys; t=email.utils.parsedate_to_datetime(sys.argv[1]); print(t.strftime('%a %b ') + ('%2d' % t.day) + t.strftime(' %H:%M:%S %Y'))" "$LM")
+check "IMS RFC 850 304"        304 "$(code -H "If-Modified-Since: $LM850" $B/files/hello.txt)"
+check "IMS asctime 304"        304 "$(code -H "If-Modified-Since: $LMASC" $B/files/hello.txt)"
+check "IMS earlier 200"        200 "$(code -H 'If-Modified-Since: Sunday, 06-Nov-94 08:49:37 GMT' $B/files/hello.txt)"
+check "IMS invalid ignored"    200 "$(code -H 'If-Modified-Since: Sun, 31 Feb 2100 00:00:00 GMT' $B/files/hello.txt)"
+check "ETag + bad range 416"   416 "$(code -H "If-None-Match: $ET" -r 999- $B/files/hello.txt)"
+GZ304=$(curl -s -D - -o /dev/null -H 'Accept-Encoding: gzip' $B/gz/page.html | tr -d '\r')
+GZET=$(echo "$GZ304" | awk -F': ' 'tolower($1)=="etag"{print $2}')
+GZ304=$(curl -s -D - -o /dev/null -H 'Accept-Encoding: gzip' -H "If-None-Match: $GZET" $B/gz/page.html | tr -d '\r')
+check "gzip 304 same ETag+Vary" "304 $GZET Accept-Encoding" "$(echo "$GZ304" | head -1 | cut -d' ' -f2) $(echo "$GZ304" | awk -F': ' 'tolower($1)=="etag"{print $2}') $(echo "$GZ304" | awk -F': ' 'tolower($1)=="vary"{print $2}')"
+check "return If-None-Match *"  "304 412 200" "$(code -H 'If-None-Match: *' $B/health) $(code -H 'If-Match: "x"' $B/health) $(code -H 'If-None-Match: "x"' $B/health)"
+FUT=$(curl -s -D - -o /dev/null $B/q/future.txt | tr -d '\r')
+check "future mtime: LM <= Date" ok "$(python3 -c "import email.utils,sys; lm,d=[email.utils.parsedate_to_datetime(x) for x in sys.argv[1:3]]; print('ok' if lm<=d else 'late')" "$(echo "$FUT" | awk -F': ' 'tolower($1)=="last-modified"{print $2}')" "$(echo "$FUT" | awk -F': ' 'tolower($1)=="date"{print $2}')")"
+check "205 no body, CL 0"      "205 0 200" "$(printf 'GET /reset HTTP/1.1\r\nHost: localhost\r\n\r\nGET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | awk '/^HTTP\/1.1/{printf "%s ", $2} tolower($1)=="content-length:" && !done {printf "%s ", $2; done=1}' | sed 's/ $//')"
+check "HEAD + Range 200"       200 "$(curl -s -I -o /dev/null -w '%{http_code}' -r 0-3 $B/files/hello.txt)"
+check "long request line 414"  414 "$(python3 -c "print('GET /' + 'a'*40000 + ' HTTP/1.1\r\nHost: a\r\n\r\n', end='')" | nc -w 2 127.0.0.1 $PORT | head -1 | cut -d' ' -f2)"
+check "https absolute-form"    "hello from leannginx" "$(curl -s --cacert "$TMP/ec.crt" --request-target "https://localhost:$TLSPORT/files/hello.txt" $T/files/hello.txt)"
+check "https target on http 421" 421 "$(code --request-target "https://localhost/files/hello.txt" $B/files/hello.txt)"
+check "SNI/Host mismatch 421"  421 "$(code --cacert "$TMP/ec.crt" -H 'Host: rsa.test' $T/files/hello.txt)"
+check "no SNI: default cert's server" "200 421" "$(code -k https://127.0.0.1:$TLSPORT/files/hello.txt) $(code -k -H 'Host: rsa.test' https://127.0.0.1:$TLSPORT/)"
+check "SNI/Host match 200"     "200 200" "$(code --cacert "$TMP/ec.crt" -H 'Host: LOCALHOST' $T/files/hello.txt) $(code --cacert "$TMP/rsa.crt" --resolve rsa.test:$TLSPORT:127.0.0.1 https://rsa.test:$TLSPORT/)"
 # keepalive_timeout 0: every response says Connection: close (a second server on the same port)
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 printf 'http { keepalive_timeout 0; access_log off; server { listen 127.0.0.1:%s; return 200 "ka\\n"; } }\n' $PORT > "$TMP/ka0.conf"

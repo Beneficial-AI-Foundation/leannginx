@@ -159,7 +159,7 @@ To install it, copy the binary somewhere on your `PATH`, for example
 | Regex | literals, `.`, `[…]`, `[^…]`, POSIX classes `[[:digit:]]`, `\d \w \s \D \W \S`, groups, `(?:…)`, `\|`, `* + ? {n} {n,} {n,m}`, `^`, `$` (also before a final newline, as in PCRE); `~*` folds ASCII case; unsupported escapes are refused |
 | Variables | `$uri`, `$document_uri`, `$request_uri`, `$args`, `$query_string`, `$is_args`, `$host`, `$server_name`, `$request_method`, `$remote_addr`, `$server_port`, `$scheme`, also as `${name}` |
 | HTTP | HTTP/1.0 and 1.1, keep-alive, pipelining, `Expect: 100-continue`, `HEAD`, absolute-form targets, `405` for non-GET on static files |
-| Static files | MIME types, `Last-Modified`, nginx-format `ETag`, `If-None-Match`, `If-Modified-Since`, single byte ranges (`206`/`416`, `If-Range`), streaming of large files |
+| Static files | MIME types, `Last-Modified` (never later than `Date`), nginx-format `ETag`, preconditions in RFC 9110 order (`If-Match`, `If-Unmodified-Since`, `If-None-Match`, `If-Modified-Since`, `If-Range`; dates in all three HTTP-date formats; `412`, `304` with the 200's `ETag` and `Vary`), single byte ranges for GET (`206`/`416`), streaming of large files |
 | Errors | nginx's built-in error pages; `error_page` internal redirects (keeping the status code); at most 10 internal redirects |
 | Proxy | `proxy_pass http://host[:port][/uri]` with DNS, nginx's URI replacement rule, hop-by-hop header removal, `502`/`504`; `proxy_set_header` (inherited as in nginx; an empty value removes the field; `$proxy_host`, `$proxy_port`, `$proxy_add_x_forwarded_for`, `$http_<name>` and the variables above; framing, connection, `Via` and `Max-Forwards` fields are refused); `Via` on upstream requests with loop detection (508), `Max-Forwards` for `OPTIONS`, `TRACE` refused (405), 1xx relayed to HTTP/1.1 clients |
 
@@ -260,7 +260,9 @@ except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compile
 - *Hosts and credentials:* the host a request is routed by contains host characters only
   (`hostName_chars`); a Basic-auth user name never contains `:` (`basicCreds_user_no_colon`);
   HTTP/1.0 without keep-alive and `Connection: close` end the connection (`keepAlive_cases`);
-  a 304 is sent only for a matching ETag or an exact `If-Modified-Since` (`notModified_iff`).
+  preconditions are evaluated exactly as RFC 9110 §13.2.2 orders them (`fileAnswer_rfc`, R37),
+  and every HTTP date the server writes reads back as its instant (`parseHttpDate_httpDate`);
+  on HTTPS, a `Host` that selects another server than the TLS name is 421 (R38).
 - *Reverse proxy:* the upstream gets the path that was routed, decoded once and re-encoded with
   only unreserved bytes, `/` and `%XX`, never a segment some servers read as `..` (`..;`, `\`)
   (`route_proxy_target`). nginx forwards the client's raw path, so `/admin/..%2Fapi/x` (routed as

@@ -100,7 +100,7 @@ A second review (30 November 2026) went through every function of the pure layer
 
 ## What it does
 
-It reads `nginx.conf` with `include`, `server`, `listen` (with `ssl`), `server_name` (exact and wildcard), `location` (`=`, `^~`, prefix, `~` and `~*` regex), `root`, `alias`, `index`, `autoindex`, `try_files`, `return`, `error_page`, `add_header`, `proxy_pass`, `ssl_certificate`/`ssl_certificate_key` (ECDSA or RSA, chosen per name by SNI), `gzip`/`gzip_types`/`gzip_comp_level`, and the usual variables (`$uri`, `$host`, `$args`, `$scheme`, …). It speaks HTTP/1.0 and 1.1 with keep-alive and pipelining, over TCP or TLS 1.3, supports conditional requests (`ETag`, `If-Modified-Since`) and byte ranges, and writes nginx's `combined` access log. `lnginx -t` tests a configuration with nginx-style error messages.
+It reads `nginx.conf` with `include`, `server`, `listen` (with `ssl`), `server_name` (exact and wildcard), `location` (`=`, `^~`, prefix, `~` and `~*` regex), `root`, `alias`, `index`, `autoindex`, `try_files`, `return`, `error_page`, `add_header`, `proxy_pass`, `ssl_certificate`/`ssl_certificate_key` (ECDSA or RSA, chosen per name by SNI), `gzip`/`gzip_types`/`gzip_comp_level`, and the usual variables (`$uri`, `$host`, `$args`, `$scheme`, …). It speaks HTTP/1.0 and 1.1 with keep-alive and pipelining, over TCP or TLS 1.3, supports conditional requests (`ETag`, `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`, `If-Range`, evaluated in RFC 9110's order) and byte ranges, and writes nginx's `combined` access log. `lnginx -t` tests a configuration with nginx-style error messages.
 
 ## What the code is made of
 

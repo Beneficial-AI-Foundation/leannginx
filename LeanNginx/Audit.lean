@@ -368,9 +368,6 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.keepAlive_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.keepAlive_cases
 
-/-- info: 'LeanNginx.Spec.notModified_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.notModified_iff
-
 /-- info: 'LeanNginx.Spec.resolveRange_in_file' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.resolveRange_in_file
 
@@ -770,17 +767,11 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.vector_mime' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_mime
 
-/-- info: 'LeanNginx.Spec.chosenRange_requires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.chosenRange_requires
-
 /-- info: 'LeanNginx.Spec.fileResponse_content_headers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.fileResponse_content_headers
 
 /-- info: 'LeanNginx.Spec.fileResponse_partial' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.fileResponse_partial
-
-/-- info: 'LeanNginx.Spec.fileResponse_304' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.fileResponse_304
 
 /-- info: 'LeanNginx.Spec.etag_chars' depends on axioms: [propext] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.etag_chars
@@ -889,6 +880,9 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Spec.gzipHeaders_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.gzipHeaders_spec
+
+/-- info: 'LeanNginx.Spec.weakEtag_weak' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.weakEtag_weak
 
 /-- info: 'LeanNginx.Spec.frame_ready' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.frame_ready

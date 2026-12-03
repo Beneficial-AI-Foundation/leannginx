@@ -36,3 +36,5 @@ import LeanNginx.Chunked
 import LeanNginx.Proofs.Chunked
 import LeanNginx.SpecChunked
 import LeanNginx.Proofs.FrameAgree
+import LeanNginx.SpecCond
+import LeanNginx.Proofs.Cond
