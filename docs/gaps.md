@@ -24,7 +24,7 @@ per request and wants the backend to close it. Its `Via` entry names the version
 
 Ranges are defined only for `GET`, so leannginx ignores `Range` on a `HEAD` and answers `200`
 with the full length. A `GET` with the same range gets `206` with the part's length. Another rule
-says a `HEAD` answer should carry the length the `GET` would send, so the two rules pull against
+says the `Content-Length` of a `HEAD` answer must be the one the `GET` would send, so the two rules pull against
 each other here; leannginx follows the first, and the proof about `HEAD` answers is stated only for
 requests without `Range`.
 
