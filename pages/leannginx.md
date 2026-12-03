@@ -5,7 +5,7 @@ leannginx reads nginx configuration files and serves web pages over HTTP and HTT
 ```stats
 {
   "items": [
-    { "value": "34", "label": "Requirements in the contract", "hint": "377 theorems checked by lake build; no sorry, no native_decide" },
+    { "value": "40", "label": "Requirements in the contract", "hint": "580 theorems checked by lake build; no sorry, no native_decide" },
     { "value": "~110", "label": "Lines of hand-written C", "hint": "one SO_REUSEPORT + socket-abort shim; the rest is Lean" },
     { "value": "110", "label": "End-to-end checks", "hint": "HTTP, HTTPS, gzip, regex, proxy, hostile requests and configurations" },
     { "value": "~9.7k", "label": "Requests per second", "hint": "keep-alive, 50 clients, laptop" }
@@ -58,7 +58,7 @@ And it is used like nginx: it reads the same configuration files, so the two can
 
 ## The contract
 
-The promises are collected in one short file, `LeanNginx/Requirements.lean`: 34 requirements that a person can read in an afternoon. Each is a plain sentence with its source (an RFC section, the nginx documentation, a CWE), followed by the exact Lean statement, written out in full and proved by the specification. On this page they are the top-level theorems `R1_request_head` … `R34_chunked_requests`. The file also says, just as plainly, what is **outside** the contract: the IO shell (sockets, timeouts, file reads, caches, TLS handshake), the file-system model (symlinks are followed), the two header values the shell chooses (`Date` and relayed upstream values), what the regex proofs do not reach, and features that `nginx -t` refuses instead of implementing.
+The promises are collected in one short file, `LeanNginx/Requirements.lean`: 40 requirements that a person can read in an afternoon. Each is a plain sentence with its source (an RFC section, the nginx documentation, a CWE), followed by the exact Lean statement, written out in full and proved by the specification. On this page they are the top-level theorems `R1_request_head` … `R40d_proxy_fields` (R40 is four theorems, R40a–R40d). The file also says, just as plainly, what is **outside** the contract: the IO shell (sockets, timeouts, file reads, caches, TLS handshake), the file-system model (symlinks are followed), the two header values the shell chooses (`Date` and relayed upstream values), what the regex proofs do not reach, and features that `nginx -t` refuses instead of implementing.
 
 | | Requirement |
 |---|---|
@@ -77,6 +77,12 @@ The promises are collected in one short file, `LeanNginx/Requirements.lean`: 34 
 | R32 | Error answers keep `Allow` and `WWW-Authenticate` through `error_page`; log lines cannot be forged |
 | R33 | A `Location` comes only from `return` or the directory slash, and never points to `//another-host` |
 | R34 | Chunked request bodies end exactly where the RFC 9112 grammar says (strict decoder, sound and complete); body limit enforced throughout; forwarded upstream with `Content-Length` |
+| R35 | Proxy manners: no forwarding loops (`Via`, 508; `nginx -t` refuses a `proxy_pass` to the server itself), `Max-Forwards` for `OPTIONS`, `TRACE` never proxied, 1xx relayed to HTTP/1.1 clients only |
+| R36 | `proxy_set_header`: an empty value removes the field, any other value replaces the client's exactly once; the upstream head stays unambiguous |
+| R37 | Preconditions evaluated exactly in RFC 9110 §13.2.2's order; a 304 carries what its 200 would |
+| R38 | 421 when the TLS certificate's server is not the `Host`'s (or `https://` without TLS); `Last-Modified` never in the future; 205 without content; `Range` only for GET; 414 for a too-long request line |
+| R39 | `allow`/`deny`: the first matching rule decides; a refused client gets 403 before `auth_basic` and no content of that location |
+| R40a–R40d | RFC 9110/9112 MUSTs of the pure layer: accepted target forms, field limits and trimming, well-formed generated heads, and a proxy that forwards and relays other fields unchanged and in order |
 
 Writing the contract down was itself a review, and it found five real bugs, now fixed and each covered by a new theorem: a CR/LF injection into proxied request lines through a `try_files` fallback query; regex anchors applied to a whole alternation (`^/private|\.bak` missed `/x/file.bak`, so a `deny` location written that way served the file); `$server_name` taken from the client's `Host` (an open redirect through the usual `return 301 https://$server_name$request_uri`); `return 204 "x"` sending a body and a 416 without `Content-Length` (keep-alive clients read the next response from the wrong place); and the first instead of the longest wildcard `server_name` winning.
 
@@ -153,7 +159,7 @@ Verification is what made one of the optimisations safe. LeanTLS's Poly1305 now 
 - **The Lean kernel**, which checks the proofs.
 - **The Lean compiler, the C compiler, the runtime and libuv** (under `Std.Async`).
 - **lean-zip's `bv_decide` proofs**, which trust Lean's compiled proof checker; only the gzip theorem depends on them, and the axiom audit enforces that.
-- **`Main.lean` and the TLS connection loop**, which are not specified. `scripts/smoke.sh` checks them end to end with 129 checks, including hostile requests, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2 client being refused, gzip, regex locations and 500 parallel downloads.
+- **`Main.lean` and the TLS connection loop**, which are not specified. `scripts/smoke.sh` checks them end to end with 195 checks, including hostile requests, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2 client being refused, gzip, regex locations and 500 parallel downloads.
 - **Side channels.** LeanTLS's arithmetic is not constant-time.
 - **The file system.** Symbolic links are followed, as in nginx's default.
 

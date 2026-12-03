@@ -7,8 +7,8 @@ import LeanNginx.Proofs.Wire
 /-!
 # leannginx specification
 
-The contract a reader should start with is `LeanNginx/Requirements.lean`: 26 requirements, each
-restated in full and proved by theorems of this file. This file is the specification behind it,
+The contract a reader should start with is `LeanNginx/Requirements.lean`: 40 requirements (R1–R40), each
+restated in full and proved by theorems of this file and the other `Spec*.lean` files. This file is the specification behind it,
 and the test suite of the pure core: every behaviour we rely on there is a theorem here, checked
 by `lake build`; there are no runtime unit tests. Section headers name the nginx feature and,
 where there is one, the script in nginx's own Perl test suite (nginx-tests) that covers it.

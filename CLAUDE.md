@@ -36,7 +36,7 @@
   runtime modules (`Serve`, `Proxy`), never a spec, so `lake build lnginx` builds no proofs.
 - `Main.handle` runs `serveRequest` once (`runServe` answers its `stat` questions) and sends the
   `Final` it returns; `connLoop` asks `frame` where a request ends; the proxy builds its heads with
-  `upstreamHead`/`clientFields` and never writes a second response once a head was sent.
+  `proxyPlan`/`proxyHead`/`clientFields` and never writes a second response once a head was sent.
 - Routing is a stat program (`Step`): `route` asks `stat` questions and `Main.runStep` answers
   them. `try_files` serves a hit only if its path selects the current location; otherwise it is an
   internal redirect (`routeAuth_file_authorized`). Keep it that way: serving another location's
@@ -62,7 +62,7 @@
   the new binary (exit 137, stale code signature).
 
 ## Specs, not tests
-- `LeanNginx/Requirements.lean` is the contract: 34 requirements (R1–R34; keep the numbers
+- `LeanNginx/Requirements.lean` is the contract: 40 requirements (R1–R40, R40 as R40a–R40d; keep the numbers
   stable, strengthen in place, add new ones at the end), each a plain sentence with its source
   (RFC section, nginx docs, CWE) and a Lean statement written out in full (no `Spec.` names in it;
   terms go in the module doc's vocabulary), proved by citing theorems of the `Spec*.lean` files.
@@ -72,7 +72,7 @@
 - No runtime unit tests. The `Spec*.lean` files are the test suite; sections name the nginx
   feature and the nginx-tests script it corresponds to.
 - New or changed behaviour gets a spec (docstring saying what it guarantees). Then run
-  `./audit.sh`: it regenerates `LeanNginx/Audit.lean` (requirements and specs; 377 theorems as of
+  `./audit.sh`: it regenerates `LeanNginx/Audit.lean` (requirements and specs; 580 theorems as of
   2026-12-03) and fails on any axiom other than `propext`, `Classical.choice`, `Quot.sound`.
 - `docs/function-audit.md` records the per-function coverage audit (HAS / TRANSITIVE / WORTH /
   SKIP); update its tables when a function gains or loses a spec.
@@ -90,4 +90,4 @@
 - The audit allows lean-zip's `bv_decide` axioms only for `gzip_roundtrip` (`BV_DECIDE_OK` in
   `scripts/gen_audit.py`).
 - `Except` gets `DecidableEq` via `deriving instance` at the top of `Spec.lean`.
-- `scripts/smoke.sh` has 129 checks; behaviour fixes get a live check or a `-t` refusal check.
+- `scripts/smoke.sh` has 195 checks; behaviour fixes get a live check or a `-t` refusal check.

@@ -58,7 +58,7 @@ of MUST, MUST NOT, REQUIRED, SHALL or SHALL NOT outside the BCP 14 boilerplate p
 one statement (a sentence with two keywords counts twice). REQUIRED, SHALL and SHALL NOT occur in
 neither RFC outside that paragraph. SHOULD and SHOULD NOT are counted but not classified. Each
 MUST-level statement was classified by hand against the code (commit c0f1d41, updated for
-issue #8): **proved** means a requirement in `Requirements.lean` (R1–R33) or a theorem in
+issue #8): **proved** means a requirement in `Requirements.lean` (R1–R40) or a theorem in
 `Spec*.lean` states it for all inputs (a concrete vector counts only for a detail such as a status
 code, next to a general theorem); **implemented** means the code does it but no theorem states it,
 including everything done only by the IO shell (`Main.lean`: closing connections, timeouts,
