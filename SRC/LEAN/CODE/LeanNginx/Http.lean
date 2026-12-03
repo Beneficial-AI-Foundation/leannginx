@@ -1,0 +1,253 @@
+import CODE.LeanNginx.Uri
+/-!
+# HTTP/1.x request heads (RFC 9112)
+
+`parseRequest` turns the bytes before the blank line into a `Request` or an HTTP status code
+to answer with (400, 411, 414, 505). It is deliberately strict where laxness causes
+request smuggling or header injection:
+
+* field names must be tokens (so `Name :` and obs-folded lines are rejected),
+* field values contain no NUL, CR, LF or other controls except HTAB,
+* `Transfer-Encoding` is never accepted (411), so a body is framed only by `Content-Length`,
+  and every `Content-Length` value must agree,
+* HTTP/1.1 needs a `Host` field; it is taken from the absolute-form target or the `Host` header.
+
+The first three are stated for all inputs in `Spec.lean`; the Host rules are pinned by vectors
+(`vector_host_required`, `vector_bad_host`), and `hostName` strips a port and repairs a bracket
+rather than fully validating the `uri-host` grammar.
+-/
+namespace LeanNginx
+
+/-- RFC 9110 field-value bytes: VCHAR, obs-text, SP, HTAB (no NUL/CR/LF/DEL/controls). -/
+def fieldByteOk (c : UInt8) : Bool := c == 9 || (32 ≤ c && c != 127)
+def validValue (v : Bytes) : Bool := v.all fieldByteOk
+
+def stripCR (l : Bytes) : Bytes := if l.getLast? == some 13 then l.dropLast else l
+
+/-- Lines of a head; LF or CRLF terminated. -/
+def headLines (head : Bytes) : List Bytes := (splitOnByte 10 head).map stripCR
+
+/-- `name: value` with the name lower-cased and the value trimmed. -/
+def parseField (l : Bytes) : Option (Bytes × Bytes) :=
+  match splitFirst 58 l with
+  | (_, none) => none
+  | (n, some v) =>
+    let v := trimWS v
+    if isToken n && validValue v then some (lowerB n, v) else none
+
+def parseFields : List Bytes → Option (List (Bytes × Bytes))
+  | [] => some []
+  | l :: ls => do
+    let f ← parseField l
+    let fs ← parseFields ls
+    pure (f :: fs)
+
+def headerVals (hs : List (Bytes × Bytes)) (name : Bytes) : List Bytes :=
+  hs.filterMap fun (n, v) => if n == name then some v else none
+
+def header? (hs : List (Bytes × Bytes)) (name : Bytes) : Option Bytes :=
+  (headerVals hs name).head?
+
+/-- Request fields that may occur at most once. nginx answers 400 ("client sent duplicate header
+line") for a second `Host`, `Authorization`, `If-Modified-Since`, `If-Unmodified-Since`,
+`If-Match`, `If-None-Match`, `If-Range` or `Expect` (`ngx_http_process_unique_header_line`).
+Two `Authorization` or `If-None-Match` fields would otherwise let the server and a front proxy
+read different values. -/
+def singletonFields : List Bytes :=
+  [b!"host", b!"authorization", b!"if-modified-since", b!"if-unmodified-since", b!"if-match",
+   b!"if-none-match", b!"if-range", b!"expect"]
+
+/-- No field of `singletonFields` occurs twice. -/
+def singletonsOk (hs : List (Bytes × Bytes)) : Bool :=
+  singletonFields.all fun n => (headerVals hs n).length ≤ 1
+
+/-- Host characters we accept (letters, digits, `-`, `.`, `_`, and `:`/`[`/`]` for IPv6). -/
+def hostByteOk (c : UInt8) : Bool := isAlpha c || isDigit c || b!"-._:[]".contains c
+
+/-- Does `..` occur in `b`? -/
+def hasDotDot : Bytes → Bool
+  | 46 :: 46 :: _ => true
+  | _ :: rest => hasDotDot rest
+  | [] => false
+
+/-- A reg-name byte (RFC 3986 §3.2.2, the DNS subset nginx accepts): letter, digit, `-`, `.`, `_`. -/
+def regNameByte (c : UInt8) : Bool := isAlpha c || isDigit c || c == 45 || c == 46 || c == 95
+
+/-- A byte inside an IPv6 literal's brackets: hex digit, `:` or `.` (embedded IPv4). -/
+def v6Byte (c : UInt8) : Bool :=
+  isDigit c || (97 ≤ c && c ≤ 102) || (65 ≤ c && c ≤ 70) || c == 58 || c == 46
+
+/-- A port: one to five decimal digits (RFC 3986 §3.2.3). -/
+def portOk (p : Bytes) : Bool := !p.isEmpty && p.length ≤ 5 && p.all isDigit
+
+/-- The shape of a `Host` value (RFC 9110 §7.2, RFC 3986 §3.2): `[v6]` or a reg-name, optionally
+followed by `:port`. A `:`, `[` or `]` anywhere else, a non-numeric port, or brackets that do not
+wrap an IPv6 literal make the request 400 instead of being rewritten (issue #8). -/
+def hostShape (h : Bytes) : Bool :=
+  match h with
+  | 91 :: rest =>
+    match splitFirst 93 rest with
+    | (v6, some after) =>
+      !v6.isEmpty && v6.all v6Byte &&
+        (match after with
+         | [] => true
+         | 58 :: p => portOk p
+         | _ => false)
+    | (_, none) => false
+  | _ =>
+    match splitFirst 58 h with
+    | (name, none) => !name.isEmpty && name.all regNameByte
+    | (name, some p) => !name.isEmpty && name.all regNameByte && portOk p
+
+def hostOk (h : Bytes) : Bool :=
+  !h.isEmpty && h.all hostByteOk && !hasDotDot h && h.head? != some 46 && hostShape h
+
+/-- Drop a `:port` suffix (not for bracketed IPv6 literals' inner colons) and one trailing dot. -/
+def hostName (h : Bytes) : Bytes :=
+  let h := lowerB h
+  let noPort :=
+    if h.head? == some 91 then (splitFirst 93 h).1 ++ [93]  -- "[v6]:port" → "[v6]"
+    else (splitFirst 58 h).1
+  if noPort.getLast? == some 46 then noPort.dropLast else noPort
+
+structure Request where
+  method : Bytes
+  /-- The request target as sent, absolute form included (`Request.originTarget` is nginx's
+  `$request_uri`). -/
+  target : Bytes
+  /-- Path part of the target (still percent-encoded). -/
+  path : Bytes
+  query : Option Bytes
+  /-- HTTP/1.`minor` (0 or 1). -/
+  minor : Nat
+  /-- Header fields, names lower-cased, in arrival order. -/
+  headers : List (Bytes × Bytes)
+  /-- Validated, lower-cased host without port (from the target or the `Host` header). -/
+  host : Option Bytes
+  contentLength : Nat
+  deriving Repr, Inhabited, DecidableEq
+
+/-- `HTTP/1.0` → 0, `HTTP/1.1` → 1; `HTTP/1.2` … `HTTP/1.9` are handled as 1.1 (RFC 9110 §2.5: a
+server SHOULD treat a higher minor version of a major version it implements as the highest minor
+it supports; nginx accepts them too); other versions are 505, garbage is 400. -/
+def parseVersion : Bytes → Except Nat Nat
+  | [72, 84, 84, 80, 47, a, 46, b] =>
+    if a == 49 && b == 48 then .ok 0
+    else if a == 49 && isDigit b then .ok 1
+    else if isDigit a && isDigit b then .error 505
+    else .error 400
+  | _ => .error 400
+
+def maxTarget : Nat := 8192
+
+/-- Origin-form `/p?q`, or absolute-form `http://host/p?q` (its host overrides `Host`). -/
+def parseTarget (t : Bytes) : Except Nat (Option Bytes × Bytes × Option Bytes) :=
+  if t.length > maxTarget then .error 414
+  else if !t.all targetByteOk then .error 400
+  else match t with
+    | 47 :: _ => let (p, q) := splitTarget t; .ok (none, p, q)
+    | _ =>
+      if isPrefixB b!"http://" (lowerB t) then
+        let rest := t.drop 7
+        let (auth, path?) := splitFirst 47 rest
+        let (p, q) := splitTarget (47 :: path?.getD [])
+        if hostOk auth then .ok (some (hostName auth), p, q) else .error 400
+      else .error 400
+
+def parseContentLength (hs : List (Bytes × Bytes)) : Except Nat Nat :=
+  match headerVals hs b!"content-length" with
+  | [] => .ok 0
+  | v :: vs =>
+    match parseNat? v with
+    | none => .error 400
+    | some n => if vs.all (· == v) then .ok n else .error 400
+
+def parseHost (minor : Nat) (fromTarget : Option Bytes) (hs : List (Bytes × Bytes)) :
+    Except Nat (Option Bytes) :=
+  match headerVals hs b!"host" with
+  | [] => if minor == 1 then .error 400 else .ok fromTarget  -- RFC 9112 §3.2: 1.1 MUST carry a Host field
+  | [h] =>
+    if !hostOk h then .error 400
+    else .ok (fromTarget <|> some (hostName h))
+  | _ => .error 400
+
+/-- Host values we can carry around: non-empty, host characters only. -/
+def hostOk' : Option Bytes → Bool
+  | none => true
+  | some h => !h.isEmpty && h.all hostByteOk
+
+/-- Parse a request head (everything before the empty line). Errors are HTTP status codes.
+Written as explicit matches (no `do`) so that the specs can follow every branch. -/
+def parseRequest (head : Bytes) : Except Nat Request :=
+  match headLines head with
+  | [] => .error 400
+  | line :: rest =>
+    match splitOnByte 32 line with
+    | [m, t, v] =>
+      if !isToken m then .error 400 else
+      match parseVersion v with
+      | .error e => .error e
+      | .ok minor =>
+      match parseTarget t with
+      | .error e => .error e
+      | .ok (thost, path, query) =>
+      match parseFields rest with
+      | none => .error 400
+      | some fields =>
+      if !(headerVals fields b!"transfer-encoding").isEmpty then .error 411 else
+      if !singletonsOk fields then .error 400 else
+      match parseContentLength fields with
+      | .error e => .error e
+      | .ok cl =>
+      match parseHost minor thost fields with
+      | .error e => .error e
+      | .ok host =>
+      if hostOk' host then
+        .ok { method := m, target := t, path, query, minor, headers := fields, host,
+              contentLength := cl }
+      else .error 400
+    | _ => .error 400
+
+/-- nginx's `$request_uri`: the path and query as received, in origin form. For an origin-form
+target this is the target itself; for an absolute-form target (`GET http://host/x?y`) the
+scheme and authority are dropped (`/x?y`), so `$request_uri` always starts with `/` and can never
+name another host in a `Location` header. -/
+def Request.originTarget (r : Request) : Bytes :=
+  match r.query with
+  | some q => r.path ++ 63 :: q
+  | none => r.path
+
+/-- Whether an interim `100 Continue` should be sent: only to an HTTP/1.1 client that asked for
+it with `Expect: 100-continue`. RFC 9110 §10.1.1 / RFC 9112 §9.3: a server MUST NOT send 100 to an
+HTTP/1.0 client. The IO shell additionally sends it only while the body is still pending. -/
+def Request.wants100Continue (r : Request) : Bool :=
+  r.minor == 1 && (header? r.headers b!"expect").map lowerB == some b!"100-continue"
+
+/-- Should the connection stay open after this request? (RFC 9112 §9.3) -/
+def Request.keepAlive (r : Request) : Bool :=
+  let conn := (headerVals r.headers b!"connection").map lowerB
+  let has (tok : Bytes) := conn.any fun v => (splitOnByte 44 v).any (trimWS · == tok)
+  if r.minor == 1 then !has b!"close" else has b!"keep-alive"
+
+/-- If a head ends at the line feed at `i` (followed by LF, or by CR LF), where the body starts. -/
+def headEndAt (b : ByteArray) (i : Nat) : Option Nat :=
+  if b.get! i == 10 then
+    if i + 1 < b.size && b.get! (i + 1) == 10 then some (i + 2)
+    else if i + 2 < b.size && b.get! (i + 1) == 13 && b.get! (i + 2) == 10 then some (i + 3)
+    else none
+  else none
+
+/-- The first `i ≥ start` where a head ends. -/
+def findHeadEndFrom (b : ByteArray) (i : Nat) : Option (Nat × Nat) :=
+  if i < b.size then
+    match headEndAt b i with
+    | some e => some (i, e)
+    | none => findHeadEndFrom b (i + 1)
+  else none
+termination_by b.size - i
+
+/-- Where the head ends in a receive buffer: `(headLen, bodyStart)`, at the first empty line
+(CRLFCRLF, LFLF or LFCRLF). Spec: `findHeadEnd_first`. -/
+def findHeadEnd (b : ByteArray) : Option (Nat × Nat) := findHeadEndFrom b 0
+
+end LeanNginx
