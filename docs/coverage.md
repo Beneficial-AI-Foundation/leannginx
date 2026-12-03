@@ -44,40 +44,44 @@ Source: <https://nginx.org/en/docs/dirindex.html> (1009 entries; 765 in HTTP and
 
 | Status | HTTP + core entries |
 |---|---:|
-| proved (a requirement or spec theorem states its effect) | 16 |
+| proved (a requirement or spec theorem states its effect) | 19 |
 | partly proved (inheritance or part of the effect) | 10 |
 | implemented, not proved (IO shell) | 8 |
 | accepted, no effect (tuning knobs) | 56 |
-| refused for security (`nginx -t` fails, R28) | 32 |
+| refused for security (`nginx -t` fails, R28) | 29 |
 | not implemented (`nginx -t` fails, R28) | 643 |
 
-About **2% of the directives are proved and about 4.5% are implemented** in some form. Counting
+About **2.5% of the directives are proved and about 5% are implemented** in some form. Counting
 directives undervalues the core: `location`, `root`, `alias`, `try_files`, `proxy_pass`,
-`auth_basic`, `return` and `error_page`, which most static and reverse-proxy configurations
-consist of, are among the proved ones. R28 (closed world) also proves that nothing is silently
-ignored: every directive is implemented, on a short no-effect list, or refused.
+`proxy_set_header`, `auth_basic`, `allow`/`deny`, `return` and `error_page`, which most static and
+reverse-proxy configurations consist of, are among the proved ones. R28 (closed world) also proves
+that nothing is silently ignored: every directive is implemented, on a short no-effect list, or
+refused.
 
 Large areas not implemented: FastCGI/uwsgi/SCGI/gRPC, upstream load balancing, caching
-(`proxy_cache*`), `rewrite`/`if`/`set`/`map`, access control (`allow`/`deny`, `limit_*`,
-`auth_request`), HTTP/2 and HTTP/3, SSI and body filters, `stream` and `mail`.
+(`proxy_cache*`), `rewrite`/`if`/`set`/`map`, rate limits and other access control (`limit_*`,
+`auth_request`, `satisfy`), HTTP/2 and HTTP/3, SSI and body filters, `stream` and `mail`.
 
 ## RFC 9110 and RFC 9112
 
 289 MUST-level statements (MUST and MUST NOT; the RFCs use no REQUIRED or SHALL outside the
-boilerplate). 129 bind roles leannginx does not play (user agent, cache, forward proxy, tunnel,
-CONNECT, PUT) or spec authors. Of the 160 that apply to an origin server and reverse proxy:
+boilerplate). 121 bind roles leannginx does not play (user agent, cache, forward proxy, tunnel,
+CONNECT, PUT) or spec authors. Of the 168 that apply to an origin server and reverse proxy (8 more
+than before: the `If-Match`/`If-Unmodified-Since` rules apply now that they are implemented):
 
 | Status | RFC 9110 | RFC 9112 | Both |
 |---|---:|---:|---:|
-| proved | 29 | 19 | 48 (30%) |
-| implemented, not proved | 62 | 24 | 86 (54%) |
-| not implemented (incl. partial) | 19 | 7 | 26 (16%) |
+| proved | 81 | 35 | 116 (69%) |
+| implemented, not proved | 37 | 14 | 51 (30%) |
+| not implemented (incl. partial) | 0 | 1 | 1 (1%) |
 
-[`gaps.md`](gaps.md) explains the 26 in plain words, grouped by what they affect. The largest
-gaps: chunked request bodies (refused with 411), If-Match/If-Unmodified-Since, the
-`https` authority check against the certificate (RFC 9110 §7.4), `Via`/`Max-Forwards` and loop
-protection on the proxy. The classification was made with an AI assistant and is one reading of
-the RFCs; see [`rfc-coverage.md`](rfc-coverage.md) for every statement and its evidence.
+The one rule not followed is that the proxy talks HTTP/1.0 to its backend (nginx's default too).
+[`gaps.md`](gaps.md) explains it, and the places where a rule is followed only in part, in plain
+words. Most of the "implemented, not proved" rules need a model of the connection loop and the
+socket code (`Main.lean`), which is not specified; their notes in
+[`rfc-musts.csv`](rfc-musts.csv) say so. The classification was made with an AI assistant and is
+one reading of the RFCs; see [`rfc-coverage.md`](rfc-coverage.md) for every statement and its
+evidence.
 
 ## Regenerating
 

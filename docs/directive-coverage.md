@@ -25,13 +25,13 @@ What the statuses mean:
 
 | Scope | entries | proved | partly proved | implemented, not proved | accepted, no effect | refused (security) | not implemented |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| HTTP and core modules | 765 | 16 | 10 | 8 | 56 | 32 | 643 |
+| HTTP and core modules | 765 | 19 | 10 | 8 | 56 | 29 | 643 |
 
 Out of scope: 244 more entries in `stream`, `mail` and other non-HTTP modules (all refused).
 
-Of the 765 HTTP and core directive entries (open-source and commercial modules alike), 16 are proved
-(2.1%), 26 proved or partly proved (3.4%), and
-34 implemented in some form (4.4%). Counting by directive is a coarse
+Of the 765 HTTP and core directive entries (open-source and commercial modules alike), 19 are proved
+(2.5%), 29 proved or partly proved (3.8%), and
+37 implemented in some form (4.8%). Counting by directive is a coarse
 measure: `location` or `proxy_pass` is worth far more than `gzip_vary`.
 
 ## By module (HTTP and core)
@@ -42,7 +42,8 @@ measure: `location` or `proxy_pass` is worth far more than `gzip_vary`.
 | [ngx_http_ssl_module](https://nginx.org/en/docs/http/ngx_http_ssl_module.html) | 33 | 0 | 2 | 0 | 13 | 4 | 14 |
 | [ngx_core_module](https://nginx.org/en/docs/ngx_core_module.html) | 31 | 0 | 0 | 5 | 7 | 1 | 18 |
 | [ngx_http_gzip_module](https://nginx.org/en/docs/http/ngx_http_gzip_module.html) | 9 | 1 | 4 | 0 | 4 | 0 | 0 |
-| [ngx_http_proxy_module](https://nginx.org/en/docs/http/ngx_http_proxy_module.html) | 77 | 1 | 0 | 0 | 6 | 4 | 66 |
+| [ngx_http_proxy_module](https://nginx.org/en/docs/http/ngx_http_proxy_module.html) | 77 | 2 | 0 | 0 | 6 | 3 | 66 |
+| [ngx_http_access_module](https://nginx.org/en/docs/http/ngx_http_access_module.html) | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
 | [ngx_http_auth_basic_module](https://nginx.org/en/docs/http/ngx_http_auth_basic_module.html) | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
 | [ngx_http_headers_module](https://nginx.org/en/docs/http/ngx_http_headers_module.html) | 5 | 1 | 0 | 0 | 1 | 1 | 2 |
 | [ngx_http_log_module](https://nginx.org/en/docs/http/ngx_http_log_module.html) | 3 | 0 | 1 | 0 | 1 | 0 | 1 |
@@ -54,7 +55,6 @@ measure: `location` or `proxy_pass` is worth far more than `gzip_vary`.
 | [ngx_http_oidc_module](https://nginx.org/en/docs/http/ngx_http_oidc_module.html) | 21 | 0 | 0 | 0 | 1 | 1 | 19 |
 | [ngx_http_rewrite_module](https://nginx.org/en/docs/http/ngx_http_rewrite_module.html) | 7 | 1 | 0 | 0 | 0 | 3 | 3 |
 | [ngx_http_v2_module](https://nginx.org/en/docs/http/ngx_http_v2_module.html) | 13 | 0 | 0 | 0 | 1 | 0 | 12 |
-| [ngx_http_access_module](https://nginx.org/en/docs/http/ngx_http_access_module.html) | 2 | 0 | 0 | 0 | 0 | 2 | 0 |
 | [ngx_http_addition_module](https://nginx.org/en/docs/http/ngx_http_addition_module.html) | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
 | [ngx_http_api_module](https://nginx.org/en/docs/http/ngx_http_api_module.html) | 2 | 0 | 0 | 0 | 0 | 0 | 2 |
 | [ngx_http_auth_jwt_module](https://nginx.org/en/docs/http/ngx_http_auth_jwt_module.html) | 9 | 0 | 0 | 0 | 0 | 1 | 8 |
@@ -112,15 +112,18 @@ measure: `location` or `proxy_pass` is worth far more than `gzip_vary`.
 |---|---|---|---|
 | `add_header` | ngx_http_headers_module | proved | R18, R28; `effective_addHeaders_whole` (inherited whole, as nginx) |
 | `alias` | ngx_http_core_module | proved | R7, R10, R29 |
+| `allow` | ngx_http_access_module | proved | R39 (first match wins; IPv4/IPv6 CIDR, `unix:`, `all`; client = TCP peer, no real_ip) |
 | `auth_basic` | ngx_http_auth_basic_module | proved | R14, R15, R27, R29 |
 | `auth_basic_user_file` | ngx_http_auth_basic_module | proved | R16 |
 | `autoindex` | ngx_http_autoindex_module | proved | R11, R23 |
+| `deny` | ngx_http_access_module | proved | R39 (403 before auth_basic, also across internal redirects) |
 | `error_page` | ngx_http_core_module | proved | R13, R28, R29, R32 |
 | `gzip` | ngx_http_gzip_module | proved | R22 |
 | `http` | ngx_http_core_module | proved | R27 (exactly one http block) |
 | `index` | ngx_http_index_module | proved | R13, R29 |
 | `location` | ngx_http_core_module | proved | R4, R5, R6, R27 (no nested locations; regex captures unsupported) |
-| `proxy_pass` | ngx_http_proxy_module | proved | R17, R31 (connect/read timeouts in the unverified shell) |
+| `proxy_pass` | ngx_http_proxy_module | proved | R17, R31, R35 (connect/read timeouts in the unverified shell) |
+| `proxy_set_header` | ngx_http_proxy_module | proved | R36, R31; inherited whole as nginx (`Settings.merge`); an empty value removes the field |
 | `return` | ngx_http_rewrite_module | proved | R19, R33 |
 | `root` | ngx_http_core_module | proved | R7, R8, R9, R29 |
 | `server` | ngx_http_core_module | proved | R24, R27 |
@@ -203,7 +206,7 @@ measure: `location` or `proxy_pass` is worth far more than `gzip_vary`.
 
 ## Refused for security
 
-`add_trailer`, `allow`, `auth_jwt`, `auth_request`, `deny`, `disable_symlinks`, `geo`, `if`, `internal`, `limit_conn`, `limit_except`, `limit_rate`, `limit_req`, `map`, `proxy_hide_header`, `proxy_pass_header`, `proxy_set_header`, `proxy_ssl_verify`, `real_ip_header`, `rewrite`, `satisfy`, `secure_link`, `set`, `set_real_ip_from`, `ssl_client_certificate`, `ssl_crl`, `ssl_verify_client`, `ssl_verify_depth`, `upstream`, `user`, `valid_referers`
+`add_trailer`, `auth_jwt`, `auth_request`, `disable_symlinks`, `geo`, `if`, `internal`, `limit_conn`, `limit_except`, `limit_rate`, `limit_req`, `map`, `proxy_hide_header`, `proxy_pass_header`, `proxy_ssl_verify`, `real_ip_header`, `rewrite`, `satisfy`, `secure_link`, `set`, `set_real_ip_from`, `ssl_client_certificate`, `ssl_crl`, `ssl_verify_client`, `ssl_verify_depth`, `upstream`, `user`, `valid_referers`
 
 ## Not implemented (HTTP and core modules)
 
