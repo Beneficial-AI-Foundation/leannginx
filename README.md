@@ -46,6 +46,7 @@ rather than implemented).
 | R31 | Proxy heads are unambiguous both ways: one `Host`, one `Content-Length`, no hop-by-hop fields, no 1xx relayed, chunked bodies decoded exactly, counted bodies relayed exactly |
 | R32 | Error answers keep `Allow`/`WWW-Authenticate` through `error_page`; access and error log lines cannot be forged |
 | R33 | A `Location` comes only from `return` or the directory slash redirect, and is never `//other-host` |
+| R40a–R40d | RFC 9110/9112 MUSTs of the pure layer: only origin-form and `http://` targets with a host; heads over 32 KiB refused (431); field values trimmed; empty list elements ignored; upstream heads with whitespace before a colon or obs-fold refused (502); generated heads well-formed (`HTTP/1.1`, no whitespace before colons, HEAD = GET head, no `Content-Length` on 304, no duplicate fields in file answers, `Basic realm` a valid quoted-string); the proxy forwards and relays other fields unchanged and in order, sends `HTTP/1.0`, `Connection: close` and an origin-form target |
 
 Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
 CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors

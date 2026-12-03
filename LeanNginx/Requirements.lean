@@ -2,6 +2,7 @@ import LeanNginx.SpecConfig
 import LeanNginx.SpecCore
 import LeanNginx.SpecServe
 import LeanNginx.SpecAuthRegex
+import LeanNginx.SpecRfc
 /-!
 # leannginx: the requirements
 
@@ -52,6 +53,10 @@ top-level `|` alternatives. `startAnchored`/`endAnchored`/`altBody` – an alter
 *Responses.* `bodyless code` – 1xx, 204 or 304: statuses whose responses never carry content.
 `aeItems hs`/`aeRefused ps` – the `Accept-Encoding` codings with their parameters, and whether
 the parameters say `q=0`. `wildScore h s` – the length of `s`'s longest wildcard name matching `h`.
+`isWS c` – a space or tab. `joinWith [44] es` – the list value `e₁,e₂,…,eₙ` (comma-separated).
+`qsBody b` – `b` is a valid inside of an RFC 9110 quoted-string (`qdtext` and quoted-pairs only);
+`qsUnescape b` – what a recipient reads from it. `realmQuoted r` – the `auth_basic` realm as sent
+between the quotes of the challenge. `addHeaderCodes` – the statuses `add_header` applies to.
 
 *Configuration.* `httpDirs`, `serverDirs b`, `locDirs b` – the `http`, `server`, `location`
 directives of a block, in text order. `authOf b` – the `auth_basic` value written in block `b`
@@ -911,5 +916,183 @@ theorem R33_redirects :
         .final (.simple code b!"text/html" body ((b!"Location", loc) :: hs))) :=
   ⟨fun h sv req v np o c loc hr => Spec.route_redirect_origin h sv req v np o c loc hr,
     Spec.hopOf_redirect_location⟩
+
+/-! ## RFC 9110 / RFC 9112 MUSTs decided by the pure layer -/
+
+/-- **R40a. Only origin-form and `http://` targets are accepted, and an `http` URI must name a
+host.** Every accepted request's target starts with `/`, or is an `http://` URI whose authority is
+non-empty and shaped like a host with an optional port, and that authority is the request's host
+(the `Host` field is then ignored). An `https://` target is never accepted, nor is
+authority-form, asterisk-form or another scheme.
+Not covered: whether an `http://` authority names this server (it is routed by `server_name`
+like a `Host`).
+Source: RFC 9110 §4.2.1, §4.2.2, §7.1; RFC 9112 §3.2. -/
+theorem R40a_request_targets :
+    ∀ (head : Bytes) (r : Request), parseRequest head = .ok r →
+      (r.target.head? = some 47 ∨
+        (isPrefixB b!"http://" (lowerB r.target) = true ∧
+          (splitFirst 47 (r.target.drop 7)).1 ≠ [] ∧
+          hostOk (splitFirst 47 (r.target.drop 7)).1 = true ∧
+          r.host = some (hostName (splitFirst 47 (r.target.drop 7)).1))) ∧
+      isPrefixB b!"https://" (lowerB r.target) = false :=
+  fun head r h => Spec.parseRequest_target_forms head r h
+
+/-- **R40b. Received fields are parsed as RFC 9110 says.** A request head is never processed
+beyond `maxHead` (32 KiB): the server stops waiting for a head once it holds more without one,
+every head it parses ends within it, and the answer to a longer one is 431. Every stored field
+value, in a request or an upstream response, is trimmed of surrounding spaces and tabs. A list
+value `e₁,…,eₙ` (`joinWith [44] es`) is read as exactly its elements with their OWS trimmed, and
+replacing it by any list with the same non-blank elements in the same order (empty elements added
+or removed anywhere) changes neither keep-alive (`Connection`) nor gzip (`Accept-Encoding`). An
+upstream response head with a space or tab before a field's colon, or an obs-folded line, is
+refused (502) instead of being forwarded.
+Not covered: list fields other than `Connection` and `Accept-Encoding`.
+Source: RFC 9110 §5.4, §5.5, §5.6.1.2; RFC 9112 §5.1, §5.2. -/
+theorem R40b_received_fields :
+    (∀ buf k mb,
+      (∀ s, frame buf k mb = .needHead s → buf.size ≤ maxHead) ∧
+      (∀ req hs he bs be, frame buf k mb = .ready req hs he bs be → he ≤ maxHead) ∧
+      (∀ code hs he, frame buf k mb = .bad code hs he → he ≤ maxHead) ∧
+      Frame.tooLarge.rejectCode = some 431) ∧
+    (∀ head r, parseRequest head = .ok r → ∀ f ∈ r.headers,
+      (∀ c, f.2.head? = some c → isWS c = false) ∧ (∀ c, f.2.getLast? = some c → isWS c = false)) ∧
+    (∀ head code hs, parseUpstreamHead head = some (code, hs) → ∀ f ∈ hs,
+      (∀ c, f.2.head? = some c → isWS c = false) ∧ (∀ c, f.2.getLast? = some c → isWS c = false)) ∧
+    (∀ es : List Bytes, es ≠ [] → (∀ e ∈ es, 44 ∉ e) →
+      (splitOnByte 44 (joinWith [44] es)).map trimWS = es.map trimWS) ∧
+    (∀ (r : Request) pre post n (es es' : List Bytes), es ≠ [] → es' ≠ [] →
+      (∀ e ∈ es ++ es', 44 ∉ e) →
+      es.filter (fun e => trimWS e != []) = es'.filter (fun e => trimWS e != []) →
+      { r with headers := pre ++ (n, joinWith [44] es) :: post }.keepAlive =
+        { r with headers := pre ++ (n, joinWith [44] es') :: post }.keepAlive ∧
+      acceptsGzip (pre ++ (n, joinWith [44] es) :: post) =
+        acceptsGzip (pre ++ (n, joinWith [44] es') :: post)) ∧
+    (∀ head line rest, headLines head = line :: rest →
+      (∃ l ∈ rest, (∃ c, l.head? = some c ∧ isWS c = true) ∨
+        (∃ c, (splitFirst 58 l).1.getLast? = some c ∧ isWS c = true)) →
+      upstreamVerdict head = .bad ∧ upstreamErrorCode .bad = 502) :=
+  ⟨Spec.frame_head_bounded, Spec.parseRequest_values_trimmed, Spec.parseUpstreamHead_values_trimmed,
+    Spec.list_elements_read,
+    fun r pre post n es es' h1 h2 h3 h4 =>
+      ⟨Spec.keepAlive_ignores_empty r pre post n es es' h1 h2 h3 h4,
+        Spec.acceptsGzip_ignores_empty pre post n es es' h1 h2 h3 h4⟩,
+    fun head line rest hl hw => (Spec.upstream_ws_refused head line rest hl hw).2⟩
+
+/-- **R40c. Generated heads follow the grammar.** Every response head starts with `HTTP/1.1`, a
+space, the code, a space (also with no reason phrase), the reason and CRLF; each field line is
+the name's `tchar`s, `:`, one space, the value and CRLF (no whitespace before the colon); the byte
+after the status line is never a space or tab. A HEAD request for a file gets the status and
+fields a GET gets (the same `Content-Length`) and no body; a 304 for a file has no
+`Content-Length` and no body. A file answer without `add_header` names no field twice. The list
+fields the server writes (`Allow`, `Vary`, `Connection`) have no empty elements. `Server` is the
+bare product name. The `Basic` challenge is `Basic realm="…"`: one parameter, no whitespace around
+`=`, its realm a well-formed quoted-string from which a recipient reads back the configured realm
+(quotes and control bytes removed); a backslash is sent as a quoted-pair (it used to escape the
+closing quote).
+Not covered: `add_header` (operator text, which may repeat a generated field, as in nginx), the
+field set of in-memory answers beyond R18/R19, and a configured `return 401` (no challenge, as in
+nginx).
+Source: RFC 9110 §5.3, §5.6.1.1, §5.6.3, §6.2, §8.6, §10.1.5, §11.2, §11.5; RFC 9112 §2.2, §4. -/
+theorem R40c_generated_heads :
+    (∀ code hs, renderHead code hs =
+      b!"HTTP/1.1 " ++ decDigits code ++ [32] ++ reason code ++ [13, 10] ++
+        hs.flatMap renderField ++ [13, 10]) ∧
+    (∀ f : Bytes × Bytes, renderField f = cleanName f.1 ++ [58, 32] ++ cleanValue f.2 ++ [13, 10] ∧
+      ∀ c ∈ cleanName f.1, isTChar c = true ∧ isWS c = false) ∧
+    (∀ code hs, ∀ c, ((renderHead code hs).drop (statusLine code).length).head? = some c →
+      isWS c = false) ∧
+    (∀ types (req : Request) path size mtime eff err,
+      filePlan types { req with method := b!"HEAD" } path size mtime eff err =
+        match filePlan types { req with method := b!"GET" } path size mtime eff err with
+        | .plain st hs _ => .plain st hs none
+        | .gzip l hd _ => .gzip l hd false) ∧
+    (∀ types req path size mtime (eff : Settings) hs body,
+      (∀ e ∈ eff.addHeaders.getD [], wireName e.1 ≠ b!"content-length") →
+      filePlan types req path size mtime eff none = .plain 304 hs body →
+      hs.filter (fun f => wireName f.1 == b!"content-length") = [] ∧ body = none) ∧
+    (∀ types req path size mtime (eff : Settings) tokens date keep,
+      eff.addHeaders.getD [] = [] →
+      (∀ st hs b, filePlan types req path size mtime eff none = .plain st hs b →
+        ((baseHeaders tokens date ++ hs ++ [connHeader keep]).map (fun f => wireName f.1)).Nodup) ∧
+      (∀ l hd sb, filePlan types req path size mtime eff none = .gzip l hd sb → ∀ z,
+        ((baseHeaders tokens date ++ hd z ++ [connHeader keep]).map (fun f => wireName f.1)).Nodup)) ∧
+    ((∀ code, ∀ f ∈ allowFor code, f.2 = b!"GET, HEAD") ∧
+      (∀ eff code, ∀ f ∈ errorExtraHeaders eff code, f.1 = b!"Allow" → f.2 = b!"GET, HEAD") ∧
+      (∀ mime size mtime z vary, ∀ f ∈ gzipHeaders mime size mtime z vary,
+        f.1 = b!"Vary" → f.2 = b!"Accept-Encoding") ∧
+      (∀ keep, (connHeader keep).2 = b!"keep-alive" ∨ (connHeader keep).2 = b!"close") ∧
+      (∀ v ∈ [b!"GET, HEAD", b!"Accept-Encoding", b!"keep-alive", b!"close"],
+        ∀ e ∈ splitOnByte 44 v, trimWS e ≠ [])) ∧
+    (∀ tokens date, (serverName tokens = b!"leannginx" ∨ serverName tokens = b!"leannginx/0.1.0") ∧
+      baseHeaders tokens date = [(b!"Server", serverName tokens), (b!"Date", date)]) ∧
+    (∀ (eff : Settings) realm, eff.authBasic = some (some realm) →
+      authChallenge eff =
+        [(b!"WWW-Authenticate", b!"Basic realm=" ++ [34] ++ realmQuoted realm ++ [34])] ∧
+      qsBody (realmQuoted realm) = true ∧
+      qsUnescape (realmQuoted realm) = realm.filter (fun c => c != 34 && fieldByteOk c)) :=
+  ⟨Spec.renderHead_status_line, Spec.renderField_shape, Spec.renderHead_no_ws_after_start,
+    Spec.filePlan_head,
+    fun types req path size mtime eff hs body hadd h =>
+      Spec.filePlan_304_no_length types req path size mtime eff hs body hadd h,
+    fun types req path size mtime eff tokens date keep hadd =>
+      Spec.filePlan_fields_distinct types req path size mtime eff tokens date keep hadd,
+    Spec.generated_lists_no_empty, Spec.serverName_product, Spec.authChallenge_quoted⟩
+
+/-- **R40d. The proxy forwards and relays fields unchanged, and speaks HTTP/1.0 in origin form.**
+Towards the upstream: the request line says `HTTP/1.0` and is followed directly by `Host`;
+exactly one `Connection: close`; every client field that is not hop-by-hop or set by the proxy and
+that the client does not name in `Connection` (unrecognized fields, `Authorization`, the
+conditional fields) is forwarded with the same lines, values and order; the target starts with
+`/` (origin form, also across internal redirects and `error_page`), given a `proxy_pass` URI part
+that starts with `/`, as every parsed one does. Back towards the client: every upstream field the
+proxy does not hide and that the upstream does not name in `Connection` (`Allow`,
+`WWW-Authenticate`, `Vary`, …) is relayed with the same lines in the same order, followed only by
+the location's `add_header` lines of that name (none for statuses `add_header` does not apply to,
+such as 401 and 405); the proxy's own fields (`Server`, `Date`, `Content-Length`, `Connection`)
+never repeat a relayed one, and there is exactly one `Date`, the proxy's, unless `add_header`
+adds one.
+Not covered: that the shell sends these heads (it does, `Main.proxyRequest`), retries, and the
+`Date` value (the shell's clock).
+Source: RFC 9110 §5.1, §5.3, §6.2, §6.6.1, §7.1, §10.2.1, §11.6.1, §11.6.2, §12.5.5, §13.2.1;
+RFC 9112 §2.2, §3.2.1, §9.3. -/
+theorem R40d_proxy_fields :
+    (∀ m t host hs n, upstreamHead m t host hs n =
+      m ++ [32] ++ t ++ b!" HTTP/1.0" ++ [13, 10] ++
+        (upstreamFields host m hs n).flatMap renderField ++ [13, 10]) ∧
+    (∀ m t host hs n, ∃ rest, upstreamHead m t host hs n = upstreamLine m t ++ b!"Host: " ++ rest) ∧
+    (∀ host m hs n, (upstreamFields host m hs n).filter (fun f => wireName f.1 == b!"connection") =
+      [(b!"Connection", b!"close")]) ∧
+    (∀ host m hs n x, x ∉ hopByHop → x ∉ connTokens hs →
+      (upstreamFields host m hs n).filter (fun f => wireName f.1 == x) =
+        hs.filter (fun f => wireName f.1 == x)) ∧
+    (∀ h port req vars users o up t m fwd adds,
+      (serveRequest h port req vars users).run o = .proxy up t m fwd adds →
+      (∀ u, up.uri = some u → u.head? = some 47) → t.head? = some 47) ∧
+    (∀ s up, parseUpstream s = .ok up → ∀ u, up.uri = some u → u.head? = some 47) ∧
+    (∀ tokens date code hs fr adds keep x, x ∉ hiddenUpstream → x ∉ connTokens hs →
+      (clientFields (baseHeaders tokens date) code hs fr adds keep).filter
+          (fun f => wireName f.1 == x) =
+        hs.filter (fun f => wireName f.1 == x) ++
+          (addFor adds code).filter (fun f => wireName f.1 == x) ∧
+      (code ∉ addHeaderCodes →
+        (clientFields (baseHeaders tokens date) code hs fr adds keep).filter
+          (fun f => wireName f.1 == x) = hs.filter (fun f => wireName f.1 == x))) ∧
+    (∀ hs, ∀ f ∈ relayable hs,
+      wireName f.1 ∉ [b!"server", b!"date", b!"content-length", b!"connection"]) ∧
+    (∀ tokens date code hs fr (adds : List (Bytes × Bytes)) keep,
+      (∀ e ∈ adds, wireName e.1 ≠ b!"date") →
+      (clientFields (baseHeaders tokens date) code hs fr adds keep).filter
+        (fun f => wireName f.1 == b!"date") = [(b!"Date", date)]) :=
+  ⟨Spec.upstreamHead_request_line, Spec.upstreamHead_host_first, Spec.upstreamFields_connection,
+    fun host m hs n x h1 h2 => Spec.upstreamFields_forwarded host m hs n x h1 h2,
+    fun h port req vars users o up t m fwd adds hr hu =>
+      Spec.serveRequest_proxy_origin h port req vars users o up t m fwd adds hr hu,
+    fun s up h => Spec.parseUpstream_uri_rooted s up h,
+    fun tokens date code hs fr adds keep x h1 h2 =>
+      ⟨Spec.clientFields_relayed tokens date code hs fr adds keep x h1 h2,
+        fun hc => Spec.clientFields_relayed_exact tokens date code hs fr adds keep x h1 h2 hc⟩,
+    Spec.relayable_disjoint_generated,
+    fun tokens date code hs fr adds keep hadd =>
+      Spec.clientFields_date tokens date code hs fr adds keep hadd⟩
 
 end LeanNginx.Requirements
