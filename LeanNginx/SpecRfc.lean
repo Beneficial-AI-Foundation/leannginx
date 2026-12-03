@@ -1,12 +1,15 @@
 import LeanNginx.SpecServe
 import LeanNginx.SpecCore
+import LeanNginx.SpecCond
+import LeanNginx.SpecProxy2
 /-!
 # Specification of RFC 9110 / RFC 9112 requirements met by the pure layer (R40)
 
 `docs/rfc-musts.csv` lists every MUST of RFC 9110 and RFC 9112. This file proves, for all inputs,
 the ones whose behaviour is decided by pure functions (`parseRequest`, `parseTarget`,
-`renderHead`, `filePlan`, `upstreamFields`, `clientFields`, `parseUpstreamHead`, `authChallenge`,
-`frame`, `route`, `Request.keepAlive`, `acceptsGzip`). Rows that depend on what the IO shell
+`renderHead`, `filePlan`, `proxyPlan`/`proxyHead` (what the shell sends upstream; `upstreamFields`
+and `upstreamHead` are lemmas for them), `clientFields`, `parseUpstreamHead`, `authChallenge`,
+`frame`, `tooLargeCode`, `route`, `Request.keepAlive`, `acceptsGzip`). Rows that depend on what the IO shell
 (`Main.lean`) does with these values (which fields it passes, when it closes) are not here; the
 csv says so in their notes.
 
@@ -127,17 +130,31 @@ theorem trimWS_lowerB_nil (e : Bytes) : trimWS (lowerB e) = [] ↔ trimWS e = []
 
 /-! ## RFC 9110 §4.2.1, §4.2.2, §7.1: request targets -/
 
-/-- **The two request-target forms accepted** (RFC 9110 §4.2.1, §7.1; RFC 9112 §3.2). A target
-that parses is either in origin form (it starts with `/`, and the `Host` field names the host),
-or an `http://` URI whose authority is non-empty and has the shape of a host with an optional
-port; the request's host is then that authority's. No other form (authority-form, `*`,
-`https://`, another scheme, an empty host) is accepted. -/
+/-- The scheme prefixes `absoluteRest` strips: `http://` (7 bytes) or `https://` (8 bytes). -/
+theorem absoluteRest_some (t rest : Bytes) (h : absoluteRest t = some rest) :
+    ∃ n, ((n = 7 ∧ isPrefixB b!"http://" (lowerB t) = true) ∨
+      (n = 8 ∧ isPrefixB b!"https://" (lowerB t) = true)) ∧ rest = t.drop n := by
+  unfold absoluteRest at h
+  split at h
+  · rename_i hp; cases h; exact ⟨7, .inl ⟨rfl, hp⟩, rfl⟩
+  · split at h
+    · rename_i hp; cases h; exact ⟨8, .inr ⟨rfl, hp⟩, rfl⟩
+    · cases h
+
+/-- **The request-target forms accepted** (RFC 9110 §4.2.1, §4.2.2, §7.1; RFC 9112 §3.2,
+§3.2.2). A target that parses is either in origin form (it starts with `/`, and the `Host` field
+names the host), or an absolute `http://` or `https://` URI (scheme in any letter case) whose
+authority is non-empty and has the shape of a host with an optional port; the request's host is
+then that authority's. No other form (authority-form, `*`, another scheme, an empty host) is
+accepted. -/
 theorem parseTarget_forms (t : Bytes) (th : Option Bytes) (p : Bytes) (q : Option Bytes)
     (h : parseTarget t = .ok (th, p, q)) :
     (t.head? = some 47 ∧ th = none) ∨
-    (isPrefixB b!"http://" (lowerB t) = true ∧ (splitFirst 47 (t.drop 7)).1 ≠ [] ∧
-      hostOk (splitFirst 47 (t.drop 7)).1 = true ∧
-      th = some (hostName (splitFirst 47 (t.drop 7)).1)) := by
+    (∃ n, ((n = 7 ∧ isPrefixB b!"http://" (lowerB t) = true) ∨
+        (n = 8 ∧ isPrefixB b!"https://" (lowerB t) = true)) ∧
+      (splitFirst 47 (t.drop n)).1 ≠ [] ∧
+      hostOk (splitFirst 47 (t.drop n)).1 = true ∧
+      th = some (hostName (splitFirst 47 (t.drop n)).1)) := by
   unfold parseTarget at h
   split at h
   · cases h
@@ -147,13 +164,15 @@ theorem parseTarget_forms (t : Bytes) (th : Option Bytes) (p : Bytes) (q : Optio
   · simp only [Except.ok.injEq, Prod.mk.injEq] at h
     exact Or.inl ⟨rfl, h.1.symm⟩
   · split at h
-    · rename_i hpre
-      rcases hs : splitFirst 47 (t.drop 7) with ⟨auth, path?⟩
+    · rename_i rest hr
+      obtain ⟨n, hn, rfl⟩ := absoluteRest_some t rest hr
+      rcases hs : splitFirst 47 (t.drop n) with ⟨auth, path?⟩
       simp only [hs] at h
       split at h
       · rename_i hok
         simp only [Except.ok.injEq, Prod.mk.injEq] at h
-        refine Or.inr ⟨hpre, ?_, hok, h.1.symm⟩
+        refine Or.inr ⟨n, hn, ?_, by rw [hs]; exact hok, by rw [hs]; exact h.1.symm⟩
+        rw [hs]
         intro he
         simp only at he
         rw [he] at hok
@@ -161,51 +180,31 @@ theorem parseTarget_forms (t : Bytes) (th : Option Bytes) (p : Bytes) (q : Optio
       · cases h
     · cases h
 
-/-- **`https` URIs are refused** (RFC 9110 §4.2.2: the server cannot process them as an `https`
-origin here). No target that starts with `https://` (any case) parses. -/
-theorem parseTarget_https_refused (t : Bytes) (h : isPrefixB b!"https://" (lowerB t) = true) :
-    ∀ r, parseTarget t ≠ .ok r := by
-  intro ⟨th, p, q⟩ hp
-  rcases parseTarget_forms t th p q hp with ⟨h1, _⟩ | ⟨h2, _⟩
-  · cases t with
-    | nil => cases h1
-    | cons c t =>
-      simp only [List.head?_cons, Option.some.injEq] at h1
-      subst h1
-      simp [isPrefixB, lowerB, toLower, isUpper, List.isPrefixOf] at h
-  · have hl := List.isPrefixOf_iff_prefix.mp h
-    have hl2 := List.isPrefixOf_iff_prefix.mp h2
-    obtain ⟨r1, e1⟩ := hl
-    rw [← e1] at hl2
-    simp [List.IsPrefix] at hl2
-
-/-- **What an accepted request's target is** (RFC 9110 §4.2.1, §4.2.2, §7.1). For every
-accepted request: its target starts with `/`, or it is an `http://` URI with a non-empty,
-well-shaped authority that is the request's host; it is never an `https://` URI. -/
+/-- **What an accepted request's target is** (RFC 9110 §4.2.1, §4.2.2, §7.1; RFC 9112 §3.2.2).
+For every accepted request: its target starts with `/`, or it is an `http://` or `https://` URI
+with a non-empty, well-shaped authority that is the request's host. (Whether an `https://` target
+may be answered on the connection is `misdirected`, R38: without TLS it is 421.) -/
 theorem parseRequest_target_forms (head : Bytes) (r : Request) (h : parseRequest head = .ok r) :
-    (r.target.head? = some 47 ∨
-      (isPrefixB b!"http://" (lowerB r.target) = true ∧ (splitFirst 47 (r.target.drop 7)).1 ≠ [] ∧
-        hostOk (splitFirst 47 (r.target.drop 7)).1 = true ∧
-        r.host = some (hostName (splitFirst 47 (r.target.drop 7)).1))) ∧
-    isPrefixB b!"https://" (lowerB r.target) = false := by
+    r.target.head? = some 47 ∨
+      (∃ n, ((n = 7 ∧ isPrefixB b!"http://" (lowerB r.target) = true) ∨
+          (n = 8 ∧ isPrefixB b!"https://" (lowerB r.target) = true)) ∧
+        (splitFirst 47 (r.target.drop n)).1 ≠ [] ∧
+        hostOk (splitFirst 47 (r.target.drop n)).1 = true ∧
+        r.host = some (hostName (splitFirst 47 (r.target.drop n)).1)) := by
   obtain ⟨_, _, _, thost, _, _, _, _, ht, _, _, _, _, hh, _⟩ := parseRequest_shape head r h
-  refine ⟨?_, ?_⟩
-  · rcases parseTarget_forms _ _ _ _ ht with ⟨h1, _⟩ | ⟨h1, h2, h3, h4⟩
-    · exact Or.inl h1
-    · refine Or.inr ⟨h1, h2, h3, ?_⟩
-      subst h4
-      unfold parseHost at hh
-      split at hh
-      · split at hh
-        · cases hh
-        · simp only [Except.ok.injEq] at hh; exact hh.symm
-      · split at hh
-        · cases hh
-        · simp only [Except.ok.injEq] at hh; rw [← hh]; rfl
+  rcases parseTarget_forms _ _ _ _ ht with ⟨h1, _⟩ | ⟨n, h1, h2, h3, h4⟩
+  · exact Or.inl h1
+  · refine Or.inr ⟨n, h1, h2, h3, ?_⟩
+    subst h4
+    unfold parseHost at hh
+    split at hh
+    · split at hh
       · cases hh
-  · cases hb : isPrefixB b!"https://" (lowerB r.target)
-    · rfl
-    · exact absurd ht (parseTarget_https_refused _ hb _)
+      · simp only [Except.ok.injEq] at hh; exact hh.symm
+    · split at hh
+      · cases hh
+      · simp only [Except.ok.injEq] at hh; rw [← hh]; rfl
+    · cases hh
 
 /-! ## RFC 9110 §5.1, §5.3, §10.2.1, §11.6, §12.5.5: what the proxy forwards and relays -/
 
@@ -218,8 +217,9 @@ theorem ne_of_not_mem {x : Bytes} {l : List Bytes} (hx : x ∉ l) : ∀ y ∈ l,
 /-- **Every other client field reaches the upstream, unchanged and in order** (RFC 9110 §5.1,
 §5.3, §11.6.2, §13.2.1). For every field name `x` that is not hop-by-hop or set by the proxy
 (`hopByHop`) and that the client does not list in `Connection`, the field lines named `x` in the
-upstream request are exactly the client's, with the same values, in the same order. This covers
-unrecognized fields, `Authorization` and the conditional fields. -/
+`upstreamFields` are exactly the client's, with the same values, in the same order. This covers
+unrecognized fields, `Authorization` and the conditional fields. (Lemma: what the shell sends is
+`proxyPlan`'s fields, `proxyPlan_forwarded`.) -/
 theorem upstreamFields_forwarded (host m : Bytes) (hs : List (Bytes × Bytes)) (n : Nat) (x : Bytes)
     (hx1 : x ∉ hopByHop) (hx2 : x ∉ connTokens hs) :
     (upstreamFields host m hs n).filter (fun f => wireName f.1 == x) =
@@ -441,23 +441,226 @@ theorem upstreamHead_host_first (m t host : Bytes) (hs : List (Bytes × Bytes)) 
   simp only [upstreamHead, upstreamFields, List.cons_append, List.nil_append, List.flatMap_cons,
     List.append_assoc, renderField, hn, crlf]
 
+/-! ## What the shell sends upstream: `proxyPlan` and `proxyHead`
+
+`Main.proxyRequest` sends `proxyHead method target fs` (then the body) where
+`proxyPlan … = .forward fs`. These theorems state R40d's promises about that head; the
+`upstreamHead`/`upstreamFields` theorems above are the lemmas they rest on. -/
+
+/-- **The request line the shell sends upstream says HTTP/1.0** (RFC 9110 §6.2, RFC 9112 §3):
+`method SP target SP HTTP/1.0 CRLF`, then one line per field and the empty line. -/
+theorem proxyHead_request_line (m t : Bytes) (fs : List (Bytes × Bytes)) :
+    proxyHead m t fs =
+      m ++ [32] ++ t ++ b!" HTTP/1.0" ++ [13, 10] ++ fs.flatMap renderField ++ [13, 10] := by
+  simp [proxyHead, upstreamLine, crlf]
+
+/-- **A forwarded request's first field is `Host`** (RFC 9112 §3.2: a client sends `Host` first
+when it can; §2.2: no whitespace between the request line and the first field). -/
+theorem proxyPlan_host_first (pseudo : Bytes) (minor : Nat) (method host : Bytes)
+    (hs : List (Bytes × Bytes)) (bodyLen : Nat) (look : Bytes → Option Bytes)
+    (sets fs : List (Bytes × Bytes))
+    (h : proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs) :
+    ∃ v rest, fs = (b!"Host", v) :: rest := by
+  obtain ⟨_, mf, rfl, _⟩ := proxyPlan_forward pseudo minor method host hs bodyLen look sets fs h
+  exact ⟨_, _, rfl⟩
+
+/-- **The line after the request line the shell sends upstream is `Host: …`** (RFC 9112 §2.2,
+§3.2). -/
+theorem proxyHead_host_first (pseudo : Bytes) (minor : Nat) (method host : Bytes)
+    (hs : List (Bytes × Bytes)) (bodyLen : Nat) (look : Bytes → Option Bytes)
+    (sets fs : List (Bytes × Bytes)) (t : Bytes)
+    (h : proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs) :
+    ∃ rest, proxyHead method t fs = upstreamLine method t ++ b!"Host: " ++ rest := by
+  obtain ⟨v, rest, rfl⟩ := proxyPlan_host_first pseudo minor method host hs bodyLen look sets fs h
+  refine ⟨cleanValue v ++ [13, 10] ++ rest.flatMap renderField ++ crlf, ?_⟩
+  have hn : cleanName b!"Host" = b!"Host" := by decide
+  simp only [proxyHead, List.flatMap_cons, List.append_assoc, renderField, hn, crlf]
+  rfl
+
+/-- Filtering a forwarded request's fields by a name the proxy owns (other than `Via` and
+`Max-Forwards`) gives the `upstreamFields` part only: `proxy_set_header` cannot set it. -/
+theorem proxyPlan_filter_owned (pseudo : Bytes) (minor : Nat) (method host : Bytes)
+    (hs : List (Bytes × Bytes)) (bodyLen : Nat) (look : Bytes → Option Bytes)
+    (sets fs : List (Bytes × Bytes)) (n : Bytes) (hn : n ∈ proxySetRefused)
+    (hv : n ≠ b!"via") (hm : n ≠ b!"max-forwards")
+    (h : proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs) :
+    ∃ (es : List (Bytes × Bytes)) (kept : List (Bytes × Bytes)), fs.filter (fun f => wireName f.1 == n) =
+      (upstreamFields (setHost es host) method kept bodyLen).filter (fun f => wireName f.1 == n) := by
+  obtain ⟨_, mf, rfl, _⟩ := proxyPlan_forward pseudo minor method host hs bodyLen look sets fs h
+  have hes := usableSets_not_refused look sets
+  refine ⟨usableSets look sets, keptClient (usableSets look sets) mf hs, ?_⟩
+  rw [proxyFields_eq]
+  simp only [List.filter_append]
+  have hX : ((usableSets look sets).filter (fun e => wireName e.1 != b!"host" && !e.2.isEmpty)).filter
+      (fun f => wireName f.1 == n) = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro e he hev
+    have := hes e (List.mem_filter.mp he).1
+    simp only [beq_iff_eq] at hev
+    exact this (hev ▸ hn)
+  have hM : (mfFields mf).filter (fun f => wireName f.1 == n) = [] := by
+    cases mf <;> simp [mfFields, wn_mf, Ne.symm hm]
+  have hV : [(b!"Via", viaValue minor pseudo)].filter (fun f => wireName f.1 == n) = [] := by
+    simp [wn_via, Ne.symm hv]
+  rw [hX, hM, hV]
+  simp
+
+/-- **Exactly one `Connection: close` on every request the shell sends upstream** (RFC 9112
+§9.3), whatever the client sent and whatever `proxy_set_header` says (it cannot set
+`Connection`). -/
+theorem proxyPlan_connection (pseudo : Bytes) (minor : Nat) (method host : Bytes)
+    (hs : List (Bytes × Bytes)) (bodyLen : Nat) (look : Bytes → Option Bytes)
+    (sets fs : List (Bytes × Bytes))
+    (h : proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs) :
+    fs.filter (fun f => wireName f.1 == b!"connection") = [(b!"Connection", b!"close")] := by
+  obtain ⟨es, kept, he⟩ := proxyPlan_filter_owned pseudo minor method host hs bodyLen look sets
+    fs b!"connection" (by decide) (by decide) (by decide) h
+  rw [he, upstreamFields_connection]
+
+/-- **No `Transfer-Encoding` on a request the shell sends upstream** (RFC 9112 §6.1, §7.1: the
+proxy's HTTP/1.0 request is framed by `Content-Length` only; a chunked request body is forwarded
+decoded, with its length, `proxyPlan_cl`). -/
+theorem proxyPlan_no_te (pseudo : Bytes) (minor : Nat) (method host : Bytes)
+    (hs : List (Bytes × Bytes)) (bodyLen : Nat) (look : Bytes → Option Bytes)
+    (sets fs : List (Bytes × Bytes))
+    (h : proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs) :
+    fs.filter (fun f => wireName f.1 == b!"transfer-encoding") = [] := by
+  rw [List.filter_eq_nil_iff]
+  intro f hf hte
+  simp only [beq_iff_eq] at hte
+  have hhop : wireName f.1 ∈ hopByHop := by rw [hte]; decide
+  rcases proxyPlan_no_hop pseudo minor method host hs bodyLen look sets fs h f hf hhop with
+    e | e | e
+  · rw [e, wn_host] at hte; exact absurd hte (by decide)
+  · rw [e] at hte; exact absurd hte (by decide)
+  · rw [e] at hte; dsimp only at hte; rw [wn_cl] at hte; exact absurd hte (by decide)
+
+/-- **Every other client field reaches the upstream, unchanged and in order, in what the shell
+sends** (RFC 9110 §5.1, §5.3, §7.6.1, §11.6.2, §13.2.1). For every field name `x` that is not
+hop-by-hop (`hopByHop`), not listed in the client's `Connection`, not named by an effective
+`proxy_set_header` entry (`setValue look sets x = none`), not `Via` (the proxy appends its own
+entry after the client's, R35), and not `Max-Forwards` on an `OPTIONS` (decremented, R35): the
+field lines named `x` in the forwarded request are exactly the client's, with the same values, in
+the same order. This covers unrecognized fields, `Authorization` and the conditional fields. -/
+theorem proxyPlan_forwarded (pseudo : Bytes) (minor : Nat) (method host : Bytes)
+    (hs : List (Bytes × Bytes)) (bodyLen : Nat) (look : Bytes → Option Bytes)
+    (sets fs : List (Bytes × Bytes)) (x : Bytes)
+    (hx1 : x ∉ hopByHop) (hx2 : x ∉ connTokens hs) (hx3 : setValue look sets x = none)
+    (hx4 : x ≠ b!"via") (hx5 : x ≠ b!"max-forwards" ∨ method ≠ b!"OPTIONS")
+    (h : proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs) :
+    fs.filter (fun f => wireName f.1 == x) = hs.filter (fun f => wireName f.1 == x) := by
+  obtain ⟨_, mf, rfl, hmf⟩ := proxyPlan_forward pseudo minor method host hs bodyLen look sets fs h
+  have hes := usableSets_not_refused look sets
+  have key : x ≠ b!"max-forwards" ∨ mf = none := by
+    rcases hx5 with e | e
+    · exact .inl e
+    · rcases hmf with e' | ⟨_, e', _, _⟩
+      · exact .inr e'
+      · exact absurd e' e
+  have hne : ∀ y ∈ hopByHop, x ≠ y := fun y hy e => hx1 (e ▸ hy)
+  rw [proxyFields_filter _ _ _ _ _ _ _ _ _ (hne _ (by decide)) (hne _ (by decide))
+    (hne _ (by decide)) hx4]
+  have hfind : (usableSets look sets).find? (fun e => wireName e.1 == x) = none := by
+    unfold setValue at hx3
+    simpa using hx3
+  have hnot : ∀ e ∈ usableSets look sets, wireName e.1 ≠ x := by
+    intro e he hex
+    have := List.find?_eq_none.mp hfind e he
+    simp [hex] at this
+  have hF : (forwardable (keptClient (usableSets look sets) mf hs)).filter
+      (fun f => wireName f.1 == x) = hs.filter (fun f => wireName f.1 == x) := by
+    unfold forwardable
+    rw [connTokens_kept _ mf hs hes]
+    unfold keptClient
+    rw [List.filter_filter, List.filter_filter]
+    apply List.filter_congr
+    intro f _
+    by_cases hfx : wireName f.1 = x
+    · have a1 : hopByHop.contains (wireName f.1) = false := by rw [hfx]; simpa using hx1
+      have a2 : (connTokens hs).contains (wireName f.1) = false := by rw [hfx]; simpa using hx2
+      have a3 : ((usableSets look sets).map fun e => wireName e.1).contains (wireName f.1) = false := by
+        cases hc : ((usableSets look sets).map fun e => wireName e.1).contains (wireName f.1)
+        · rfl
+        · obtain ⟨e, he, hw⟩ := List.mem_map.mp (List.contains_iff_mem.mp hc)
+          exact absurd (hw.trans hfx) (hnot e he)
+      have a4 : (mf.isSome && wireName f.1 == b!"max-forwards") = false := by
+        rcases key with k | k
+        · rw [hfx]; simp [k]
+        · simp [k]
+      have hb : (wireName f.1 == x) = true := by simpa using hfx
+      simp only [hb, a1, a2, a3, a4, Bool.not_false, Bool.and_true, Bool.true_and]
+    · have hb : (wireName f.1 == x) = false := by simpa using hfx
+      simp [hb]
+  have hX : ((usableSets look sets).filter (fun e => wireName e.1 != b!"host" && !e.2.isEmpty)).filter
+      (fun f => wireName f.1 == x) = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro e he hev
+    simp only [beq_iff_eq] at hev
+    exact hnot e (List.mem_filter.mp he).1 hev
+  have hM : (mfFields mf).filter (fun f => wireName f.1 == x) = [] := by
+    rcases key with k | k
+    · cases mf <;> simp [mfFields, wn_mf, Ne.symm k]
+    · simp [k, mfFields]
+  rw [hF, hX, hM]
+  simp
+
 /-! ## RFC 9110 §5.4: field limits -/
 
 /-- **A head larger than the server processes gets a 4xx** (RFC 9110 §5.4). The server never
 waits for more of a head once it holds more than `maxHead` (32 KiB) bytes without a complete
 one, every head it parses (accepted or refused) ends within the first `maxHead` bytes, and the
-verdict for anything longer is 431 (Request Header Fields Too Large). This bounds every field
-line, field value and the whole field section. -/
+shell answers anything longer (`frame`'s `tooLarge`) with `tooLargeCode`: 414 (URI Too Long) when
+the request line itself is too long, else 431 (Request Header Fields Too Large) (R38). This
+bounds every field line, field value and the whole field section. -/
 theorem frame_head_bounded (buf : ByteArray) (k mb : Nat) :
     (∀ s, frame buf k mb = .needHead s → buf.size ≤ maxHead) ∧
     (∀ req hs he bs be, frame buf k mb = .ready req hs he bs be → he ≤ maxHead) ∧
     (∀ code hs he, frame buf k mb = .bad code hs he → he ≤ maxHead) ∧
     (∀ req hs he bs, frame buf k mb = .chunked req hs he bs → he ≤ maxHead) ∧
-    Frame.tooLarge.rejectCode = some 431 := by
-  refine ⟨?_, ?_, ?_, ?_, rfl⟩ <;> intros <;> rename_i h <;>
+    (tooLargeCode buf = 414 ∨ tooLargeCode buf = 431) := by
+  refine ⟨?_, ?_, ?_, ?_, (tooLargeCode_spec buf).1⟩ <;> intros <;> rename_i h <;>
     (unfold frame at h; dsimp only at h; repeat' split at h) <;>
     (try simp only [Frame.needHead.injEq, Frame.ready.injEq, Frame.bad.injEq,
       Frame.chunked.injEq, reduceCtorEq] at h) <;> (try omega)
+
+/-- A `bad` verdict's status is the head's own parse error. -/
+theorem frame_bad_parse (buf : ByteArray) (k mb c hs he : Nat)
+    (h : frame buf k mb = .bad c hs he) :
+    parseRequest (buf.data.toList.extract hs he) = .error c := by
+  revert h
+  unfold frame; dsimp only
+  split
+  · split <;> simp
+  · split
+    · simp
+    · split
+      · rename_i code' hp
+        intro h; cases h
+        rw [← hp, ByteArray.data_extract, Array.toList_extract]
+      · split
+        · simp
+        · split
+          · simp
+          · split <;> simp
+
+/-- **What a refusing verdict is, and what the shell sends for it** (R30). A verdict that
+answers and closes (`rejectCode`) is a head that is too large (`tooLarge`; the shell sends
+`tooLargeCode buf`, 414 or 431, not `rejectCode`'s 431), a body over the limit (413), or a head
+that does not parse (its own status). -/
+theorem frame_reject_sent (buf : ByteArray) (k mb : Nat) (code : Nat)
+    (h : (frame buf k mb).rejectCode = some code) :
+    frame buf k mb = .tooLarge ∨ code = 413 ∨
+      ∃ hs he, frame buf k mb = .bad code hs he ∧
+        parseRequest (buf.data.toList.extract hs he) = .error code := by
+  have hb := frame_bad_parse buf k mb
+  generalize hf : frame buf k mb = f at h hb ⊢
+  cases f with
+  | tooLarge => exact .inl rfl
+  | tooBig r => simp [Frame.rejectCode] at h; exact .inr (.inl h.symm)
+  | bad c hs he =>
+    simp [Frame.rejectCode] at h; subst h
+    exact .inr (.inr ⟨hs, he, rfl, hb c hs he rfl⟩)
+  | _ => simp [Frame.rejectCode] at h
 
 /-! ## RFC 9110 §5.5: field values are trimmed -/
 
@@ -725,50 +928,68 @@ theorem acceptsGzip_ignores_empty (pre post : List (Bytes × Bytes)) (n : Bytes)
 /-! ## RFC 9110 §8.6: `Content-Length` on HEAD and 304 -/
 
 /-- **A file answer to HEAD has the head a GET would get** (RFC 9110 §8.6, §9.3.2). For every
-request, file and location, the plan for the request with method HEAD has the same status and
-the same fields (so the same `Content-Length`) as with method GET, and no body. -/
+request without a `Range` field, file, location and time, the plan for the request with method
+HEAD has the same status and the same fields (so the same `Content-Length`) as with method GET,
+and no body. (With a `Range` field a GET may get a 206 or 416 while a HEAD gets the head of the
+whole file: range handling is defined for GET only, RFC 9110 §14.2.) -/
 theorem filePlan_head (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat)
-    (mtime : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) :
-    filePlan types { req with method := b!"HEAD" } path size mtime eff err =
-      match filePlan types { req with method := b!"GET" } path size mtime eff err with
+    (mtime now : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes)))
+    (hr : header? req.headers b!"range" = none) :
+    filePlan types { req with method := b!"HEAD" } path size mtime now eff err =
+      match filePlan types { req with method := b!"GET" } path size mtime now eff err with
       | .plain st hs _ => .plain st hs none
       | .gzip l hd _ => .gzip l hd false := by
   cases err with
   | some e => simp [filePlan]
   | none =>
     simp only [filePlan]
-    have hf : fileResponse { req with method := b!"HEAD" } = fileResponse { req with method := b!"GET" } := rfl
+    have hf : ∀ mime tag, fileResponse { req with method := b!"HEAD" } mime size mtime now tag =
+        fileResponse { req with method := b!"GET" } mime size mtime now tag := by
+      intro mime tag
+      have h1 : rangeFor { req with method := b!"HEAD" } size = .full := by
+        simp [rangeFor]
+      have h2 : rangeFor { req with method := b!"GET" } size = .full := by
+        simp [rangeFor, hr]
+      have h3 : ∀ t l, preconditions b!"HEAD" req.headers t l = preconditions b!"GET" req.headers t l := by
+        intro t l; simp [preconditions]
+      simp only [fileResponse, fileAnswer, h1, h2, h3]
     have hg : gzipApplies eff { req with method := b!"HEAD" } = gzipApplies eff { req with method := b!"GET" } := rfl
-    rw [hf, hg]
+    simp only [hf, hg]
     split <;> simp
 
 /-- **No `Content-Length` on a 304 file answer** (RFC 9110 §8.6, §15.4.5), and no body. For every
-request and file answered normally (not as an `error_page`), if the answer is 304 its fields carry
-no `Content-Length`, provided the location's `add_header` fields carry none (R28: an accepted
+request, time and file answered normally (not as an `error_page`), if the answer is 304 its fields
+carry no `Content-Length`, provided the location's `add_header` fields carry none (R28: an accepted
 configuration never has one). -/
 theorem filePlan_304_no_length (types : List (Bytes × Bytes)) (req : Request) (path : Bytes)
-    (size : Nat) (mtime : Int) (eff : Settings) (hs : List (Bytes × Bytes)) (body : Option (Nat × Nat))
+    (size : Nat) (mtime now : Int) (eff : Settings) (hs : List (Bytes × Bytes)) (body : Option (Nat × Nat))
     (hadd : ∀ e ∈ eff.addHeaders.getD [], wireName e.1 ≠ b!"content-length")
-    (h : filePlan types req path size mtime eff none = .plain 304 hs body) :
+    (h : filePlan types req path size mtime now eff none = .plain 304 hs body) :
     hs.filter (fun f => wireName f.1 == b!"content-length") = [] ∧ body = none := by
-  simp only [filePlan] at h
-  split at h
-  · cases h
-  · simp only [FilePlan.plain.injEq] at h
-    obtain ⟨hst, rfl, rfl⟩ := h
-    have h304 := (fileResponse_304 req (mimeFor types (eff.defaultType.getD b!"text/plain") path)
-      size mtime).mp hst
-    have hfr : fileResponse req (mimeFor types (eff.defaultType.getD b!"text/plain") path) size mtime =
-        { status := 304, headers := [(b!"Last-Modified", httpDate mtime), (b!"ETag", etag size mtime)],
-          body := none } := by
-      simp [fileResponse, h304]
-    rw [hfr]
-    refine ⟨?_, by split <;> rfl⟩
-    simp only [List.filter_append, List.append_eq_nil_iff]
-    have w1 : wireName b!"Last-Modified" = b!"last-modified" := by decide
-    have w2 : wireName b!"ETag" = b!"etag" := by decide
-    refine ⟨by simp [List.filter_cons, w1, w2], ?_⟩
-    rw [List.filter_eq_nil_iff]
+  obtain ⟨mime, hst, hhs, hb⟩ := filePlan_plain types req path size mtime now eff 304 hs body h
+  have hs304 := hst.symm
+  rw [fileResponse_status] at hs304
+  generalize hfa : fileAnswer req size (fileTag (gzipApplies eff req mime size) size mtime)
+    (lastModified mtime now) = fa at hs304
+  cases fa <;> simp at hs304
+  have hfr : fileResponse req mime size mtime now (fileTag (gzipApplies eff req mime size) size mtime) =
+      { status := 304, body := none,
+        headers := [(b!"Last-Modified", httpDate (lastModified mtime now)),
+          (b!"ETag", fileTag (gzipApplies eff req mime size) size mtime)] } := by
+    unfold fileResponse; simp only; rw [hfa]
+  rw [hfr] at hhs hb
+  simp only at hhs hb
+  refine ⟨?_, by simpa using hb⟩
+  rw [hhs]
+  have w1 : wireName b!"Last-Modified" = b!"last-modified" := by decide
+  have w2 : wireName b!"ETag" = b!"etag" := by decide
+  have w3 : wireName b!"Vary" = b!"vary" := by decide
+  simp only [List.filter_append, List.append_eq_nil_iff]
+  refine ⟨⟨by simp [List.filter_cons, w1, w2], ?_⟩, ?_⟩
+  · simp only [beq_self_eq_true, ite_true]
+    unfold fileVary
+    split <;> simp [w3]
+  · rw [List.filter_eq_nil_iff]
     intro f hf heq
     simp only [addFor] at hf
     split at hf
@@ -991,37 +1212,62 @@ theorem parseUpstream_uri_rooted (u : Bytes) (up : Upstream) (h : parseUpstream 
 
 /-! ## RFC 9110 §5.3: no field the server generates twice -/
 
+/-- A file response is a 304 with `Last-Modified` and `ETag`, a 412 with `Content-Length: 0`, or
+`rangeResponse` of some range. -/
+theorem fileResponse_cases (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag : Bytes) :
+    ((fileResponse req mime size mtime now tag).status = 304 ∧
+      (fileResponse req mime size mtime now tag).headers =
+        [(b!"Last-Modified", httpDate (lastModified mtime now)), (b!"ETag", tag)]) ∨
+    ((fileResponse req mime size mtime now tag).status = 412 ∧
+      (fileResponse req mime size mtime now tag).headers = [(b!"Content-Length", b!"0")]) ∨
+    (∃ rr, fileResponse req mime size mtime now tag =
+      rangeResponse mime size tag (httpDate (lastModified mtime now)) rr) := by
+  unfold fileResponse
+  simp only
+  split
+  · exact .inl ⟨rfl, rfl⟩
+  · exact .inr (.inl ⟨rfl, rfl⟩)
+  · exact .inr (.inr ⟨_, rfl⟩)
+  · exact .inr (.inr ⟨_, rfl⟩)
+  · exact .inr (.inr ⟨_, rfl⟩)
+
 /-- **A file answer names no field twice** (RFC 9110 §5.3: a sender does not generate several
 field lines with the same name unless the field is a list). For every request, file and location
 without `add_header`, the head of a file answer (`Server`, `Date`, the plan's fields,
 `Connection`) has pairwise distinct field names: for 200, 206, 304 and 416, and for the gzip
 encoding with or without `Vary`. -/
 theorem filePlan_fields_distinct (types : List (Bytes × Bytes)) (req : Request) (path : Bytes)
-    (size : Nat) (mtime : Int) (eff : Settings) (tokens : Bool) (date : Bytes) (keep : Bool)
+    (size : Nat) (mtime now : Int) (eff : Settings) (tokens : Bool) (date : Bytes) (keep : Bool)
     (hadd : eff.addHeaders.getD [] = []) :
-    (∀ st hs b, filePlan types req path size mtime eff none = .plain st hs b →
+    (∀ st hs b, filePlan types req path size mtime now eff none = .plain st hs b →
       ((baseHeaders tokens date ++ hs ++ [connHeader keep]).map (fun f => wireName f.1)).Nodup) ∧
-    (∀ l hd sb, filePlan types req path size mtime eff none = .gzip l hd sb →
+    (∀ l hd sb, filePlan types req path size mtime now eff none = .gzip l hd sb →
       ∀ z, ((baseHeaders tokens date ++ hd z ++ [connHeader keep]).map (fun f => wireName f.1)).Nodup) := by
   have ha : ∀ c, addFor (eff.addHeaders.getD []) c = [] := by
     intro c; rw [hadd]; simp [addFor]
   constructor
   · intro st hs b h
-    simp only [filePlan] at h
-    split at h
-    · cases h
-    · simp only [FilePlan.plain.injEq] at h
-      obtain ⟨rfl, rfl, rfl⟩ := h
-      rw [ha]
-      unfold fileResponse
-      dsimp only
-      split
-      · simp only [baseHeaders, connHeader, List.map, List.cons_append, List.nil_append,
-          List.append_nil]
-        decide
-      · cases chosenRange req size (etag size mtime) (httpDate mtime) <;>
-          simp only [rangeResponse, baseHeaders, connHeader, List.map, List.cons_append,
-            List.nil_append, List.append_nil] <;> decide
+    obtain ⟨mime, -, rfl, -⟩ := filePlan_plain types req path size mtime now eff st hs b h
+    rw [ha]
+    generalize gzipApplies eff req mime size = gz
+    generalize eff.gzipVary.getD false = vary
+    rcases fileResponse_cases req mime size mtime now (fileTag gz size mtime) with
+      ⟨h1, h2⟩ | ⟨h1, h2⟩ | ⟨rr, h2⟩
+    · rw [h1, h2]
+      cases gz <;> cases vary <;>
+        simp only [fileVary, baseHeaders, connHeader, List.map, List.cons_append,
+          List.nil_append, List.append_nil, Bool.and_true, Bool.and_false, Bool.false_eq_true,
+          ite_true, ite_false, beq_self_eq_true] <;> decide
+    · rw [h1, h2]
+      simp only [baseHeaders, connHeader, List.map, List.cons_append,
+        List.nil_append, List.append_nil, ite_false]
+      cases keep <;> cases gz <;> cases vary <;> decide
+    · have hn : ((rangeResponse mime size (fileTag gz size mtime) (httpDate (lastModified mtime now))
+          rr).status == 304) = false := by cases rr <;> rfl
+      rw [h2, hn]
+      cases rr <;> simp only [rangeResponse, baseHeaders, connHeader, List.map, List.cons_append,
+        List.nil_append, List.append_nil, ite_false, Bool.false_eq_true] <;>
+        cases keep <;> decide
   · intro l hd sb h z
     simp only [filePlan] at h
     split at h
