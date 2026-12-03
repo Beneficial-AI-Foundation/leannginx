@@ -7,6 +7,7 @@ import LeanNginx.SpecProxy2
 import LeanNginx.SpecRfc
 import LeanNginx.SpecChunked
 import LeanNginx.SpecCond
+import LeanNginx.SpecReqLine
 /-!
 # leannginx: the requirements
 
@@ -25,7 +26,7 @@ How to read a requirement:
   read without opening the specification.
 * **The proof** cites theorems of the specification (`LeanNginx/Spec.lean`, `SpecConfig.lean`,
   `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, `SpecAccess.lean`, `SpecProxy2.lean`,
-  `SpecRfc.lean`, `SpecChunked.lean`, `SpecCond.lean`, all in namespace
+  `SpecRfc.lean`, `SpecChunked.lean`, `SpecCond.lean`, `SpecReqLine.lean`, all in namespace
   `LeanNginx.Spec`, with
   their conformance vectors). If a definition changes so that a requirement no longer holds, the
   build fails here.
@@ -37,6 +38,9 @@ Vocabulary used below (all defined in the code):
 
 *Requests and paths.*
 `targetByteOk c` – a byte a request target may carry: no control byte, space or DEL.
+`requestLineError line` – the status a request line decides on its own, if it is refused;
+`earlyReject buf` – that status and the line's position, once the first line has arrived whole.
+`knownMethod m` – `m` is one of the nine standard methods (GET … PATCH), in upper case.
 `headerVals hs n` – the values of the fields named `n` (lower case), in order.
 `singletonFields` – `host`, `authorization`, `if-modified-since`, `if-unmodified-since`,
 `if-match`, `if-none-match`, `if-range`, `expect`: fields nginx refuses to see twice.
@@ -1684,5 +1688,42 @@ theorem R38_misdirected_and_small :
     fun req mime size mtime now tag v hv => Spec.fileResponse_lastModified req mime size mtime now tag v hv,
     Spec.lastModified_le, Spec.simpleWire_205, Spec.rangeFor_get, Spec.tooLargeCode_spec,
     Spec.absoluteRest_schemes, Spec.parseTarget_absolute, Spec.vector_https_absolute_form.1⟩
+
+/-! ## Request lines refused at once; 405 or 501 -/
+
+/-- **R41. An unusable request line is refused as soon as it is complete, with the answer the
+whole head would get; a method a file location does not know is 501.** If the first line of a
+head is refused on its own (`requestLineError`: not `method SP target SP version`, such as
+HTTP/0.9's version-less `GET /path`; a method that is not a token; a version or target that does
+not parse), every head that begins with that line is refused with the same status, whatever
+follows it, and no head the parser accepts begins with such a line. The shell asks `earlyReject`
+while the head is incomplete, and it answers only for a first line that has arrived whole, with
+that line's status: so such a client is answered at once and not when `client_header_timeout`
+runs out. In a server without `return`, a location with neither `return` nor `proxy_pass`
+answers a method other than GET and HEAD with 405 when it is one of the nine standard methods
+(`knownMethod`) and with 501 otherwise; method names are case-sensitive (`get` is 501).
+Not covered: that the bytes `earlyReject` reads are the bytes `frame` would later parse is not
+proved for the buffer (it is proved for the line and any continuation, as lists of bytes).
+Source: RFC 9110 §9.1, §15.5.6, §15.6.2; RFC 9112 §2.3, §3. primary-spec -/
+theorem R41_request_line_and_method :
+    (∀ (line rest : Bytes) (e : Nat), (10 : UInt8) ∉ line →
+      requestLineError (stripCR line) = some e → parseRequest (line ++ 10 :: rest) = .error e) ∧
+    (∀ (head : Bytes) (r : Request) (line : Bytes) (rest : List Bytes),
+      headLines head = line :: rest → parseRequest head = .ok r → requestLineError line = none) ∧
+    (∀ (buf : ByteArray) (code s e : Nat), earlyReject buf = some (code, s, e) →
+      s = skipNL buf 0 ∧ e = lineEnd buf s ∧ e < buf.size ∧
+      requestLineError (stripCR (buf.extract s e).data.toList) = some code) ∧
+    requestLineError b!"GET /health" = some 400 ∧
+    (∀ (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
+      (o : Bytes → Option Kind), sv.ret = none →
+      ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none →
+      ((selectLocation sv.locations np.uri).getD defaultLocation).proxy = none →
+      req.method ≠ b!"GET" → req.method ≠ b!"HEAD" →
+      (route h sv req v np).run o = .error (if knownMethod req.method then 405 else 501)) ∧
+    (∀ m : Bytes, knownMethod m = true ↔
+      m = b!"GET" ∨ m = b!"HEAD" ∨ m = b!"POST" ∨ m = b!"PUT" ∨ m = b!"DELETE" ∨
+      m = b!"CONNECT" ∨ m = b!"OPTIONS" ∨ m = b!"TRACE" ∨ m = b!"PATCH") :=
+  ⟨Spec.requestLineError_any_rest, Spec.parseRequest_ok_requestLine, Spec.earlyReject_spec,
+    Spec.vector_requestLineError.1, Spec.route_method_status, Spec.knownMethod_iff⟩
 
 end LeanNginx.Requirements

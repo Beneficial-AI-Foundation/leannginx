@@ -202,6 +202,13 @@ check "proxy sends routed path"  "from upstream" "$(curl -s --path-as-is "$B/fil
 # RFC MUST + fail-loud fixes
 ALLOW=$(raw 'POST / HTTP/1.1\r\nHost: a\r\n\r\n'; printf '' )
 check "405 has Allow"          1   "$(printf 'POST /files/hello.txt HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n' | nc -w 2 127.0.0.1 $PORT | tr -d '\r' | grep -ic '^Allow: GET, HEAD$')"
+check "unknown method 501"     "501 501" "$(code -X PURGE $B/) $(raw 'get / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n')"
+check "known method 405"       "405 405" "$(code -X DELETE $B/files/hello.txt) $(code -X PATCH $B/)"
+check "unknown method, auth first" 401 "$(code -X PURGE $B/secret/x)"
+# the request line alone is refused: answered before the head is complete (no 60 s wait)
+check "HTTP/0.9 line 400 at once" 400 "$(raw 'GET /health\r\n')"
+check "bad version at once"    505 "$(raw 'GET / HTTP/2.0\r\n')"
+check "bad line after CRLFs"   400 "$(raw '\r\n\r\nGET  / HTTP/1.1\r\n')"
 check "no 100 to HTTP/1.0"     0   "$(printf 'POST /files/hello.txt HTTP/1.0\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\nabc' | nc -w 2 127.0.0.1 $PORT | grep -c '100 Continue')"
 check "100 to HTTP/1.1"        1   "$(printf 'POST /files/hello.txt HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n' | nc -w 2 127.0.0.1 $PORT | grep -c '100 Continue')"
 # -t must reject security-relevant unsupported directives
