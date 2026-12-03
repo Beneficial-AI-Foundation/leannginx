@@ -341,6 +341,10 @@ def route (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath) :
       -- The upstream gets the path that was routed, decoded once and normalised, re-encoded
       -- strictly (nginx forwards the client's raw path, so `/admin/..%2Fapi/x` is routed as
       -- `/api/x` and reaches an upstream that does not decode `%2F` as `/admin/…`).
+      -- TRACE is refused (405), as nginx does: it is never forwarded, so the `Max-Forwards` rule
+      -- for TRACE (RFC 9110 §7.6.2) holds vacuously, and a TRACE cannot echo the request
+      -- (cookies, credentials) back (cross-site tracing).
+      if req.method == b!"TRACE" then .done (.error 405) else
       if np.segs.any proxyAmbiguous then .done (.error 400) else
       let uri := match up.uri with
         | some u => percentEncode u ++ percentEncodeStrict (np.uri.drop l.uri.length)

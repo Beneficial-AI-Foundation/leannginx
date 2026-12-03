@@ -137,9 +137,11 @@ inductive Final where
   /-- `return 444`: close without answering. -/
   | close
   /-- Proxy to `up` with this target and method; the client's body is forwarded only on the first
-  hop (`error_page` switches to GET); `adds` are the location's `add_header` fields. -/
+  hop (`error_page` switches to GET); `adds` are the location's `add_header` fields, `sets` its
+  effective `proxy_set_header` entries (values unexpanded) and `vars` the hop's variables to
+  expand them with (`proxyPlan`). -/
   | proxy (up : Upstream) (target : Bytes) (method : Bytes) (forwardBody : Bool)
-      (adds : List (Bytes × Bytes))
+      (adds : List (Bytes × Bytes)) (sets : List (Bytes × Bytes)) (vars : Vars)
   /-- More than `maxHops` internal redirects (an `error_page` or `try_files` cycle): answer
   `cycleFinal` and log `cycleLogLine uri`. -/
   | cycle (uri : Bytes)
@@ -149,7 +151,7 @@ inductive Final where
 def Final.source : Final → Option Action
   | .file p size mtime _ _ => some (.file p size mtime)
   | .listing dir _ _ _ => some (.autoindex dir)
-  | .proxy up t _ _ _ => some (.proxy up t)
+  | .proxy up t _ _ _ _ _ => some (.proxy up t)
   | _ => none
 
 /-- An error answer: nginx's page for `code`. -/
@@ -244,7 +246,8 @@ def hopOf (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes)
     .final (.simple code ((c.eff np).defaultType.getD b!"text/plain") t
       (allowFor code ++ addFor ((c.eff np).addHeaders.getD []) code))
   | .close => .final .close
-  | .proxy up t => .final (.proxy up t method err.isNone ((c.eff np).addHeaders.getD []))
+  | .proxy up t => .final (.proxy up t method err.isNone ((c.eff np).addHeaders.getD [])
+      ((c.eff np).proxyHeaders.getD []) (c.vars np query method))
 
 /-- Follow internal redirects for at most `fuel` hops; then `.cycle`. -/
 def serveLoop (c : ServeCtx) : Nat → NPath → Option Bytes → Bytes → Option (Nat × List (Bytes × Bytes)) → SStep

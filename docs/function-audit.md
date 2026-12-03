@@ -95,7 +95,9 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `lex`, `takeQuoted`, `unescape`, `lexAux`, `takeWord` | HAS | `vector_lex_escapes`, `takeQuoted_escaped`, `lex_roundtrip` (R27) |
 | `parseDirectives`, `parseBlock`, `takeArgs` | HAS | `parseDirectives_roundtrip`, `vector_parse_shape`, `vector_unterminated` |
 | `elabConfig`, `mainStep`, `elabHttp`, `httpStep`, `eventsStep` | HAS | `elabConfig_auth_faithful` (R27), `elabConfig_closed_world`, `_headers_ok`, `_rejects_security_in_location` (R28) |
-| `elabServer`, `serverStep`, `addLocation`, `locKey` | HAS | `elabServer_locations`, `elabServer_authBasic`, `elabServer_return_first` (R27) |
+| `elabServer`, `serverStep`, `addLocation`, `locKey` | HAS | `elabServer_locations`, `elabServer_authBasic`, `elabServer_return_first` (R27), `elabServer_no_self_proxy` |
+| `checkSelfProxy`, `selfProxy`, `proxyHitsListen`, `loopbackHost`, `loopHostNorm`, `withDefaultListen` | HAS | `elabConfig_no_self_proxy` (R35), `vector_proxy_config` |
+| `proxySetArgs`, `proxySetRefused`, `proxyVarKnown`, `varRefs` | HAS | `vector_proxy_config` (vectors: refused names, duplicates, unknown variables); the proxy layer drops refused names whatever the configuration (`usableSets_not_refused`, R36) |
 | `elabLocation`, `locStep`, `locHead` | HAS | `elabLocation_closed_world`, `_authBasic`, `_return_first` (R27) |
 | `classify`, `Known.ofName`, `securityRejected`, `silentDirectives`, `ignoredDirectives` | HAS | `classify_accepted`, `classify_security`, `securityNames_not_ignored` (R28), `vector_closed_world` |
 | `elabSetting`, `setOnce`, `headerArgs`, `errorPageArgs`, `authArg` | HAS | `elabSetting_auth_basic`, `_other_keeps_auth`, `_headers_ok`, `_errorPages_ok`; `fold_auth_at_most_once` (R27) |
@@ -193,8 +195,8 @@ name in passing (for example a type in a binder) does not count as HAS.
 | Function | Label | Theorems |
 |---|---|---|
 | `upstreamFields`, `forwardable`, `hopByHop`, `connTokens`, `needsLength`, `wireName` | HAS | `upstreamFields_host`, `_cl`, `forwardable_spec` (R31) |
-| `upstreamHead`, `upstreamLine` | HAS | `upstreamHead_lf` (R31), `upstreamLine_lf` |
-| `parseUpstreamHead`, `upstreamVerdict`, `upstreamFraming` | HAS | `parseUpstreamHead_spec`, `upstreamVerdict_final`, `upstreamFraming_spec` (R31) |
+| `upstreamHead`, `upstreamLine` | HAS | `upstreamHead_lf` (R31), `upstreamLine_lf` (`upstreamHead` is no longer used by the shell; `proxyHead` is) |
+| `parseUpstreamHead`, `upstreamVerdict`, `upstreamFraming` | HAS | `parseUpstreamHead_spec`, `upstreamVerdict_final`, `upstreamFraming_spec` (R31), `upstreamVerdict_interim` (R35) |
 | `clientFields`, `relayable`, `hiddenUpstream`, `notFraming` | HAS | `clientFields_cl`, `clientFields_te`, `relayable_spec` (R31) |
 | `relayMode`, `relayCounted`, `relayTake`, `UpFrame.delimited` | HAS | `relay_counted` (R31), `proxy_keep` |
 | `Dechunk.feed`, `.step`, `.feedAux`, `.afterSize`, `encodeChunk`, `hexNum` | HAS | `dechunk_exact` (R31), `dechunk_incremental` |
@@ -202,13 +204,24 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `upstreamHost` | WORTH | the `Host` value sent upstream (`host[:port]` from the configuration); `upstreamFields_host` covers whatever value it is given |
 | `maxInterim`, `maxChunkDigits` | SKIP | constants (bounds on 1xx answers and chunk-size digits) |
 
+## ProxyManners
+
+| Function | Label | Theorems |
+|---|---|---|
+| `proxyPlan`, `proxyFields`, `mfFields`, `maxForwards` | HAS | `proxyPlan_forward`, `_loop`, `_via`, `_options_zero`, `_options_dec`, `_options_bad`, `_other` (R35); `_set_empty`, `_set_value`, `_host`, `_cl`, `_no_hop` (R36) |
+| `viaHas`, `viaValue`, `viaWords` | HAS | `viaHas_of_mem`, `proxyPlan_via` (R35) |
+| `usableSets`, `dedupSets`, `setValue`, `setHost` | HAS | `usableSets_not_refused`, `usableSets_nodup`, `setValue_not_refused` (R36) |
+| `proxyHead` | HAS | `proxyHead_lf` (R36) |
+| `interimWire` | HAS | `interimWire_spec` (R35), `vector_interim` |
+| `proxyLookup`, `expandWith`, `expandProxy`, `addXForwardedFor`, `httpVarField` | HAS | `vector_proxy_plan` (vectors only: what each variable expands to is not stated for all inputs) |
+
 ## Main.lean
 
 | Function | Label | Where the decision lives now |
 |---|---|---|
 | `handle` | EXTRACT | `serveRequest` (R29), `cycleFinal`/`cycleLogLine` (R29, R32), `hopOf_redirect_location` (R33: `Location` sent as routed, never from `Host`) |
 | `connLoop`, `readFrame`, `readBody` | EXTRACT | `frame` (R30), `keepAfter`/`connHeader` (R30), `continueWire`, `plainOnTlsFinal` |
-| `proxyRequest`, `readUpHead`, `relayBody`, `relayExact`, `relayAll`, `relayDechunk` | EXTRACT | `upstreamHead`, `upstreamVerdict`, `clientFields`, `relayMode`, `Dechunk`, `upstreamErrorCode` (R31) |
+| `proxyRequest`, `readUpHead`, `relayBody`, `relayExact`, `relayAll`, `relayDechunk` | EXTRACT | `proxyPlan`, `proxyHead` (R35, R36), `upstreamVerdict`, `interimWire` (R35), `clientFields`, `relayMode`, `Dechunk`, `upstreamErrorCode` (R31) |
 | `sendFile`, `sendFileRange` | EXTRACT | `filePlan`, `fileResponse` (R20); the range is reached by reading (no seek in Lean 4.35) |
 | `sendSimple`, `sendFinalSimple`, `sendErrorPage` | EXTRACT | `simpleWire` (R19), `errorFinal` |
 | `accessLog`, `logTime` | EXTRACT | `accessLine`, `logEscape` (R32); `logTime` only formats the clock |

@@ -666,8 +666,8 @@ theorem parseUpstreamHead_spec (head : Bytes) (code : Nat) (hs : List (Bytes × 
       · simp at h
     · simp at h
 
-/-- **Interim responses are never relayed.** A final upstream answer has status 200–599 (1xx are
-skipped as `interim`), parsed by `parseUpstreamHead`, with the framing of `upstreamFraming`. -/
+/-- **Interim responses are never taken as the final one.** A final upstream answer has status
+200–599 (1xx are `interim`, relayed as such by `interimWire`, or refused when 101), parsed by `parseUpstreamHead`, with the framing of `upstreamFraming`. -/
 theorem upstreamVerdict_final (head : Bytes) (code : Nat) (hs : List (Bytes × Bytes)) (fr : UpFrame)
     (h : upstreamVerdict head = .final code hs fr) :
     200 ≤ code ∧ code ≤ 599 ∧ upstreamFraming code hs = some fr ∧
@@ -677,7 +677,7 @@ theorem upstreamVerdict_final (head : Bytes) (code : Nat) (hs : List (Bytes × B
   · simp at h
   · rename_i c fs hp
     split at h
-    · simp at h
+    · split at h <;> simp at h
     · rename_i hc
       split at h
       · rename_i fr' hfr
@@ -725,10 +725,11 @@ theorem vector_proxy_fields :
        (b!"accept", b!"*/*")] := by
   decide +kernel
 
-/-- Upstream head vectors: a 1xx is interim; conflicting `Content-Length` values and
+/-- Upstream head vectors: a 1xx is interim (101 is refused); conflicting `Content-Length` values and
 `Transfer-Encoding` with `Content-Length` are refused; `HTTP/2` is refused. -/
 theorem vector_upstream_heads :
-    upstreamVerdict b!"HTTP/1.1 100 Continue" = .interim ∧
+    upstreamVerdict b!"HTTP/1.1 100 Continue" = .interim 100 [] ∧
+    upstreamVerdict b!"HTTP/1.1 101 Switching Protocols\r\nUpgrade: x" = .bad ∧
     upstreamVerdict b!"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2" = .bad ∧
     upstreamVerdict b!"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked" = .bad ∧
     upstreamVerdict b!"HTTP/2 200 OK" = .bad ∧

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Upstream for scripts/smoke.sh: serves a directory like `python3 -m http.server`, plus a few
 paths that answer with awkward but possible upstream responses (chunked bodies, a reset after the
-head, interim 1xx responses, conflicting Content-Length).
+head, interim 1xx responses, a 101, conflicting Content-Length), and /echo-headers, which answers
+with the request's method and header fields, one "name: value" line each (names lower-cased).
 Usage: smoke_upstream.py PORT DIRECTORY"""
 import http.server, socketserver, sys, functools, socket, struct
 
@@ -12,15 +13,30 @@ RAW = {
                 b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nok\n",
     "/dupcl": b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd",
     "/extra": b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcEXTRA",
+    "/switch": b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: upgrade\r\n\r\n",
 }
 
 class H(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def echo_headers(self):
+        body = ("method: " + self.command + "\n" +
+                "".join(f"{k.lower()}: {v}\n" for k, v in self.headers.items())).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.echo_headers()
+
     def do_GET(self):
         p = self.path.split("?")[0]
-        if p in RAW:
+        if p.endswith("/echo-headers"):
+            self.echo_headers()
+        elif p in RAW:
             self.wfile.write(RAW[p]); self.wfile.flush(); self.close_connection = True
         elif p == "/reset":
             # a head promising 100000 bytes, a few of them, then a reset (RST, not FIN)

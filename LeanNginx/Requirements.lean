@@ -3,6 +3,7 @@ import LeanNginx.SpecCore
 import LeanNginx.SpecServe
 import LeanNginx.SpecAuthRegex
 import LeanNginx.SpecAccess
+import LeanNginx.SpecProxy2
 /-!
 # leannginx: the requirements
 
@@ -62,7 +63,7 @@ position. `Accepted ctx d` – directive `d` may stand in a block of kind `ctx`:
 for security and is either implemented and allowed there, or a listed no-effect knob without a
 block. `securityNames`, `securityRejected` – access-control and header-rewriting directives of
 stock nginx that are not implemented (`satisfy`, `limit_except`, `if`, `rewrite`,
-`set_real_ip_from`, `proxy_set_header`, `ssl_verify_client`, …). `framingHeaders` –
+`set_real_ip_from`, `proxy_hide_header`, `ssl_verify_client`, …). `framingHeaders` –
 `content-length`, `transfer-encoding`, `connection`. `locKey l` – the key under which nginx calls
 two locations duplicates (`=` URIs, prefix/`^~` URIs; regexes have none). `escQ w` – `w` with a
 backslash before every `"` and `\`.
@@ -111,7 +112,9 @@ What these requirements do **not** cover, so that nobody reads more into them th
 3. **Header values from outside the pure layer:** only the `Date` value (the shell's clock) and
    the values of relayed upstream fields. A proxied response carries the upstream's fields except
    hop-by-hop, framing and hidden ones (R31); their values are only cleaned by `renderHead` (R18),
-   not checked against their meaning.
+   not checked against their meaning. `proxy_set_header` values are the configuration's text
+   with the request's variables expanded (R36); the `Via` pseudonym is drawn at random by the
+   shell (R35).
 4. **Not implemented, and not claimed:** `If-Match`/`If-Unmodified-Since` (412); trailing
    wildcard and regex server names (refused by `nginx -t`); listen-address based server
    selection (port only); regex captures. `client_max_body_size` is enforced only in `http`;
@@ -696,7 +699,7 @@ accepts a configuration, every directive in it (at main level, in `events`, `htt
 listed no-effect knob (`worker_processes`, `sendfile`, …). No unknown or misplaced directive is
 skipped. The access-control and header-rewriting directives of stock nginx that are not
 implemented (`satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`, `set_real_ip_from`,
-`auth_request`, `proxy_set_header`, …) are on no no-effect list, are refused in every
+`auth_request`, `proxy_hide_header`, …) are on no no-effect list, are refused in every
 block, and a configuration with one in any location is refused: an operator who writes
 `satisfy any;` never gets a server that silently ignores it (`allow`/`deny` themselves are
 implemented, R39). Every effective `add_header` is a
@@ -820,7 +823,11 @@ names in `Connection`; a `Content-Length` exactly when the upstream body's lengt
 then exactly one, with that length; never `Transfer-Encoding` (`add_header` can add neither). The
 upstream's framing is accepted only when it is unambiguous (else 502); interim 1xx answers are
 never relayed; a chunked body is decoded exactly and nothing after its last chunk is relayed; a
-body of known length relays exactly that many bytes, whatever reads they arrive in.
+body of known length relays exactly that many bytes, whatever reads they arrive in. The
+request the shell actually sends is `proxyHead` of `proxyPlan`'s fields: `upstreamFields` plus
+`proxy_set_header`, `Max-Forwards` and `Via`, for which R36 restates the `Host`,
+`Content-Length`, hop-by-hop and line-count promises (`Host` may then be the configured
+`proxy_set_header Host` value).
 Source: RFC 9110 §7.6.1, §8.6, §15.2; RFC 9112 §6.3, §7.1; CWE-444, CWE-113. primary-spec -/
 theorem R31_proxy_heads :
     (∀ host m hs n, (upstreamFields host m hs n).filter (fun f => wireName f.1 == b!"host") =
@@ -1049,5 +1056,131 @@ theorem R39_access :
       obtain ⟨-, -, h1, h2, h3, h4, -, -⟩ := Spec.matches_spec n l a .unknown
       exact ⟨h1, h2, h3, h4⟩,
     Spec.parseAccessAddr_len⟩
+/-! ## Reverse proxy manners (RFC 9110 §7.6, §15.2) -/
+
+/-- **R35. The proxy does not forward to itself, announces itself, and keeps the hop rules.**
+Plain words: a `proxy_pass` that points back at its own server would forward each request to
+itself until connections run out. `nginx -t` refuses one that names, with the same port, one of
+the server's own listen addresses, or a loopback/"any" address (127.0.0.0/8, `::1`, `localhost`,
+`0.0.0.0`, `::`) when the server listens on every address (`proxyHitsListen`). Names that only
+resolve to this machine at run time are caught at run time instead: every request sent upstream
+carries this server's `Via` entry `viaValue minor pseudo` (`1.<minor> <pseudonym>`, the protocol
+the request came in with and a pseudonym chosen at random when the server starts), after the
+client's own `Via` fields; a request whose `Via` already names the pseudonym (`viaHas`) is not
+forwarded (`proxyPlan` answers `loop`, sent as 508 Loop Detected), and the entry this server
+adds is one that check recognises, so a loop stops at its second pass. `Via` is not added to
+responses: a reverse proxy is a gateway, which MAY send it there (nginx does not). An `OPTIONS`
+with `Max-Forwards: 0` is answered here (`options`, a 200), with `n+1` it is forwarded with
+exactly one `Max-Forwards: n`, with an invalid or repeated value it is refused (400); other
+methods are never answered or refused for it. `TRACE` is never proxied (routing answers 405, as
+nginx does), so the `Max-Forwards` rule for TRACE holds vacuously. An interim (1xx) upstream
+answer is never taken as the final one: it is a 1xx other than 101 (an upstream 101 is a 502),
+relayed to an HTTP/1.1 client as its status line and relayable fields (`interimWire`), and not
+at all to an HTTP/1.0 client.
+Not covered: the pseudonym's randomness and that every worker process uses the same one (the
+shell does both); a loop through another proxy that strips `Via`; the request line still says
+`HTTP/1.0` (RFC 9112 §2.3 asks for the proxy's own version; see `rfc-musts.csv`).
+Vocabulary: `proxyPlan pseudo minor method host hs bodyLen look sets` – the proxy's decision for a
+request received over HTTP/1.`minor` with fields `hs`, sent upstream as `method` with default
+`Host` `host`, `proxy_set_header` entries `sets` and variables `look`; `maxForwards hs` – the
+parsed `Max-Forwards` (`absent`, `bad`, `val n`); `selfProxy`/`proxyHitsListen` – a location's
+upstream reaching one of its server's listeners; `interimWire minor code hs` – what the client
+gets for an interim answer.
+Source: RFC 9110 §7.6, §7.6.2, §7.6.3, §9.3.8, §15.2; nginx (TRACE is 405). primary-spec -/
+theorem R35_proxy_manners :
+    (∀ ds cfg w, elabConfig ds = .ok (cfg, w) →
+      ∀ sv ∈ cfg.http.servers, ∀ l ∈ sv.locations, ∀ up, l.proxy = some up →
+        ∀ li ∈ sv.listens, proxyHitsListen up li = false) ∧
+    (∀ pseudo minor method host hs bodyLen look sets, viaHas pseudo hs = true →
+      proxyPlan pseudo minor method host hs bodyLen look sets = .loop) ∧
+    (∀ pseudo minor method host hs bodyLen look sets fs,
+      proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs →
+      viaHas pseudo hs = false ∧
+      fs.filter (fun f => wireName f.1 == b!"via") =
+        (forwardable hs).filter (fun f => wireName f.1 == b!"via") ++
+          [(b!"Via", viaValue minor pseudo)]) ∧
+    (∀ pseudo minor (hs : List (Bytes × Bytes)) n, isToken pseudo = true →
+      wireName n = b!"via" → (n, viaValue minor pseudo) ∈ hs → viaHas pseudo hs = true) ∧
+    (∀ pseudo minor host hs bodyLen look sets, viaHas pseudo hs = false →
+      (maxForwards hs = .val 0 →
+        proxyPlan pseudo minor b!"OPTIONS" host hs bodyLen look sets = .options) ∧
+      (maxForwards hs = .bad →
+        proxyPlan pseudo minor b!"OPTIONS" host hs bodyLen look sets = .badMaxForwards) ∧
+      (∀ n, maxForwards hs = .val (n + 1) →
+        ∃ fs, proxyPlan pseudo minor b!"OPTIONS" host hs bodyLen look sets = .forward fs ∧
+          fs.filter (fun f => wireName f.1 == b!"max-forwards") =
+            [(b!"Max-Forwards", decDigits n)])) ∧
+    (∀ pseudo minor method host hs bodyLen look sets, method ≠ b!"OPTIONS" →
+      proxyPlan pseudo minor method host hs bodyLen look sets = .loop ∨
+        ∃ fs, proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs) ∧
+    (∀ h sv req v np o up target, (route h sv req v np).run o = .proxy up target →
+      req.method ≠ b!"TRACE") ∧
+    (∀ head code hs, upstreamVerdict head = .interim code hs →
+      100 ≤ code ∧ code < 200 ∧ code ≠ 101 ∧ parseUpstreamHead head = some (code, hs)) ∧
+    (∀ minor code hs, interimWire 0 code hs = [] ∧
+      (minor ≠ 0 → interimWire minor code hs = renderHead code (relayable hs) ∧
+        ∀ f ∈ relayable hs,
+          wireName f.1 ≠ b!"content-length" ∧ wireName f.1 ≠ b!"transfer-encoding")) :=
+  ⟨Spec.elabConfig_no_self_proxy, Spec.proxyPlan_loop,
+    fun pseudo minor method host hs bodyLen look sets fs h =>
+      ⟨(Spec.proxyPlan_forward pseudo minor method host hs bodyLen look sets fs h).1,
+        Spec.proxyPlan_via pseudo minor method host hs bodyLen look sets fs h⟩,
+    fun pseudo minor hs n hp hn hm => Spec.viaHas_of_mem pseudo minor hp hs n hn hm,
+    fun pseudo minor host hs bodyLen look sets hv =>
+      ⟨Spec.proxyPlan_options_zero pseudo minor host hs bodyLen look sets hv,
+        Spec.proxyPlan_options_bad pseudo minor host hs bodyLen look sets hv,
+        fun n hm => Spec.proxyPlan_options_dec pseudo minor host hs bodyLen look sets n hv hm⟩,
+    Spec.proxyPlan_other, Spec.route_proxy_not_trace, Spec.upstreamVerdict_interim,
+    Spec.interimWire_spec⟩
+
+/-- **R36. `proxy_set_header` removes or replaces exactly the fields it names, and the upstream
+head stays unambiguous.** Plain words: the effective `proxy_set_header` entries of a location
+(inherited as a whole from the nearest block that has any, as in nginx) are expanded with the
+request's variables (`setValue look sets n` is the expanded value for field `n`, `look` the
+variables: `$remote_addr`, `$host`, `$proxy_add_x_forwarded_for`, `$http_<name>`, …). For every
+configuration, request and set of entries, when the request is forwarded: (a) a field set to an
+empty value is absent from the upstream request, whatever the client sent
+(`proxy_set_header Authorization "";` guarantees the client's credentials never reach the
+upstream); (b) a field set to a non-empty value appears exactly once, with the expanded value,
+replacing the client's; `Host` appears exactly once, the set value if it expands to something,
+else the configured upstream's; (c) no field the proxy owns can be set (`proxySetRefused`:
+`Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `Keep-Alive`, `TE`, `Trailer`,
+`Proxy-Connection`, `Expect`, `Via`, `Max-Forwards`; `nginx -t` refuses them too), so R31's
+promises still hold: exactly one `Content-Length` as the body requires, no hop-by-hop field but
+the proxy's own `Host`, `Connection: close` and `Content-Length`, and one line per field, so no
+expanded value can split the request (values are cleaned by `renderField`, R18).
+Not covered: that each variable expands to what nginx would put there beyond the vectors
+(`vector_proxy_plan`); `$remote_addr` comes from the shell.
+Source: nginx `proxy_set_header`; RFC 9110 §7.6.1; CWE-113, CWE-444. -/
+theorem R36_proxy_set_header :
+    (∀ pseudo minor method host hs bodyLen look sets fs n,
+      proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs →
+      n ≠ b!"host" →
+      (setValue look sets n = some [] → fs.filter (fun f => wireName f.1 == n) = []) ∧
+      (∀ v, v ≠ [] → setValue look sets n = some v →
+        ∃ name, wireName name = n ∧ fs.filter (fun f => wireName f.1 == n) = [(name, v)])) ∧
+    (∀ look sets n v, setValue look sets n = some v → n ∉ proxySetRefused) ∧
+    (∀ pseudo minor method host hs bodyLen look sets fs,
+      proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs →
+      fs.filter (fun f => wireName f.1 == b!"host") =
+        [(b!"Host", match setValue look sets b!"host" with
+          | some v => if v.isEmpty then host else v
+          | none => host)] ∧
+      fs.filter (fun f => wireName f.1 == b!"content-length") =
+        (if bodyLen > 0 || needsLength method then [(b!"Content-Length", decDigits bodyLen)] else []) ∧
+      (∀ f ∈ fs, wireName f.1 ∈ hopByHop →
+        f.1 = b!"Host" ∨ f = (b!"Connection", b!"close") ∨
+          f = (b!"Content-Length", decDigits bodyLen))) ∧
+    (∀ m t fs, (∀ c ∈ m ++ t, c ≠ 10) → (proxyHead m t fs).count 10 = fs.length + 2) :=
+  ⟨fun pseudo minor method host hs bodyLen look sets fs n h hn =>
+      ⟨fun he => Spec.proxyPlan_set_empty pseudo minor method host hs bodyLen look sets fs n hn he h,
+        fun v hv hs' => Spec.proxyPlan_set_value pseudo minor method host hs bodyLen look sets fs n v
+          hn hv hs' h⟩,
+    Spec.setValue_not_refused,
+    fun pseudo minor method host hs bodyLen look sets fs h =>
+      ⟨Spec.proxyPlan_host pseudo minor method host hs bodyLen look sets fs h,
+        Spec.proxyPlan_cl pseudo minor method host hs bodyLen look sets fs h,
+        Spec.proxyPlan_no_hop pseudo minor method host hs bodyLen look sets fs h⟩,
+    Spec.proxyHead_lf⟩
 
 end LeanNginx.Requirements

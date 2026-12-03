@@ -396,8 +396,10 @@ theorem route_ends (P : Action → Prop) (h : HttpConf) (sv : Server) (req : Req
     split
     · exact hlret _ hs ‹_›
     · split
-      · exact herr 400 (by decide) (by decide)
-      · exact hproxy _ _
+      · exact herr 405 (by decide) (by decide)
+      · split
+        · exact herr 400 (by decide) (by decide)
+        · exact hproxy _ _
     · rename_i hl _
       split
       · exact herr 405 (by decide) (by decide)

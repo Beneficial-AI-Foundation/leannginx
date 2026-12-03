@@ -16,7 +16,7 @@ def crlf : Bytes := [13, 10]
 
 def reason (code : Nat) : Bytes :=
   match code with
-  | 100 => b!"Continue" | 200 => b!"OK" | 201 => b!"Created" | 204 => b!"No Content"
+  | 100 => b!"Continue" | 103 => b!"Early Hints" | 200 => b!"OK" | 201 => b!"Created" | 204 => b!"No Content"
   | 206 => b!"Partial Content" | 301 => b!"Moved Permanently" | 302 => b!"Found"
   | 303 => b!"See Other" | 304 => b!"Not Modified" | 307 => b!"Temporary Redirect"
   | 308 => b!"Permanent Redirect" | 400 => b!"Bad Request" | 401 => b!"Unauthorized"
@@ -27,7 +27,7 @@ def reason (code : Nat) : Bytes :=
   | 431 => b!"Request Header Fields Too Large"
   | 500 => b!"Internal Server Error" | 501 => b!"Not Implemented" | 502 => b!"Bad Gateway"
   | 503 => b!"Service Temporarily Unavailable" | 504 => b!"Gateway Time-out"
-  | 505 => b!"HTTP Version Not Supported"
+  | 505 => b!"HTTP Version Not Supported" | 508 => b!"Loop Detected"
   | _ => []
 
 def statusLine (code : Nat) : Bytes :=

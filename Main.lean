@@ -1,4 +1,5 @@
 import LeanNginx.Proxy
+import LeanNginx.ProxyManners
 import LeanNginx.Serve
 import LeanTLS.Server
 import Zip.Native.Gzip
@@ -11,8 +12,8 @@ Everything that touches sockets, files and clocks lives here; every decision is 
 pure, specified code in `LeanNginx/`: request framing (`frame`, `keepAfter`), request parsing
 (`parseRequest`), the whole answer with internal redirects and `error_page` (`serveRequest`,
 over `route`/`routeAuth`), file answers (`filePlan`, `gzipHeaders`), the proxy's request and
-response heads and body framing (`upstreamHead`, `upstreamVerdict`, `clientFields`,
-`relayMode`, `Dechunk`), responses (`renderHead`, `simpleWire`, `errorPage`, `autoindexPage`) and
+response heads and body framing (`proxyPlan`, `proxyHead`, `upstreamVerdict`, `interimWire`,
+`clientFields`, `relayMode`, `Dechunk`), responses (`renderHead`, `simpleWire`, `errorPage`, `autoindexPage`) and
 log lines (`accessLine`, `cycleLogLine`). This file only moves bytes; it is not covered by specs.
 
 Networking uses Lean's built-in `Std.Async` (libuv); TLS 1.3 comes from LeanTLS
@@ -156,6 +157,8 @@ structure Env where
   /-- The `root`/`alias` directories that live on a case-insensitive file system (macOS, Windows,
   casefolded Linux mounts); see `statPath`. -/
   caseless : List Bytes := []
+  /-- This server's `Via` pseudonym (random per start, shared by its worker processes). -/
+  via : Bytes := b!"lnginx"
 
 def Env.http (e : Env) : HttpConf := e.cfg.http
 
@@ -523,12 +526,24 @@ def relayBody (up c : Link) (mode : RelayMode) (rest : ByteArray) : Async (Nat �
     | .dechunk => relayDechunk up c .start rest 0
   catch _ => return (0, false)
 
-/-- Proxy a request: `upstreamHead` + body to the upstream, then relay its answer with
+/-- Proxy a request: `proxyPlan` decides (508 for a request that already went through this
+server, the `OPTIONS`/`Max-Forwards: 0` answer, or the fields to forward), then `proxyHead` + body
+to the upstream; interim (1xx) answers are relayed as `interimWire` says, the final one with
 `clientFields`. Once the head is sent to the client, no other response is ever written on this
 connection: a failure while relaying closes it. -/
 def proxyRequest (env : Env) (c : Link) (req : Request) (body : ByteArray)
-    (up : Upstream) (target method : Bytes) (adds : List (Bytes × Bytes)) : Async Out := do
+    (up : Upstream) (target method : Bytes) (adds sets : List (Bytes × Bytes)) (vars : Vars) :
+    Async Out := do
   let head := req.method == b!"HEAD"
+  let ka := env.http.keepaliveTimeout
+  let fields ← match proxyPlan env.via req.minor method (upstreamHost up) req.headers body.size
+      (proxyLookup req.headers vars up) sets with
+    | .forward fs => pure fs
+    | .loop =>
+      eprintln s!"request loop detected: Via already names this server, not forwarded to {up.host}:{up.port}"
+      return ← sendErrorPage env c head 508
+    | .badMaxForwards => return ← sendErrorPage env c head 400
+    | .options => return ← sendSimple env c head (keepAfter ka req 200 true) 200 b!"text/plain" [] []
   let upSock? ← try (some <$> connectUpstream up) catch e => do
     eprintln s!"connect() to {up.host}:{up.port} failed ({e}) while connecting to upstream"
     pure none
@@ -537,7 +552,7 @@ def proxyRequest (env : Env) (c : Link) (req : Request) (body : ByteArray)
   let us := tcpLink uw
   let headSent ← IO.mkRef false
   try
-    us.send (bytesOf (upstreamHead method target (upstreamHost up) req.headers body.size) ++ body)
+    us.send (bytesOf (proxyHead method target fields) ++ body)
     let deadline := (← IO.monoMsNow) + 60000
     let mut buf := ByteArray.empty
     let mut res : Except UpFailure (Nat × List (Bytes × Bytes) × UpFrame × ByteArray) := .error .bad
@@ -545,7 +560,10 @@ def proxyRequest (env : Env) (c : Link) (req : Request) (body : ByteArray)
       match ← readUpHead us buf 0 deadline with
       | .ok h rest =>
         match upstreamVerdict h.toList with
-        | .interim => buf := rest
+        | .interim code ihs =>
+          let w := interimWire req.minor code ihs
+          unless w.isEmpty do sendB c w
+          buf := rest
         | .final code hs fr => res := .ok (code, hs, fr, rest); break
         | .bad => res := .error .bad; break
       | .timeout => res := .error .timeout; break
@@ -554,7 +572,6 @@ def proxyRequest (env : Env) (c : Link) (req : Request) (body : ByteArray)
     match res with
     | .error e => closeConn us; sendErrorPage env c head (upstreamErrorCode e)
     | .ok (code, hs, fr, rest) =>
-      let ka := env.http.keepaliveTimeout
       let keep := keepAfter ka req code fr.delimited
       sendB c (renderHead code (clientFields (← baseHeadersIO env) code hs fr adds keep))
       headSent.set true
@@ -646,8 +663,8 @@ def handle (env : Env) (port : Nat) (peer : String) (client : ClientAddr) (c : L
     let es ← listDir dir
     sendSimple env c head (keepAfter ka req code true) code b!"text/html" (autoindexPage uri es) ex
   | .file path size mtime eff err => sendFile env c req path size mtime eff err
-  | .proxy up target method fwd adds =>
-    proxyRequest env c req (if fwd then body else .empty) up target method adds
+  | .proxy up target method fwd adds sets pv =>
+    proxyRequest env c req (if fwd then body else .empty) up target method adds sets pv
   | .close | .cycle _ => return { status := 444, sent := 0, keep := false }
 
 def firstLine (h : ByteArray) : Bytes := (headLines (h.extract 0 (min h.size 8192)).toList).headD []
@@ -857,6 +874,13 @@ def main (args : List String) : IO UInt32 := do
   -- workers (this binary again, marked by LNGINX_WORKER) and waits; each worker binds its own
   -- listening sockets with SO_REUSEPORT and the kernel spreads connections over them.
   let isWorker := (← IO.getEnv "LNGINX_WORKER").isSome
+  -- the `Via` pseudonym: random per start, passed to the worker processes (LNGINX_VIA), so a
+  -- request that comes back to any of them is recognised (`proxyPlan`)
+  let via ← match ← IO.getEnv "LNGINX_VIA" with
+    | some v => pure v
+    | none => do
+      let r ← IO.getRandomBytes 8
+      pure ("lnginx-" ++ toStr (r.toList.flatMap fun x => if x < 16 then 48 :: hexDigitsB x.toNat else hexDigitsB x.toNat))
   let mut nWorkers := match cfg.workers with
     | some n => n
     | none => max 1 (System.Platform.Internal.getHardwareConcurrency ()).toNat
@@ -868,7 +892,7 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln s!"leannginx/{version}: master, starting {nWorkers} worker processes"
     let mut kids : Array (IO.Process.Child {}) := #[]
     for i in [0:nWorkers] do
-      let workerEnv := #[("LNGINX_WORKER", some (toString i))]
+      let workerEnv := #[("LNGINX_WORKER", some (toString i)), ("LNGINX_VIA", some via)]
       let kid ← IO.Process.spawn { cmd := exe.toString, args := args.toArray, env := workerEnv }
       kids := kids.push kid
     let mut rc : UInt32 := 0
@@ -893,7 +917,8 @@ def main (args : List String) : IO UInt32 := do
   unless caseless.isEmpty || quiet do
     IO.eprintln s!"  case-insensitive file system under {caseless.map toStr}: file names must match exactly"
   let env : Env := { cfg, log, idents, users, caseless, watches := ← Std.Mutex.new {}, active := ← IO.mkRef 0, nextId := ← IO.mkRef 0,
-                     dateCache := ← IO.mkRef (0, []), fileCache := ← Std.Mutex.new {} }
+                     dateCache := ← IO.mkRef (0, []), fileCache := ← Std.Mutex.new {},
+                     via := ofStr via }
   -- listeners: one socket per distinct address:port (TLS if any `listen` on it says `ssl`)
   let listens := cfg.http.servers.flatMap (·.listens)
   let uniq := listens.foldl (fun acc l =>

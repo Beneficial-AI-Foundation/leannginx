@@ -43,10 +43,12 @@ rather than implemented).
 | R27–R28 | The configuration means what its text says (`auth_basic` from the nearest block, servers and locations in text order, no duplicate locations, quoted strings decoded as nginx does); `nginx -t` accepts only what is implemented or a listed no-op, and refuses `satisfy`, `limit_except`, `if`, … instead of ignoring them |
 | R29 | `auth_basic` and confinement hold for the whole answer, across index files, `try_files` and `error_page` (at most 10 hops) |
 | R30 | Request framing matches a front proxy's (no desync); keep-alive decided in one place and announced truthfully |
-| R31 | Proxy heads are unambiguous both ways: one `Host`, one `Content-Length`, no hop-by-hop fields, no 1xx relayed, chunked bodies decoded exactly, counted bodies relayed exactly |
+| R31 | Proxy heads are unambiguous both ways: one `Host`, one `Content-Length`, no hop-by-hop fields, no 1xx taken as the final answer, chunked bodies decoded exactly, counted bodies relayed exactly |
 | R32 | Error answers keep `Allow`/`WWW-Authenticate` through `error_page`; access and error log lines cannot be forged |
 | R33 | A `Location` comes only from `return` or the directory slash redirect, and is never `//other-host` |
 | R39 | `allow`/`deny`: the first matching rule decides (no match: allowed), the nearest level's list replaces inherited ones; a refused client gets 403 before `auth_basic`, and no content of that location through index, `try_files` or `error_page`; CIDR matching is "same first `len` bits" |
+| R35 | Proxy manners: no forwarding loops (`nginx -t` refuses a `proxy_pass` to the server itself; a request whose `Via` names this server gets 508), `Via` appended upstream, `Max-Forwards` for `OPTIONS`, `TRACE` never proxied, 1xx relayed to HTTP/1.1 clients only |
+| R36 | `proxy_set_header`: an empty value removes the field, any other value replaces the client's exactly once; the upstream head stays unambiguous |
 
 Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
 CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors
@@ -148,7 +150,7 @@ To install it, copy the binary somewhere on your `PATH`, for example
 | Main / events | `worker_processes` (Linux: SO_REUSEPORT workers), `events { worker_connections N; }` (open client connections per process, default 512; more are closed at once); `user`, `pid`, … accepted |
 | `http` | `server`, `types`, `include`, `default_type`, `access_log` (path or `off`), `keepalive_timeout`, `server_tokens`, `client_max_body_size`, plus everything inheritable below |
 | `server` | `listen` (`port`, `addr:port`, `[v6]:port`, `default_server`, `ssl`), `server_name` (exact, `*.example.com`, `.example.com`), `location`, `return` |
-| `location` | `=` exact, `^~`, prefix, `~` and `~*` regex; nginx's order (exact, longest prefix, first matching regex unless the prefix is `^~`). `root`, `alias`, `index`, `autoindex`, `try_files` (incl. `=404`, `$uri/`, fallback URI), `return code [text\|URL]` (incl. `444`), `proxy_pass http://…`, `add_header`, `error_page` |
+| `location` | `=` exact, `^~`, prefix, `~` and `~*` regex; nginx's order (exact, longest prefix, first matching regex unless the prefix is `^~`). `root`, `alias`, `index`, `autoindex`, `try_files` (incl. `=404`, `$uri/`, fallback URI), `return code [text\|URL]` (incl. `444`), `proxy_pass http://…`, `proxy_set_header`, `add_header`, `error_page` |
 | Access | `allow`/`deny` (`address`, `CIDR`, IPv4 and IPv6, `unix:`, `all`) in `http`, `server`, `location`: first match wins, 403 (with `error_page 403`) before `auth_basic` (nginx's default `satisfy all`); an IPv4-mapped IPv6 peer is checked as IPv4 when the list has IPv4 rules, as nginx does; a network with host bits set is masked with a warning. The address is the TCP peer: behind a load balancer it is the balancer's (`set_real_ip_from`/`real_ip_header` are refused) |
 | HTTPS | `listen … ssl`, `ssl_certificate`, `ssl_certificate_key` (ECDSA P-256 or RSA, PEM), SNI picks the server's certificate, TLS 1.3 with ChaCha20-Poly1305 and X25519/P-256, `$scheme`, nginx's 400 for plain HTTP on a TLS port. `ssl_protocols`, `ssl_ciphers`, `ssl_session_*` are accepted and ignored |
 | gzip | `gzip`, `gzip_types` (`text/html` always, `*` for all), `gzip_min_length`, `gzip_comp_level`, `gzip_vary`; weak ETags for compressed responses, never for ranges |
@@ -157,13 +159,13 @@ To install it, copy the binary somewhere on your `PATH`, for example
 | HTTP | HTTP/1.0 and 1.1, keep-alive, pipelining, `Expect: 100-continue`, `HEAD`, absolute-form targets, `405` for non-GET on static files |
 | Static files | MIME types, `Last-Modified`, nginx-format `ETag`, `If-None-Match`, `If-Modified-Since`, single byte ranges (`206`/`416`, `If-Range`), streaming of large files |
 | Errors | nginx's built-in error pages; `error_page` internal redirects (keeping the status code); at most 10 internal redirects |
-| Proxy | `proxy_pass http://host[:port][/uri]` with DNS, nginx's URI replacement rule, hop-by-hop header removal, `502`/`504` |
+| Proxy | `proxy_pass http://host[:port][/uri]` with DNS, nginx's URI replacement rule, hop-by-hop header removal, `502`/`504`; `proxy_set_header` (inherited as in nginx; an empty value removes the field; `$proxy_host`, `$proxy_port`, `$proxy_add_x_forwarded_for`, `$http_<name>` and the variables above; framing, connection, `Via` and `Max-Forwards` fields are refused); `Via` on upstream requests with loop detection (508), `Max-Forwards` for `OPTIONS`, `TRACE` refused (405), 1xx relayed to HTTP/1.1 clients |
 
 Directives that only tune nginx internals (`sendfile`, `tcp_nopush`, hash sizes, timeouts, …)
 are accepted silently. Ones whose absence changes responses (`expires`, `charset`,
 `log_format`, `gzip_proxied`, …) are accepted with a warning. Access-control and
 header-rewriting directives that are not implemented (`satisfy`, `limit_except`, `if`,
-`rewrite`, `set_real_ip_from`, `proxy_set_header`, `ssl_verify_client`, …), duplicate locations, and
+`rewrite`, `set_real_ip_from`, `proxy_hide_header`, `ssl_verify_client`, …), duplicate locations, and
 `client_max_body_size` outside `http` are refused by `lnginx -t` (R28).
 
 ## How it is built
@@ -179,11 +181,12 @@ LeanNginx/Response.lean  headers, error pages, ranges, gzip     │
 LeanNginx/Auth.lean      Basic auth, the user file               │
 LeanNginx/Crypt.lean     SHA-256-crypt                           │
 LeanNginx/Serve.lean     internal redirects, error_page, framing │
-LeanNginx/Proxy.lean     upstream heads, relaying, chunked      ─┘
+LeanNginx/Proxy.lean     upstream heads, relaying, chunked       │
+LeanNginx/ProxyManners.lean  Via, Max-Forwards, proxy_set_header ─┘
 LeanNginx/Proofs/        supporting lemmas (CryptVector/: generated by scripts/gen_crypt_vector.py)
 LeanNginx/Requirements.lean  the contract: 33 requirements, read this first
 LeanNginx/Spec*.lean     the specification (the test suite): Spec, SpecConfig, SpecCore,
-                         SpecServe, SpecAuthRegex
+                         SpecServe, SpecAuthRegex, SpecProxy2
 LeanNginx/Audit.lean     generated axiom audit of every requirement and spec
 Main.lean                IO shell: sockets, TLS, files, clock, logs (not specified)
 ```
@@ -393,8 +396,12 @@ Where the time goes, and what was done about it:
 - Not a security audit: the proofs cover the pure core; `Main.lean`, LeanTLS's connection loop,
   the Lean runtime and libuv are tested, not proved.
 - Request bodies with `Transfer-Encoding: chunked` get `411 Length Required`.
-- `proxy_pass` speaks HTTP/1.0 to the upstream, does not support `https://` upstreams or
-  WebSockets, and keeps the client connection open after a proxied response only when the
+- `proxy_set_header Host ""` keeps the upstream's own `Host` (nginx would send none); a second
+  `proxy_set_header` for the same field in one block is refused (nginx sends both). `Via` is added
+  to upstream requests only, not to responses (a gateway may omit it there; nginx sends none).
+- `proxy_pass` speaks HTTP/1.0 to the upstream (so it sends `HTTP/1.0` in the request line,
+  while its `Via` entry names the client's protocol), does not support `https://` upstreams or
+  WebSockets (an upstream `101` is a 502), and keeps the client connection open after a proxied response only when the
   upstream's body length is known. An `error_page` that points at a proxied location is fetched
   with GET and without the request body.
 - Multipart byte ranges (several ranges in one request) are answered with the whole file, which

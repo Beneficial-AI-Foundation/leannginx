@@ -8,6 +8,7 @@ BIN=${1:-.lake/build/bin/lnginx}
 PORT=18089
 UP=18090
 TLSPORT=18091
+LOOPPORT=18093
 TMP=$(mktemp -d)
 trap 'kill $SRV $UPS 2>/dev/null; rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/up" && echo "from upstream" > "$TMP/up/u.txt"
@@ -68,8 +69,18 @@ http {
     location ~ ^/admin\$ { return 200 "admin\n"; }
     location ~ ^/px/[[:digit:]]+\$ { return 200 "posix\n"; }
     location = /ru { return 200 "\$request_uri\n"; }
+    proxy_set_header X-Srv srv;
+    location /hdr/ {
+      proxy_pass http://127.0.0.1:$UP/;
+      proxy_set_header Authorization "";
+      proxy_set_header X-Real-IP \$remote_addr;
+      proxy_set_header Host \$host;
+      proxy_set_header X-Fwd \$proxy_add_x_forwarded_for;
+    }
+    location /loop/ { proxy_pass http://127.0.0.1:$LOOPPORT; }
     error_page 404 /404.html;
   }
+  server { listen 127.0.0.1:$LOOPPORT; location / { proxy_pass http://127.0.0.1:$PORT; } }
   server { listen 127.0.0.1:$PORT; server_name *.vhost.test; return 200 "vhost \$host\n"; }
   server {
     listen 127.0.0.1:$PORT; server_name acl.test; root $TMP/acl;
@@ -192,7 +203,7 @@ check "no 100 to HTTP/1.0"     0   "$(printf 'POST /files/hello.txt HTTP/1.0\r\n
 check "100 to HTTP/1.1"        1   "$(printf 'POST /files/hello.txt HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n' | nc -w 2 127.0.0.1 $PORT | grep -c '100 Continue')"
 # -t must reject security-relevant unsupported directives
 rejconf() { printf 'http{server{listen 127.0.0.1:%d;%s}}\n' "$PORT" "$1" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?; }
-check "reject proxy_set_header" 1 "$(rejconf 'proxy_set_header X-Forwarded-For "";')"
+check "accept proxy_set_header" 0 "$(rejconf 'proxy_set_header X-Forwarded-For "";')"
 check "reject user"            1 "$(printf 'user nginx;\nhttp{server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?)"
 check "reject add_header always" 1 "$(rejconf 'add_header X-Frame-Options DENY always;')"
 check "accept add_header (2-arg)" 0 "$(rejconf 'add_header X-Frame-Options DENY;')"
@@ -215,7 +226,7 @@ check "reject unknown regex escape" "1" "$("$BIN" -t -c "$TMP/bad3.conf" >/dev/n
 # Main.lean decisions moved into the pure layer (serveRequest, frame, proxy heads), 2026-11-30
 check "proxy chunked decoded"  "hello chunked" "$(curl -s $B/up2/chunked)"
 check "proxy chunked: no TE"   0 "$(curl -s -D - -o /dev/null $B/up2/chunked | grep -ci '^transfer-encoding')"
-check "proxy 1xx skipped"      "200 ok" "$(curl -s -w '%{http_code} ' -o "$TMP/o" $B/up2/interim; cat "$TMP/o")"
+check "proxy 1xx then final"   "200 ok" "$(curl -s -w '%{http_code} ' -o "$TMP/o" $B/up2/interim; cat "$TMP/o")"
 check "proxy conflicting CL"   502 "$(code $B/up2/dupcl)"
 check "proxy relays CL bytes"  "abc" "$(printf 'GET /up2/extra HTTP/1.0\r\nHost: a\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d')"
 check "proxy reset: one head"  1 "$(printf 'GET /up2/reset HTTP/1.1\r\nHost: a\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | grep -ac '^HTTP/1')"
@@ -265,6 +276,31 @@ check "access: -t refuses bad CIDR" "1 1 1 1 1 1" "$(rejconf 'allow 10.0.0.0/33;
 check "access: -t accepts forms"   0 "$(rejconf 'allow 2001:db8::/32; allow ::ffff:10.0.0.0/104; allow unix:; deny 192.168.0.0/16; deny all;')"
 check "access: host bits warn"     "0 1" "$(rejconf 'allow 10.1.2.3/8;') $(printf 'http{server{listen 127.0.0.1:%d;allow 10.1.2.3/8;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" 2>&1 | grep -c 'low address bits of 10.1.2.3/8')"
 check "access: not in main/limit_except" "1 1" "$(printf 'allow all;\nhttp{server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?) $(rejconf 'location /a { limit_except GET { deny all; } }')"
+# proxy manners and proxy_set_header (WS2, 2026-12-03)
+rejloop() { printf 'http{server{listen 127.0.0.1:%d;location / {proxy_pass %s;}}}\n' "$PORT" "$1" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" 2>&1; }
+check "reject self proxy_pass" "1 1" "$(rejloop http://127.0.0.1:$PORT/ >/dev/null; echo $?) $(rejloop http://localhost:$PORT | grep -c 'points back at this server')"
+check "accept proxy to other port" 0 "$(rejloop http://127.0.0.1:$UP/ >/dev/null; echo $?)"
+check "runtime loop is 508"    508 "$(code --max-time 10 $B/loop/x)"
+check "upstream sees Via"      1 "$(curl -s $B/up2/echo-headers | grep -c '^via: 1.1 lnginx-[0-9a-f]\{16\}$')"
+check "client Via kept, ours last" "via: 1.0 front|via: 1.1 lnginx-" "$(curl -s -H 'Via: 1.0 front' $B/up2/echo-headers | grep '^via:' | cut -c1-16 | tr '\n' '|' | sed 's/|$//')"
+check "no Via to the client"   0 "$(curl -s -D - -o /dev/null $B/up2/u.txt | grep -ci '^via:')"
+H=$(curl -s -u smoke:hunter2 -H 'X-Real-IP: 6.6.6.6' -H 'X-Forwarded-For: 1.2.3.4' -H 'Host: myhost.test' $B/hdr/echo-headers)
+check "set Authorization \"\" strips" 0 "$(echo "$H" | grep -c '^authorization:')"
+check "set X-Real-IP remote_addr" "x-real-ip: 127.0.0.1" "$(echo "$H" | grep '^x-real-ip:')"
+check "set Host \$host"        "host: myhost.test" "$(echo "$H" | grep '^host:')"
+check "proxy_add_x_forwarded_for" "x-fwd: 1.2.3.4, 127.0.0.1" "$(echo "$H" | grep '^x-fwd:')"
+check "set list replaces outer" "0 1" "$(echo "$H" | grep -c '^x-srv:') $(curl -s $B/up2/echo-headers | grep -c '^x-srv: srv$')"
+check "default Host upstream"  "host: 127.0.0.1:$UP" "$(curl -s $B/up2/echo-headers | grep '^host:')"
+check "reject set framing/conn/Via" "1 1 1" "$(rejconf 'location /a { proxy_set_header Content-Length 1; }') $(rejconf 'proxy_set_header Connection keep-alive;') $(rejconf 'proxy_set_header Via x;')"
+check "reject set unknown var" 1 "$(rejconf 'proxy_set_header X-A \$nope;')"
+check "OPTIONS Max-Forwards 0" "200 0" "$(curl -s -X OPTIONS -H 'Max-Forwards: 0' -w '%{http_code} ' -o "$TMP/o" $B/up2/echo-headers; wc -c < "$TMP/o" | tr -d ' ')"
+check "OPTIONS Max-Forwards 5" "max-forwards: 4" "$(curl -s -X OPTIONS -H 'Max-Forwards: 5' $B/up2/echo-headers | grep '^max-forwards:')"
+check "OPTIONS Max-Forwards bad" 400 "$(code -X OPTIONS -H 'Max-Forwards: x' $B/up2/echo-headers)"
+check "OPTIONS forwarded"      "method: OPTIONS" "$(curl -s -X OPTIONS $B/up2/echo-headers | head -1)"
+check "TRACE not proxied"      405 "$(code -X TRACE $B/up2/echo-headers)"
+check "1xx relayed to 1.1"     "103 200" "$(printf 'GET /up2/interim HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | grep '^HTTP/1' | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//')"
+check "no 1xx to HTTP/1.0"     "200" "$(printf 'GET /up2/interim HTTP/1.0\r\nHost: a\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | grep '^HTTP/1' | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//')"
+check "upstream 101 is 502"    502 "$(code $B/up2/switch)"
 # keepalive_timeout 0: every response says Connection: close (a second server on the same port)
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 printf 'http { keepalive_timeout 0; access_log off; server { listen 127.0.0.1:%s; return 200 "ka\\n"; } }\n' $PORT > "$TMP/ka0.conf"
