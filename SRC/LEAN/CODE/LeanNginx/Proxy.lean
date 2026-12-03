@@ -1,0 +1,260 @@
+import CODE.LeanNginx.Serve
+/-!
+# Reverse proxy wire format (pure)
+
+The request sent to an upstream (`upstreamHead`), the upstream's response head
+(`parseUpstreamHead`, `upstreamFraming`), the head relayed to the client (`clientFields`), and how
+the upstream's body is relayed: exactly `Content-Length` bytes (`relayCounted`), decoded from
+`Transfer-Encoding: chunked` (`Dechunk`), or up to the upstream's close. Specs in
+`LeanNginx/SpecServe.lean`.
+-/
+namespace LeanNginx
+
+/-! ## The request to the upstream -/
+
+/-- Fields never forwarded to the upstream: the hop-by-hop fields of RFC 9110 §7.6.1, plus the
+ones the proxy sets itself (`Host`, `Content-Length`) and `Expect` (the proxy has read the body). -/
+def hopByHop : List Bytes :=
+  [b!"connection", b!"keep-alive", b!"proxy-connection", b!"te", b!"trailer",
+   b!"transfer-encoding", b!"upgrade", b!"host", b!"content-length", b!"expect"]
+
+/-- The field name as it is rendered on the wire, lower-cased (for comparisons). -/
+def wireName (n : Bytes) : Bytes := lowerB (cleanName n)
+
+/-- The field names listed in `Connection` (RFC 9110 §7.6.1: hop-by-hop for this connection). -/
+def connTokens (hs : List (Bytes × Bytes)) : List Bytes :=
+  (hs.filter (fun f => wireName f.1 == b!"connection")).flatMap fun f =>
+    (splitOnByte 44 f.2).map fun t => lowerB (trimWS t)
+
+/-- Client fields that may be forwarded: no hop-by-hop field and no field named in `Connection`. -/
+def forwardable (hs : List (Bytes × Bytes)) : List (Bytes × Bytes) :=
+  hs.filter fun f => !hopByHop.contains (wireName f.1) && !(connTokens hs).contains (wireName f.1)
+
+/-- Methods whose request carries content by definition: they get `Content-Length: 0` when the
+body is empty (RFC 9110 §8.6). -/
+def needsLength (method : Bytes) : Bool :=
+  method == b!"POST" || method == b!"PUT" || method == b!"PATCH"
+
+/-- `Host` for the upstream, from the configuration (`proxy_pass http://host:port`). -/
+def upstreamHost (up : Upstream) : Bytes :=
+  ofStr up.host ++ (if up.port == 80 then [] else 58 :: decDigits up.port)
+
+/-- The fields sent to the upstream: `Host` (from the configuration), `Connection: close`,
+`Content-Length` when there is a body (or the method needs one), then the forwardable client
+fields. -/
+def upstreamFields (host method : Bytes) (hs : List (Bytes × Bytes)) (bodyLen : Nat) :
+    List (Bytes × Bytes) :=
+  [(b!"Host", host), (b!"Connection", b!"close")] ++
+  (if bodyLen > 0 || needsLength method then [(b!"Content-Length", decDigits bodyLen)] else []) ++
+  forwardable hs
+
+def upstreamLine (method target : Bytes) : Bytes :=
+  method ++ [32] ++ target ++ b!" HTTP/1.0" ++ crlf
+
+/-- The request head sent to the upstream (HTTP/1.0, so the upstream closes after answering);
+the body (`bodyLen` bytes) follows it. -/
+def upstreamHead (method target host : Bytes) (hs : List (Bytes × Bytes)) (bodyLen : Nat) : Bytes :=
+  upstreamLine method target ++ (upstreamFields host method hs bodyLen).flatMap renderField ++ crlf
+
+/-! ## The upstream's response head -/
+
+/-- `HTTP/1.x SP 3DIGIT …` then fields. Status 100–599 (RFC 9112 §4); every field line must be
+`token ":" value` with a legal value, else the head is refused (502). Names are lower-cased. -/
+def parseUpstreamHead (head : Bytes) : Option (Nat × List (Bytes × Bytes)) :=
+  match headLines head with
+  | [] => none
+  | line :: rest =>
+    match splitFirst 32 line with
+    | (ver, some r) =>
+      if ver.length == 8 && isPrefixB b!"HTTP/1." ver && (ver.drop 7).all isDigit then
+        let digits := (splitFirst 32 r).1
+        match parseNat? digits with
+        | some code =>
+          if digits.length == 3 && 100 ≤ code && code ≤ 599 then
+            (parseFields rest).map fun hs => (code, hs)
+          else none
+        | none => none
+      else none
+    | _ => none
+
+/-- How the upstream's body is framed (RFC 9112 §6.3). -/
+inductive UpFrame where
+  /-- No body (1xx, 204, 304). -/
+  | none
+  /-- Exactly `n` bytes. -/
+  | length (n : Nat)
+  /-- `Transfer-Encoding: chunked`: decoded with `Dechunk`. -/
+  | chunked
+  /-- Up to the upstream's close. -/
+  | close
+  deriving Repr, DecidableEq
+
+/-- The framing of an upstream response, or `none` for a response the proxy refuses (502):
+any transfer coding other than a single `chunked`, `Transfer-Encoding` together with
+`Content-Length`, or `Content-Length` values that are invalid or disagree. -/
+def upstreamFraming (code : Nat) (hs : List (Bytes × Bytes)) : Option UpFrame :=
+  let te := headerVals hs b!"transfer-encoding"
+  let cls := headerVals hs b!"content-length"
+  if bodyless code then some .none
+  else if !te.isEmpty then
+    if te.map (fun v => lowerB (trimWS v)) == [b!"chunked"] && cls.isEmpty then some .chunked else none
+  else match cls with
+    | [] => some .close
+    | v :: vs =>
+      match parseNat? v with
+      | some n => if vs.all (· == v) then some (.length n) else none
+      | none => none
+
+/-- An upstream response head, judged. -/
+inductive UpVerdict where
+  /-- A 1xx interim response: skipped, the final response follows. -/
+  | interim
+  /-- The final response: status (200–599), fields, body framing. -/
+  | final (code : Nat) (hs : List (Bytes × Bytes)) (fr : UpFrame)
+  /-- Unparseable, or framed ambiguously: 502. -/
+  | bad
+  deriving DecidableEq
+
+def upstreamVerdict (head : Bytes) : UpVerdict :=
+  match parseUpstreamHead head with
+  | none => .bad
+  | some (code, hs) =>
+    if code < 200 then .interim
+    else match upstreamFraming code hs with
+      | some fr => .final code hs fr
+      | none => .bad
+
+/-- How reading the upstream's response head can fail. -/
+inductive UpFailure where
+  | timeout
+  | closed
+  | tooLarge
+  | bad
+  deriving Repr, DecidableEq
+
+/-- The status for an upstream that failed before its head was relayed: 504 when it timed out,
+502 otherwise (nginx). -/
+def upstreamErrorCode : UpFailure → Nat
+  | .timeout => 504
+  | _ => 502
+
+/-- At most this many interim (1xx) responses are skipped before the upstream counts as broken. -/
+def maxInterim : Nat := 8
+
+/-- Can the client tell where the relayed body ends without the connection closing? -/
+def UpFrame.delimited : UpFrame → Bool
+  | .none | .length _ => true
+  | _ => false
+
+/-- Upstream fields never relayed: hop-by-hop ones, the framing (the proxy sets its own),
+and the ones the proxy sets itself. -/
+def hiddenUpstream : List Bytes :=
+  [b!"connection", b!"keep-alive", b!"proxy-connection", b!"te", b!"trailer", b!"upgrade",
+   b!"transfer-encoding", b!"content-length", b!"date", b!"server", b!"x-accel-redirect"]
+
+/-- Upstream fields relayed to the client: none of `hiddenUpstream`, none named in the upstream's
+`Connection`. -/
+def relayable (hs : List (Bytes × Bytes)) : List (Bytes × Bytes) :=
+  hs.filter fun f => !hiddenUpstream.contains (wireName f.1) && !(connTokens hs).contains (wireName f.1)
+
+/-- Not a framing field (`Content-Length`, `Transfer-Encoding`): only the proxy frames the
+client's response. -/
+def notFraming (f : Bytes × Bytes) : Bool :=
+  wireName f.1 != b!"content-length" && wireName f.1 != b!"transfer-encoding"
+
+/-- The client's response fields for a proxied answer: base fields, the relayable upstream
+fields, `Content-Length` when the upstream's body has a known length (also for HEAD, as the
+upstream stated it), `add_header` (nginx applies it to proxied responses too; framing fields
+excluded), and `Connection`. -/
+def clientFields (base : List (Bytes × Bytes)) (code : Nat) (hs : List (Bytes × Bytes))
+    (fr : UpFrame) (adds : List (Bytes × Bytes)) (keep : Bool) : List (Bytes × Bytes) :=
+  base ++ relayable hs ++
+  (match fr with | .length n => [(b!"Content-Length", decDigits n)] | _ => []) ++
+  (addFor adds code).filter notFraming ++ [connHeader keep]
+
+/-- How many body bytes go to the client. -/
+inductive RelayMode where
+  | nothing
+  | exactly (n : Nat)
+  | dechunk
+  | untilClose
+  deriving Repr, DecidableEq
+
+def relayMode (head : Bool) : UpFrame → RelayMode
+  | .none => .nothing
+  | .length n => if head then .nothing else .exactly n
+  | .chunked => if head then .nothing else .dechunk
+  | .close => if head then .nothing else .untilClose
+
+/-- How many bytes of a `size`-byte read a counted relay with `left` bytes to go sends. -/
+def relayTake (left size : Nat) : Nat := min left size
+
+/-- What a counted relay sends of `chunks` as they arrive: at most `n` bytes in all. -/
+def relayCounted : Nat → List Bytes → Bytes
+  | _, [] => []
+  | n, c :: cs => c.take (relayTake n c.length) ++ relayCounted (n - relayTake n c.length) cs
+
+/-! ## `Transfer-Encoding: chunked` (RFC 9112 §7.1) -/
+
+/-- Incremental decoder state. -/
+inductive Dechunk where
+  /-- Reading a chunk size: value so far, digits so far. -/
+  | size (acc : Nat) (digits : Nat)
+  /-- In the chunk extension (or the CR) after the size, up to LF. -/
+  | ext (acc : Nat)
+  /-- In chunk data, `left` (≥ 1) bytes to go. -/
+  | data (left : Nat)
+  /-- After chunk data: CR LF (or LF). -/
+  | dataCR
+  | dataLF
+  /-- In the trailer section; `bol`: at the beginning of a line. -/
+  | trailer (bol : Bool)
+  | done
+  | err
+  deriving Repr, DecidableEq, Inhabited
+
+/-- At most 16 hex digits of chunk size. -/
+def maxChunkDigits : Nat := 16
+
+def Dechunk.afterSize (acc : Nat) : Dechunk := if acc == 0 then .trailer true else .data acc
+
+/-- One byte: the next state and the data byte it yields, if any. -/
+def Dechunk.step : Dechunk → UInt8 → Dechunk × Option UInt8
+  | .size acc n, c =>
+    match hexVal? c with
+    | some v => (if n < maxChunkDigits then .size (acc * 16 + v) (n + 1) else .err, none)
+    | none =>
+      if n == 0 then (.err, none)
+      else if c == 10 then (Dechunk.afterSize acc, none)
+      else if c == 13 || c == 59 || c == 32 || c == 9 then (.ext acc, none)
+      else (.err, none)
+  | .ext acc, c => (if c == 10 then Dechunk.afterSize acc else .ext acc, none)
+  | .data left, c => (if left ≤ 1 then .dataCR else .data (left - 1), some c)
+  | .dataCR, c => (if c == 13 then .dataLF else if c == 10 then .size 0 0 else .err, none)
+  | .dataLF, c => (if c == 10 then .size 0 0 else .err, none)
+  | .trailer bol, c =>
+    (if c == 10 then (if bol then .done else .trailer true)
+     else if c == 13 then .trailer bol else .trailer false, none)
+  | .done, _ => (.done, none)
+  | .err, _ => (.err, none)
+
+/-- Feed bytes (tail-recursive; `acc` is the output so far, reversed). -/
+def Dechunk.feedAux : Dechunk → Bytes → Bytes → Dechunk × Bytes
+  | s, [], acc => (s, acc.reverse)
+  | s, c :: cs, acc =>
+    match s.step c with
+    | (s', some b) => feedAux s' cs (b :: acc)
+    | (s', none) => feedAux s' cs acc
+
+/-- Feed bytes: the new state and the decoded data bytes. -/
+def Dechunk.feed (s : Dechunk) (bs : Bytes) : Dechunk × Bytes := s.feedAux bs []
+
+def Dechunk.start : Dechunk := .size 0 0
+
+/-- The value of a run of hex digits. -/
+def hexNum (ds : Bytes) : Nat := ds.foldl (fun a c => a * 16 + (hexVal? c).getD 0) 0
+
+/-- One chunk on the wire: size digits, CRLF, data, CRLF. -/
+def encodeChunk (ds data : Bytes) : Bytes := ds ++ crlf ++ data ++ crlf
+
+end LeanNginx

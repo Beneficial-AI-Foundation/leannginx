@@ -8,7 +8,7 @@ Source: the official directive index, <https://nginx.org/en/docs/dirindex.html>:
 What the statuses mean:
 
 - **proved**: what the directive does is stated by a requirement in
-  [`Requirements.lean`](../LeanNginx/Requirements.lean) (R1–R33) or a named spec theorem, proved for
+  [`Requirements.lean`](../SRC/LEAN/SPEC/LeanNginxSpec/SPECS_FOR_HUMANS) (R1–R33) or a named spec theorem, proved for
   every configuration, request and file-system state. It does not mean every nginx option of the
   directive is supported; limits are noted in the evidence column.
 - **partly proved**: parsing and inheritance are proved (`effective_nearest`), or only part of the

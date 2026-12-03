@@ -1,6 +1,7 @@
 .lake/
 logs/
 *.olean
-html/files/random.bin
-conf/localhost.crt
-conf/localhost.key
+SRC/logs/
+SRC/html/files/random.bin
+SRC/conf/localhost.crt
+SRC/conf/localhost.key
