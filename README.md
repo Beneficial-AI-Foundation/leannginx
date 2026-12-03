@@ -12,7 +12,7 @@ It is built on two other verified Lean libraries:
 - [lean-zip](https://github.com/kim-em/lean-zip) for gzip (a DEFLATE implementation whose
   `decompress (compress x) = x` is a theorem).
 
-The headline guarantee (`route_confined` in [`LeanNginx/Spec.lean`](LeanNginx/Spec.lean)):
+The headline guarantee (`route_confined` in [`SRC/LEAN/PROOF/LeanNginx/Spec.lean`](SRC/LEAN/PROOF/LeanNginx/Spec.lean), and R7):
 
 > For **every** configuration, **every** request and **every** state of the file system, every
 > path the server `stat`s, serves or lists is the matched location's `root`/`alias` directory
@@ -23,12 +23,18 @@ That excludes path traversal, including nginx's well-known `alias` off-by-slash 
 
 ## The contract
 
-[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 33
-requirements in a few pages. Each is a plain sentence with its source (RFC section, nginx
-documentation, CWE), followed by the exact Lean statement, written out in full and proved by
-the specification (the `LeanNginx/Spec*.lean` files). The file also lists, just as explicitly,
-what is **outside** the contract (the IO shell, the file-system model, features that are refused
-rather than implemented).
+The requirements are the part to read: 33 of them in a few pages, under
+[`SRC/LEAN/SPEC/LeanNginxSpec/SPECS_FOR_HUMANS/`](SRC/LEAN/SPEC/LeanNginxSpec/SPECS_FOR_HUMANS),
+sorted into Security, Privacy, Stability and Correctness, and listed in plain words in
+[`specs.csv`](specs.csv). Each is a paragraph for a non-programmer, a technical sentence with its
+source (RFC section, nginx documentation, CWE), and the exact Lean statement, written out in full
+(`def Rn_… : Prop`). Each is proved by the theorem of the same name in
+[`SRC/LEAN/PROOF/LeanNginxProofs/`](SRC/LEAN/PROOF/LeanNginxProofs), which cites the specification
+(the `SRC/LEAN/PROOF/LeanNginx/Spec*.lean` files). The module doc of
+[`SRC/LEAN/SPEC/LeanNginxSpec.lean`](SRC/LEAN/SPEC/LeanNginxSpec.lean) and each category's README
+list, just as explicitly, what is **outside** the contract (the IO shell, the file-system model,
+features that are refused rather than implemented). The requirements are a formal reading of the
+RFCs and the nginx documentation.
 
 | | Requirement |
 |---|---|
@@ -84,25 +90,26 @@ behaviour and moved the remaining decisions out of `Main.lean` (R27–R33). It f
 
 ```sh
 # needs elan (https://github.com/leanprover/elan); Lean 4.35.0 is pinned and installed on first build
-git clone https://github.com/Beneficial-AI-Foundation/leannginx && cd leannginx
+git clone https://github.com/Beneficial-AI-Foundation/leannginx && cd leannginx/SRC/LEAN
 lake build                 # checks every proof and spec, no binary (first time ≈5 min: lean-zip's proofs)
-lake build lnginx          # builds the server: .lake/build/bin/lnginx
-.lake/build/bin/lnginx     # serves ./html on http://127.0.0.1:8080/ using ./conf/nginx.conf
+lake build lnginx          # builds the server from CODE only: SRC/LEAN/.lake/build/bin/lnginx
+cd .. && LEAN/.lake/build/bin/lnginx   # serves SRC/html on http://127.0.0.1:8080/ using SRC/conf/nginx.conf
 ```
 
 Then open <http://127.0.0.1:8080/>. Stop it with Ctrl-C. Requests are logged to
-`logs/access.log` in nginx's `combined` format.
+`SRC/logs/access.log` in nginx's `combined` format. The prefix is the current directory; use
+`-p <dir>` to serve another one (it needs `conf/nginx.conf`).
 
 ### HTTPS
 
 ```sh
-scripts/gen-cert.sh        # self-signed ECDSA certificate for localhost in conf/
-# uncomment the HTTPS server at the end of conf/nginx.conf, restart, open https://localhost:8443/
+SRC/scripts/gen-cert.sh    # self-signed ECDSA certificate for localhost in SRC/conf/
+# uncomment the HTTPS server at the end of SRC/conf/nginx.conf, restart, open https://localhost:8443/
 ```
 
 Browsers warn about a self-signed certificate. With [mkcert](https://github.com/FiloSottile/mkcert)
 you get one your browser trusts:
-`mkcert -ecdsa -cert-file conf/localhost.crt -key-file conf/localhost.key localhost 127.0.0.1`.
+`mkcert -ecdsa -cert-file SRC/conf/localhost.crt -key-file SRC/conf/localhost.key localhost 127.0.0.1`.
 RSA certificates work too.
 
 ### Serve your own site
@@ -167,23 +174,32 @@ header-rewriting directives that are not implemented (`allow`, `deny`, `satisfy`
 ## How it is built
 
 ```
-LeanNginx/Bytes.lean     byte strings, `b!"…"` literals
-LeanNginx/Uri.lean       percent-decoding, path normalisation  ─┐
-LeanNginx/Http.lean      request-head parser (RFC 9112)         │
-LeanNginx/Regex.lean     regex parser, derivative matcher       │ pure, specified
-LeanNginx/Config.lean    nginx.conf lexer, parser, elaborator   │
-LeanNginx/Route.lean     server/location selection, routing     │
-LeanNginx/Response.lean  headers, error pages, ranges, gzip     │
-LeanNginx/Auth.lean      Basic auth, the user file               │
-LeanNginx/Crypt.lean     SHA-256-crypt                           │
-LeanNginx/Serve.lean     internal redirects, error_page, framing │
-LeanNginx/Proxy.lean     upstream heads, relaying, chunked      ─┘
-LeanNginx/Proofs/        supporting lemmas (CryptVector/: generated by scripts/gen_crypt_vector.py)
-LeanNginx/Requirements.lean  the contract: 33 requirements, read this first
-LeanNginx/Spec*.lean     the specification (the test suite): Spec, SpecConfig, SpecCore,
-                         SpecServe, SpecAuthRegex
-LeanNginx/Audit.lean     generated axiom audit of every requirement and spec
-Main.lean                IO shell: sockets, TLS, files, clock, logs (not specified)
+SRC/LEAN/                    the Lake project
+  CODE/LeanNginx/Bytes.lean     byte strings, `b!"…"` literals
+  CODE/LeanNginx/Uri.lean       percent-decoding, path normalisation  ─┐
+  CODE/LeanNginx/Http.lean      request-head parser (RFC 9112)         │
+  CODE/LeanNginx/Regex.lean     regex parser, derivative matcher       │ pure, specified
+  CODE/LeanNginx/Config.lean    nginx.conf lexer, parser, elaborator   │
+  CODE/LeanNginx/Route.lean     server/location selection, routing     │
+  CODE/LeanNginx/Response.lean  headers, error pages, ranges, gzip     │
+  CODE/LeanNginx/Auth.lean      Basic auth, the user file               │
+  CODE/LeanNginx/Crypt.lean     SHA-256-crypt                           │
+  CODE/LeanNginx/Serve.lean     internal redirects, error_page, framing │
+  CODE/LeanNginx/Proxy.lean     upstream heads, relaying, chunked      ─┘
+  CODE/Main.lean                IO shell: sockets, TLS, files, clock, logs (not specified)
+  SPEC/LeanNginxSpec/SPECS_FOR_HUMANS/<Category>/<Group>.lean
+                                the contract: R1–R33, read this first
+  SPEC/LeanNginxSpec/Vocabulary.lean  definitions used only to state them
+  PROOF/LeanNginxProofs/<Group>.lean  one proof per requirement
+  PROOF/LeanNginx/Proofs/       supporting lemmas (CryptVector/: generated by SRC/scripts/gen_crypt_vector.py)
+  PROOF/LeanNginx/Spec*.lean    the specification (the test suite): Spec, SpecConfig, SpecCore,
+                                SpecServe, SpecAuthRegex
+  PROOF/LeanNginx/Audit.lean    generated axiom audit of every requirement and spec
+  c/reuseport.c                 the C shim
+SRC/conf, SRC/html           the default site
+SRC/scripts                  smoke test, generators
+SRC/TOOLS                    the spec graph (SpecGraph.lean) and specs.csv generator
+SRC/packaging                VeriLib release scripts (veriapps-build.toml at the root)
 ```
 
 Routing needs to know which files exist, but the router is pure: `route` returns a small
@@ -191,7 +207,7 @@ program (`Step`) that asks `stat` questions. `Main.lean` answers them with real 
 the specs quantify over *all* possible answers, so they hold whatever is on disk.
 
 Networking uses Lean's built-in `Std.Async` (libuv). The only hand-written C in leannginx is
-`c/reuseport.c` (~114 lines: an SO_REUSEPORT bind and a socket-abort for the send timeout, until
+`SRC/LEAN/c/reuseport.c` (~114 lines: an SO_REUSEPORT bind and a socket-abort for the send timeout, until
 `Std.Async` offers them); LeanTLS has none. lean-zip ships four small C primitives (fast byte
 copies), each with a pure-Lean reference and a proof that they agree.
 
@@ -201,8 +217,8 @@ toolchain, which lean-zip does not build with yet.
 
 ## What's proved
 
-In the five `LeanNginx/Spec*.lean` files: 326 theorems, restated as the 33 requirements of
-[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 361 are pinned by the axiom audit.
+In the five `SRC/LEAN/PROOF/LeanNginx/Spec*.lean` files: 326 theorems, restated as the 33
+requirements in `SRC/LEAN/SPEC`; all 361 are pinned by the axiom audit.
 They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`),
 except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compiled checker that
 `bv_decide` uses. Below is the original overview; the requirements file has the full list, and
@@ -288,7 +304,7 @@ ETags, server names, variables, config lexing/parsing, `listen` and size/time ar
 **Not covered by specs:** `Main.lean` (sockets, file reads, timeouts, the file cache, `include`
 expansion; the decisions it acts on, including the redirect loop, framing, keep-alive and the
 proxy's heads, are specified) and the TLS connection loop in `LeanTLS/Server.lean`.
-`scripts/smoke.sh` checks them end to end (115 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
+`SRC/scripts/smoke.sh` checks them end to end (115 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
 client being refused, gzip and regex locations).
 
 The IO shell also has limits that the specs cannot state: the request head (and the TLS
@@ -327,8 +343,8 @@ Pipelining (100,000 requests in one connection) costs the same per request; 200,
 ChangeCipherSpec records after a handshake and the mutated requests changed nothing.
 
 ```sh
-./audit.sh            # regenerate LeanNginx/Audit.lean after changing specs
-scripts/smoke.sh      # end-to-end check of the built binary
+SRC/audit.sh          # regenerate SRC/LEAN/PROOF/LeanNginx/Audit.lean after changing specs
+SRC/scripts/smoke.sh  # end-to-end check of the built binary
 ```
 
 ## Performance
@@ -398,4 +414,4 @@ Where the time goes, and what was done about it:
 
 ## License
 
-MIT. `conf/mime.types` lists the common types from nginx's file of the same name.
+MIT. `SRC/conf/mime.types` lists the common types from nginx's file of the same name.
