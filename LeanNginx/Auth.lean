@@ -176,83 +176,252 @@ theorem verifyCrypt_unparsed (h pw : Bytes) (hp : parseCrypt5 h = none) : verify
   · rw [hp]
 
 /-- The largest `rounds` of the user file's SHA-256-crypt hashes, and at least 1000 (the smallest
-`parseCrypt5` accepts). Every check against this file hashes exactly this many rounds
-(`authRuns_rounds`). -/
+`parseCrypt5` accepts). Every check against this file costs what this many rounds cost at the
+caps (`authCost_uniform`). -/
 def fileRounds (users : List (Bytes × Bytes)) : Nat :=
   (users.filterMap fun e => (parseCrypt5 e.2).map (·.1)).foldl max 1000
 
-/-- The salt of the padding runs: 16 bytes, as long as the longest salt `parseCrypt5` accepts. -/
+/-! ## The check as it runs: a fixed amount of work
+
+The cost model is an operation count, kept by the code that runs: the number of SHA-256
+compressions (64-byte blocks, `shaBlocks`: what `LeanTLS.SHA256.hash` runs, `shaBlocks_pad`),
+the number of user-file entries visited, and the number of encoding bytes compared. The check
+visits every entry of the file (`findUserAll`), hashes the password once with the entry's salt and
+rounds (or a 16-byte padding salt and the file's largest rounds when there is no usable entry),
+adds padding compressions up to a bound that depends only on the file's largest rounds and the
+password-length cap (`workBound`), and compares the 43-byte encodings in 43 steps without an
+early exit (`ctEq`). Wall-clock time is not modelled: the count is of SHA-256 blocks, entries and
+compared bytes; the time a compression or a comparison step takes is the hardware's and the Lean
+runtime's (trusted). -/
+
+/-- SHA-256 compressions for a message of `n` bytes (FIPS 180-4 §5.1.1: the message, the `1` bit,
+zero padding and the 64-bit length fill whole 64-byte blocks). -/
+def shaBlocks (n : Nat) : Nat := (n + 72) / 64
+
+/-- Passwords up to this length cost the same as a password of exactly this length: the work of
+a check is padded to `workBound uniformPasswordLen (fileRounds users)`. A longer password (up to
+`maxPasswordLen`) costs what its own length costs, a value that depends only on that length, which
+the client chose. -/
+def uniformPasswordLen : Nat := 64
+
+/-- The length the work of a check is padded to: the cap, or the password's own length above it. -/
+def capLen (n : Nat) : Nat := max n uniformPasswordLen
+
+/-- `sha` with its cost: the digest and the compressions it ran. -/
+def shaW (b : ByteArray) : ByteArray × Nat := (sha b, shaBlocks b.size)
+
+/-- Round `i` of the main loop (`cryptRound`) with the compressions counted so far. -/
+def cryptRoundW (p s : ByteArray) (cw : ByteArray × Nat) (i : Nat) : ByteArray × Nat :=
+  let m := (if i % 2 = 1 then p else cw.1) ++ (if i % 3 = 0 then .empty else s) ++
+           (if i % 7 = 0 then .empty else p) ++ (if i % 2 = 1 then cw.1 else p)
+  (sha m, cw.2 + shaBlocks m.size)
+
+/-- SHA-256-crypt (`sha256CryptRaw`, `sha256CryptW_fst`) with the number of SHA-256 compressions
+it runs. -/
+def sha256CryptW (pw salt : ByteArray) (rounds : Nat) : ByteArray × Nat :=
+  let m1 := pw ++ salt ++ pw
+  let b := sha m1
+  let m2 := pw ++ salt ++ cycleTo b pw.size ++ bitParts b pw 64 pw.size
+  let a := sha m2
+  let m3 := repeatB pw pw.size
+  let p := cycleTo (sha m3) pw.size
+  let m4 := repeatB salt (16 + (a.get! 0).toNat)
+  let s := cycleTo (sha m4) salt.size
+  (List.range rounds).foldl (cryptRoundW p s)
+    (a, shaBlocks m1.size + shaBlocks m2.size + shaBlocks m3.size + shaBlocks m4.size)
+
+/-- An upper bound of the compressions of one SHA-256-crypt run with a password of at most `P`
+bytes (`P < 1024`), a salt of at most 16 bytes and at most `R` rounds (`sha256CryptW_le`): the
+setup's four hashes and `R` rounds of at most `2P + 48` bytes each. -/
+def workBound (P R : Nat) : Nat :=
+  shaBlocks (2 * P + 16) + shaBlocks (2 * P + 16 + 10 * (P + 32)) + shaBlocks (P * P) +
+    shaBlocks (16 * 271) + R * shaBlocks (2 * P + 48)
+
+/-- `k` chained SHA-256 runs over a 32-byte digest, one compression each: the padding work. -/
+def padChain (seed : ByteArray) : Nat → ByteArray
+  | 0 => seed
+  | k + 1 => padChain (sha seed) k
+
+/-- The first entry of the file for user `u`, found by visiting every entry (no early exit: the
+number of entries visited is the file's length whatever `u` is). Equal to `users.find?`
+(`findUserAll_eq`). -/
+def findUserAll (users : List (Bytes × Bytes)) (u : Bytes) : Option (Bytes × Bytes) :=
+  users.foldl (fun acc e => match acc with
+    | some _ => acc
+    | none => if e.1 == u then some e else none) none
+
+/-- The salt, rounds and expected encoding of the check for user name `u`: the first entry's, when
+it has a usable hash; otherwise the padding salt, the file's largest rounds and no expected
+encoding (such a check never matches). -/
 def dummySalt : Bytes := b!"lnginx.dummysalt"
 
-/-- SHA-256-crypt continued by `extra` rounds: the hash after `rounds` rounds (`sha256CryptRaw`,
-`cryptPadded_fst`) and the state after `extra` more rounds of the same kind (same password and
-salt sequences). The padding costs what `extra` more rounds of this run cost, without a second
-setup (the setup hashes the password `pw.length` times, the costly part for a long password). -/
-def cryptPadded (pw salt : ByteArray) (rounds extra : Nat) : ByteArray × ByteArray :=
-  let b := sha (pw ++ salt ++ pw)
-  let a := sha (pw ++ salt ++ cycleTo b pw.size ++ bitParts b pw 64 pw.size)
-  let p := cycleTo (sha (repeatB pw pw.size)) pw.size
-  let s := cycleTo (sha (repeatB salt (16 + (a.get! 0).toNat))) salt.size
-  let r := (List.range rounds).foldl (cryptRound p s) a
-  (r, (List.range extra).foldl (cryptRound p s) r)
-
-theorem cryptPadded_fst (pw salt : ByteArray) (rounds extra : Nat) :
-    (cryptPadded pw salt rounds extra).1 = sha256CryptRaw pw salt rounds := rfl
-
-/-- The one SHA-256-crypt run the check makes for user name `u`, as (salt, rounds, expected
-encoding, padding rounds): for a user with a usable hash of `n` rounds, that hash's run and
-`fileRounds users - n` padding rounds; for an unknown user or an unusable hash, a run with the
-padding salt of `fileRounds users` rounds and no padding. A run without an expected encoding never
-matches. Either way: one setup and `fileRounds users` rounds (`authRun_rounds`). -/
-def authRun (users : List (Bytes × Bytes)) (u : Bytes) : Bytes × Nat × Option Bytes × Nat :=
-  match users.find? (·.1 == u) with
+def authRun (users : List (Bytes × Bytes)) (u : Bytes) : Bytes × Nat × Option Bytes :=
+  match findUserAll users u with
   | some e =>
     match parseCrypt5 e.2 with
-    | some (n, salt, enc) => (salt, n, some enc, fileRounds users - n)
-    | none => (dummySalt, fileRounds users, none, 0)
-  | none => (dummySalt, fileRounds users, none, 0)
+    | some (n, salt, enc) => (salt, n, some enc)
+    | none => (dummySalt, fileRounds users, none)
+  | none => (dummySalt, fileRounds users, none)
 
-/-- The run: hash `pw` with the run's salt and rounds, then its padding rounds. It matches when
-the encoding is the expected one; a run without one never matches (an encoding is never empty,
-`cryptEncode256_length`). The padding's encoding is computed first (`padDone`, always true), so the
-padding rounds are hashed whatever the answer. -/
-def runMatches (pw : Bytes) (r : Bytes × Nat × Option Bytes × Nat) : Bool :=
-  let hp := cryptPadded (toBA pw) (toBA r.1) r.2.1 r.2.2.2
-  let padDone := !(cryptEncode256 hp.2).isEmpty
-  let enc := cryptEncode256 hp.1
-  match r.2.2.1 with
-  | some e => padDone && enc == e
-  | none => padDone && enc.isEmpty
+/-- The XOR-OR of the first 43 bytes of `a` and `b` (missing bytes read as 0), in 43 steps. -/
+def ctDiff (a b : List UInt8) : Nat :=
+  (List.range 43).foldl (fun acc i => acc ||| ((a.getD i 0).toNat ^^^ (b.getD i 0).toNat)) 0
 
-/-- `basicOk` as it runs: a password longer than `maxPasswordLen` is refused before any hashing,
-for every user name; otherwise the one run of `authRun` is computed. For every user name, known
-or not, with a usable hash or not, that is one SHA-256-crypt setup and `fileRounds users` rounds
-(`authRun_rounds`), so the work does not tell which users exist.
-What this does **not** give (time is not modelled; only the runs and rounds are):
-* A round's cost also depends on the salt's length (the padding salt has 16 bytes, the length
-  `openssl passwd -5` and `mkpasswd` use; a stored hash with a shorter salt is cheaper per round).
-* SHA-256 and the comparison of the encoded hash (`==` on lists) are not constant time.
-* Every check costs the file's largest rounds: a user stored with `rounds=500000` makes every
-  request to that location cost 500,000 rounds. -/
+/-- Comparison of two hash encodings in a fixed 43 steps (no early exit at the first difference):
+equal exactly when `a = b`, for an `a` of 43 bytes (`ctEq_iff`). -/
+def ctEq (a b : List UInt8) : Bool := (ctDiff a b == 0) && (a.length == 43) && (b.length == 43)
+
+/-- One check of password `pw` for user name `u`, with its cost (`AuthCost`): the run of
+`authRun`, padded with `padChain` to `workBound (capLen pw.length) (fileRounds users) + 1`
+compressions, then the fixed-step comparison. The padding is computed first and its result is part
+of the answer (`padDone`, always true), so it is never skipped. -/
+structure AuthCost where
+  /-- SHA-256 compressions. -/
+  blocks : Nat
+  /-- User-file entries visited. -/
+  entries : Nat
+  /-- Encoding bytes compared. -/
+  compared : Nat
+  deriving Repr, DecidableEq
+
+def checkRun (users : List (Bytes × Bytes)) (u pw : Bytes) : Bool × AuthCost :=
+  let r := authRun users u
+  let hw := sha256CryptW (toBA pw) (toBA r.1) r.2.1
+  let target := workBound (capLen pw.length) (fileRounds users) + 1
+  let pad := target - hw.2
+  let padDone := (padChain hw.1 pad).size == 32
+  let enc := cryptEncode256 hw.1
+  let ok := match r.2.2 with
+    | some e => ctEq enc e
+    | none => ctEq enc enc && false
+  (padDone && ok, ⟨hw.2 + pad, users.length, 43⟩)
+
+/-- `basicOk` as it runs: a password longer than `maxPasswordLen` is refused before any hashing
+(its length is the client's own); otherwise `checkRun` decides. Equal to `basicOk`
+(`basicOk_eq_timed`, `@[csimp]`). -/
 def basicOkTimed (users : List (Bytes × Bytes)) (authz : Option Bytes) : Bool :=
   match authz.bind basicCreds with
   | some (u, p) =>
     if maxPasswordLen < p.length then false
-    else runMatches p (authRun users u)
+    else (checkRun users u p).1
   | none => false
+
+/-- The cost of the check of `authz` (zero when it carries no Basic credentials or the password is
+over `maxPasswordLen`). -/
+def basicOkCost (users : List (Bytes × Bytes)) (authz : Option Bytes) : AuthCost :=
+  match authz.bind basicCreds with
+  | some (u, p) =>
+    if maxPasswordLen < p.length then ⟨0, 0, 0⟩
+    else (checkRun users u p).2
+  | none => ⟨0, 0, 0⟩
 
 theorem cryptEncode256_isEmpty (c : ByteArray) : (cryptEncode256 c).isEmpty = false := by
   cases h : cryptEncode256 c with
   | nil => have := cryptEncode256_length c; rw [h] at this; cases this
   | cons _ _ => rfl
 
-theorem runMatches_pad (pw salt : Bytes) (n k : Nat) : runMatches pw (salt, n, none, k) = false := by
-  simp [runMatches, cryptEncode256_isEmpty]
+theorem sha_size (b : ByteArray) : (sha b).size = 32 := LeanTLS.SHA256.hash_size b
 
-theorem runMatches_some (pw salt enc : Bytes) (n k : Nat) :
-    runMatches pw (salt, n, some enc, k) =
-      (cryptEncode256 (sha256CryptRaw (toBA pw) (toBA salt) n) == enc) := by
-  simp [runMatches, cryptEncode256_isEmpty, cryptPadded_fst]
+theorem padChain_size (seed : ByteArray) (h : seed.size = 32) : ∀ k, (padChain seed k).size = 32
+  | 0 => by simpa [padChain] using h
+  | k + 1 => by simp only [padChain]; exact padChain_size (sha seed) (sha_size seed) k
+
+theorem cryptRoundW_fold_fst (p s : ByteArray) : ∀ (l : List Nat) (c : ByteArray) (w : Nat),
+    (l.foldl (cryptRoundW p s) (c, w)).1 = l.foldl (cryptRound p s) c
+  | [], _, _ => rfl
+  | i :: l, c, w => by
+    simp only [List.foldl_cons]
+    exact cryptRoundW_fold_fst p s l _ _
+
+/-- The counted run computes SHA-256-crypt. -/
+theorem sha256CryptW_fst (pw salt : ByteArray) (rounds : Nat) :
+    (sha256CryptW pw salt rounds).1 = sha256CryptRaw pw salt rounds := by
+  unfold sha256CryptW sha256CryptRaw
+  exact cryptRoundW_fold_fst _ _ _ _ _
+
+theorem findUserAll_go (u : Bytes) : ∀ (users : List (Bytes × Bytes)) (acc : Option (Bytes × Bytes)),
+    users.foldl (fun acc e => match acc with
+      | some _ => acc
+      | none => if e.1 == u then some e else none) acc = (acc <|> users.find? (·.1 == u))
+  | [], acc => by cases acc <;> rfl
+  | e :: es, acc => by
+    simp only [List.foldl_cons, List.find?_cons]
+    cases acc with
+    | some x => rw [findUserAll_go u es (some x)]; (try rfl)
+    | none =>
+      by_cases he : (e.1 == u) = true
+      · simp only [he, ↓reduceIte]; rw [findUserAll_go u es (some e)]; (try rfl)
+      · simp only [he, Bool.false_eq_true, ↓reduceIte]; rw [findUserAll_go u es none]; (try rfl)
+
+/-- Visiting every entry finds the first entry for the user, as `find?` does. -/
+theorem findUserAll_eq (users : List (Bytes × Bytes)) (u : Bytes) :
+    findUserAll users u = users.find? (·.1 == u) := by
+  unfold findUserAll; rw [findUserAll_go]; rfl
+
+theorem nat_xor_eq_zero (a b : Nat) : a ^^^ b = 0 ↔ a = b := by
+  constructor
+  · intro h
+    apply Nat.eq_of_testBit_eq
+    intro i
+    have := congrArg (Nat.testBit · i) h
+    simp only [Nat.testBit_xor, Nat.zero_testBit] at this
+    cases ha : a.testBit i <;> cases hb : b.testBit i <;> simp_all
+  · rintro rfl; exact Nat.xor_self a
+
+theorem ctDiff_go_zero : ∀ (is : List Nat) (acc : Nat) (a b : List UInt8),
+    is.foldl (fun acc i => acc ||| ((a.getD i 0).toNat ^^^ (b.getD i 0).toNat)) acc = 0 ↔
+      acc = 0 ∧ ∀ i ∈ is, a.getD i 0 = b.getD i 0
+  | [], acc, a, b => by simp
+  | i :: is, acc, a, b => by
+    simp only [List.foldl_cons]
+    rw [ctDiff_go_zero is _ a b, Nat.or_eq_zero_iff, nat_xor_eq_zero, UInt8.toNat_inj]
+    simp only [List.mem_cons, forall_eq_or_imp]
+    constructor
+    · rintro ⟨⟨h1, h2⟩, h3⟩; exact ⟨h1, h2, h3⟩
+    · rintro ⟨h1, h2, h3⟩; exact ⟨⟨h1, h2⟩, h3⟩
+
+theorem list_eq_of_getD (a b : List UInt8) (ha : a.length = 43) (hb : b.length = 43)
+    (h : ∀ i ∈ List.range 43, a.getD i 0 = b.getD i 0) : a = b := by
+  apply List.ext_getElem (by rw [ha, hb])
+  intro i h1 h2
+  have := h i (List.mem_range.mpr (ha ▸ h1))
+  simpa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h1, List.getElem?_eq_getElem h2] using this
+
+/-- **The fixed-step comparison is equality** (for a 43-byte encoding, what `cryptEncode256`
+always gives). -/
+theorem ctEq_iff (a b : List UInt8) (ha : a.length = 43) : ctEq a b = true ↔ a = b := by
+  unfold ctEq ctDiff
+  simp only [Bool.and_eq_true, beq_iff_eq, ha]
+  rw [ctDiff_go_zero]
+  constructor
+  · rintro ⟨⟨⟨_, h⟩, _⟩, hb⟩
+    exact list_eq_of_getD a b ha hb h
+  · rintro rfl; exact ⟨⟨⟨rfl, fun _ _ => rfl⟩, trivial⟩, ha⟩
+
+theorem foldl_cryptRound_size (p s : ByteArray) : ∀ (l : List Nat) (c : ByteArray), c.size = 32 →
+    (l.foldl (cryptRound p s) c).size = 32
+  | [], _, h => h
+  | i :: l, c, _ => by
+    simp only [List.foldl_cons]
+    exact foldl_cryptRound_size p s l _ (by unfold cryptRound; exact sha_size _)
+
+theorem sha256CryptRaw_size (pw salt : ByteArray) (r : Nat) : (sha256CryptRaw pw salt r).size = 32 := by
+  unfold sha256CryptRaw; exact foldl_cryptRound_size _ _ _ _ (sha_size _)
+
+theorem ctEq_beq (a b : List UInt8) (ha : a.length = 43) : ctEq a b = (a == b) :=
+  Bool.eq_iff_iff.mpr (by rw [ctEq_iff a b ha, beq_iff_eq])
+
+theorem checkRun_fst (users : List (Bytes × Bytes)) (u pw : Bytes) :
+    (checkRun users u pw).1 =
+      match (authRun users u).2.2 with
+      | some e => cryptEncode256 (sha256CryptRaw (toBA pw) (toBA (authRun users u).1) (authRun users u).2.1) == e
+      | none => false := by
+  unfold checkRun
+  simp only [sha256CryptW_fst, padChain_size _ (sha256CryptRaw_size _ _ _), beq_self_eq_true,
+    Bool.true_and]
+  split
+  · exact ctEq_beq _ _ (cryptEncode256_length _)
+  · simp
 
 /-- The timed check decides exactly what `basicOk` decides; compiled code runs it. -/
 @[csimp] theorem basicOk_eq_timed : @basicOk = @basicOkTimed := by
@@ -265,18 +434,17 @@ theorem runMatches_some (pw salt enc : Bytes) (n k : Nat) :
       cases users.find? (·.1 == u) with
       | none => rfl
       | some e => simp [verifyCrypt, hl]
-    · rw [if_neg hl]
+    · rw [if_neg hl, checkRun_fst]
       unfold authRun
+      rw [findUserAll_eq]
       cases users.find? (·.1 == u) with
-      | none => simp [runMatches_pad]
+      | none => rfl
       | some e =>
         cases hp : parseCrypt5 e.2 with
-        | none =>
-          simp only [hp, runMatches_pad, Option.any_some]
-          exact verifyCrypt_unparsed _ _ hp
+        | none => simp only [hp]; exact verifyCrypt_unparsed _ _ hp
         | some x =>
           obtain ⟨n, salt, enc⟩ := x
-          simp only [hp, runMatches_some, Option.any_some]
+          simp only [hp]
           unfold verifyCrypt
           simp [hl, hp]
   · rfl

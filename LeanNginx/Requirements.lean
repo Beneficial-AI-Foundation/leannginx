@@ -667,13 +667,10 @@ than `maxPasswordLen` (511) are refused before any hashing; for an accepted pass
 setup's two repeated buffers (the password repeated its own length times, the salt repeated at
 most 16 + 255 times) are under 256 KiB and 5 KiB (no allocation-based denial of service). The
 compiled check (`basicOkTimed`, equal to `basicOk` by `@[csimp]`) makes exactly one SHA-256-crypt
-run for every user name, known, unknown or with an unusable hash (`authRun`: one setup), whose
-rounds plus padding rounds are `fileRounds`, the file's largest `rounds` (at least 1000), with a
-salt of at most 16 bytes; so neither the runs nor the rounds hashed tell which users exist.
-Wall-clock time is not modelled: a round's cost still depends on the salt's length (16 bytes for
-the padding salt and for hashes made by `openssl passwd -5`), and the comparison is not constant
-time. This bounds the work of one check, not the number of checks: there is no rate limit on
-attempts (`limit_req` is not implemented). Which entries the shell hands in for a
+run (`checkRun`) for every user name, known, unknown or with an unusable hash (`authRun`), with a
+salt of at most 16 bytes and at most `fileRounds` rounds, the file's largest `rounds` (at least
+1000); its work is then padded to a fixed count and compared in fixed steps (R60). The number of
+checks is bounded by `limit_req` (R55, R57). Which entries the shell hands in for a
 location is R42d: the entries `parseUsers` reads from the bytes of its `auth_basic_user_file`
 (read once at startup, looked up by path), or none when the file could not be read.
 Source: RFC 7617; nginx `auth_basic_user_file`; U. Drepper, "Unix crypt using SHA-256 and
@@ -696,15 +693,14 @@ theorem R16_basic_auth :
     (∀ (users : List (Bytes × Bytes)) (authz : Option Bytes) (u p : Bytes),
       authz.bind basicCreds = some (u, p) →
       basicOkTimed users authz =
-        if maxPasswordLen < p.length then false else runMatches p (authRun users u)) ∧
+        if maxPasswordLen < p.length then false else (checkRun users u p).1) ∧
     (∀ (users : List (Bytes × Bytes)) (u : Bytes),
-      (authRun users u).2.1 + (authRun users u).2.2.2 = fileRounds users ∧
-      (authRun users u).1.length ≤ 16) :=
+      (authRun users u).1.length ≤ 16 ∧ (authRun users u).2.1 ≤ fileRounds users) :=
   ⟨Spec.basicOk_exact, Spec.parseCrypt5_glibc_bounds, Spec.verifyCrypt_refuses_unparsed,
     Spec.verifyCrypt_drepper_rounds1000,
     fun h pw hl => Spec.verifyCrypt_long_password h pw hl,
     fun pw hl => Spec.cryptWork_bounded pw hl, Spec.saltWork_bounded, Spec.parseUsers_append,
-    Spec.parseUsers_line, Spec.basicOkTimed_runs, Spec.authRun_rounds⟩
+    Spec.parseUsers_line, Spec.basicOkTimed_runs, Spec.authRun_bounds⟩
 
 /-! ## Reverse proxy (nginx `proxy_pass`) -/
 
