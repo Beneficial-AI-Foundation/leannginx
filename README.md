@@ -508,7 +508,8 @@ Where the time goes, and what was done about it:
   named locations (`@name`, refused by `-t`, R52), nested locations, regex server names and
   `error_page … =code` (refused by `-t` in every configuration, R59), `rewrite`, `if`, `map`,
   `upstream` blocks, `expires`, custom `log_format`. An absolute `index` name must be the last
-  of its directive (nginx only warns).
+  of its directive (nginx only warns), and it redirects even after a relative name was missing
+  in a directory that does not exist (nginx answers 404 there).
 - `limit_req`/`limit_conn` (R55–R57): keyed on `$binary_remote_addr` only; zones need
   `worker_processes 1` (state lives in one process, no shared memory); no `limit_req_dry_run`,
   `limit_*_log_level` or `limit_rate`. A zone's list that is full and holds no state that could be
