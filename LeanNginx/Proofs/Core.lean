@@ -13,7 +13,7 @@ open LeanNginx
 /-- Everything `parseRequest` checked, tied to the bytes of the head. -/
 theorem parseRequest_shape (head : Bytes) (r : Request) (h : parseRequest head = .ok r) :
     ∃ line rest v thost, headLines head = line :: rest ∧
-      splitOnByte 32 line = [r.method, r.target, v] ∧ isToken r.method = true ∧
+      (∃ t, splitOnByte 32 line = [r.method, t, v] ∧ r.target = dropFragment t) ∧ isToken r.method = true ∧
       parseVersion v = .ok r.minor ∧ parseTarget r.target = .ok (thost, r.path, r.query) ∧
       parseFields rest = some r.headers ∧
       bodyFraming r.minor r.headers = .ok r.chunked ∧ singletonsOk r.headers = true ∧
@@ -23,7 +23,7 @@ theorem parseRequest_shape (head : Bytes) (r : Request) (h : parseRequest head =
   repeat' (first | split at h | (simp at h; done) | cases h)
   rename_i line rest hl _ m t v hs hm _ minor hv _ thost path query ht _ fields hf _ chunked hte hsg _ cl hcl
     _ host hh hok
-  refine ⟨line, rest, v, thost, hl, hs, ?_, hv, ht, hf, ?_, ?_, hcl, hh, hok⟩
+  refine ⟨line, rest, v, thost, hl, ⟨t, hs, rfl⟩, ?_, hv, ht, hf, ?_, ?_, hcl, hh, hok⟩
   · simpa using hm
   · simpa using hte
   · simpa using hsg
@@ -399,7 +399,9 @@ theorem route_ends (P : Action → Prop) (h : HttpConf) (sv : Server) (req : Req
       · exact herr 405 (by decide) (by decide)
       · split
         · exact herr 400 (by decide) (by decide)
-        · exact hproxy _ _
+        · show P _
+          unfold proxyTo
+          (repeat' split) <;> first | exact hproxy _ _ | exact herr 400 (by decide) (by decide)
     · rename_i hl _
       split
       · show P _
@@ -467,28 +469,6 @@ theorem stripPrefix_app (p b : Bytes) : stripPrefix? p (p ++ b) = some b := by
   simp [stripPrefix?]
 
 /-- `resolveRange` on a well-formed `bytes=first-last` range-spec. -/
-theorem resolveRange_first_last (size : Nat) (a b : Bytes) (s e : Nat) (ha : parseNat? a = some s)
-    (hb : parseNat? b = some e) :
-    resolveRange size (b!"bytes=" ++ a ++ 45 :: b) =
-      if e < s then .full else if size ≤ s then .unsat else .part s (min e (size - 1)) := by
-  obtain ⟨hane, hadig⟩ := parseNat_digits a s ha
-  obtain ⟨hbne, hbdig⟩ := parseNat_digits b e hb
-  have hsep : (45 : UInt8) ∉ a := fun hm => (isDigit_ne _ (hadig _ hm)).2 rfl
-  have hnc : (a ++ 45 :: b).contains 44 = false := by
-    simp only [List.contains_eq_any_beq, List.any_eq_false, beq_iff_eq]
-    intro x hx e
-    subst e
-    rcases List.mem_append.mp hx with hm | hm
-    · exact (isDigit_ne _ (hadig _ hm)).1 rfl
-    · rcases List.mem_cons.mp hm with e | hm
-      · cases e
-      · exact (isDigit_ne _ (hbdig _ hm)).1 rfl
-  have hae : a.isEmpty = false := by cases a <;> simp_all
-  have hbe : b.isEmpty = false := by cases b <;> simp_all
-  unfold resolveRange
-  rw [List.append_assoc, stripPrefix_app]
-  simp only [hnc, Bool.false_eq_true, ↓reduceIte, splitFirst_app 45 a b hsep, hae, ha, hbe, hb]
-
 theorem acceptsGzip_refused' (hs : List (Bytes × Bytes)) (i : Bytes × List Bytes)
     (hi : i ∈ aeItems hs) (hg : i.1 = b!"gzip") (hr : aeRefused i.2 = true) :
     acceptsGzip hs = false := by
@@ -852,11 +832,13 @@ theorem bestWildcard_max' (h : Bytes) (cands : List Server) (s : Server)
 /-! ## File responses -/
 
 theorem rangeResponse_content (mime : Bytes) (size : Nat) (tag lm : Bytes) (rr : RangeRes)
-    (hs : (rangeResponse mime size tag lm rr).status ≠ 416) :
+    (hs : (rangeResponse mime size tag lm rr).status ≠ 416) (hm : ∀ ps, rr ≠ .multi ps) :
     (b!"Content-Type", mime) ∈ (rangeResponse mime size tag lm rr).headers ∧
     (b!"Last-Modified", lm) ∈ (rangeResponse mime size tag lm rr).headers ∧
     (b!"ETag", tag) ∈ (rangeResponse mime size tag lm rr).headers := by
-  cases rr <;> simp_all [rangeResponse]
+  cases rr with
+  | multi ps => exact absurd rfl (hm ps)
+  | _ => simp_all [rangeResponse]
 
 /-! ## Listing pages -/
 

@@ -232,15 +232,29 @@ theorem foldl_max_ge_mem (l : List Nat) (a n : Nat) (h : n ∈ l) : n ≤ l.fold
     · exact Nat.le_trans (Nat.le_max_right a n) (foldl_max_ge_init xs _)
     · exact ih _ hm
 
-/-- **The rounds hashed do not depend on the user name.** Whatever user name a request sends
-(one with an entry, one without, one whose stored hash is unusable), the runs `basicOk` computes
-(`basicOkTimed`, its compiled form) hash exactly `fileRounds users` SHA-256-crypt rounds in
-total: the largest `rounds` of the file (at least 1000). So the number of rounds does not tell
-whether a user exists. Not covered: per-round cost (it depends on the salt and password lengths)
-and wall-clock time, which is not modelled. -/
-theorem authRuns_rounds (users : List (Bytes × Bytes)) (u : Bytes) :
-    ((authRuns users u).map (·.2.1)).sum = fileRounds users := by
-  unfold authRuns
+/-- **The salt buffer of the setup is small.** `sha256CryptRaw` repeats the salt (at most 16
+bytes, `parseCrypt5_glibc_bounds`) `16 + a₀` times, `a₀` a byte: at most 4,336 bytes. -/
+theorem saltWork_bounded (salt : Bytes) (k : Nat) (hs : salt.length ≤ 16) (hk : k < 256) :
+    (repeatB (toBA salt) (16 + k)).size ≤ 16 * 271 := by
+  rw [repeatB_size]
+  have : (toBA salt).size = salt.length := by
+    show salt.toArray.size = salt.length
+    simp
+  rw [this]
+  have h1 : 16 + k ≤ 271 := by omega
+  exact Nat.mul_comm (16 + k) salt.length ▸ Nat.mul_le_mul hs h1
+
+/-- **The work hashed does not depend on the user name.** Whatever user name a request sends
+(one with an entry, one without, one whose stored hash is unusable), the check `basicOk` makes
+(`basicOkTimed`, its compiled form) is one SHA-256-crypt run (`authRun`: one setup) whose rounds
+plus padding rounds are exactly `fileRounds users`, the largest `rounds` of the file (at least
+1000), with a salt of at most 16 bytes. So neither the number of runs nor the number of rounds
+tells whether a user exists. Not covered: per-round cost (it depends on the salt's length: the
+padding salt has 16 bytes) and wall-clock time, which is not modelled. -/
+theorem authRun_rounds (users : List (Bytes × Bytes)) (u : Bytes) :
+    (authRun users u).2.1 + (authRun users u).2.2.2 = fileRounds users ∧
+    (authRun users u).1.length ≤ 16 := by
+  unfold authRun
   split
   · rename_i e he
     split
@@ -250,10 +264,11 @@ theorem authRuns_rounds (users : List (Bytes × Bytes)) (u : Bytes) :
         unfold fileRounds
         apply foldl_max_ge_mem
         exact List.mem_filterMap.mpr ⟨e, hmem, by simp [hp]⟩
-      simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero]
+      have hs := (parseCrypt5_glibc_bounds e.2 n salt enc hp).2.2
+      simp only
       omega
-    · simp
-  · simp
+    · simp only; exact ⟨rfl, by decide⟩
+  · simp only; exact ⟨rfl, by decide⟩
 
 /-- **Every check costs between 1000 and the file's largest rounds**: no request makes the
 server hash more rounds than the most expensive entry of the file (and `parseCrypt5` caps an
@@ -265,12 +280,12 @@ theorem fileRounds_bounds (users : List (Bytes × Bytes)) :
     foldl_max_ge_mem _ _ _ (List.mem_filterMap.mpr ⟨e, he, by simp [hp]⟩)⟩
 
 /-- **The compiled check refuses an over-long password before any hashing, and otherwise
-computes every run of `authRuns`.** -/
+computes the one run of `authRun`.** -/
 theorem basicOkTimed_runs (users : List (Bytes × Bytes)) (authz : Option Bytes) (u p : Bytes)
     (h : authz.bind basicCreds = some (u, p)) :
     basicOkTimed users authz =
       if maxPasswordLen < p.length then false
-      else ((authRuns users u).map (runMatches p)).any id := by
+      else runMatches p (authRun users u) := by
   unfold basicOkTimed; rw [h]
 
 /-! ## Location regexes: anchors and alternation (nginx-tests: `http_location.t`) -/

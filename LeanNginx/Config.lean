@@ -368,29 +368,36 @@ given once per block, like in nginx ("is duplicate"); `index`, `add_header`, `er
 phase stops at the first). Two `location`s with the same URI and kind (`=`, or prefix/`^~`) are
 refused ("duplicate location"). -/
 
-/-- Tuning knobs of nginx's process model and buffers: accepted silently, no effect. -/
+/-- Tuning knobs of nginx's process model and buffers: accepted silently, no effect. None of
+them changes what a client is answered, which connections are accepted or how long they live
+(those are in `ignoredDirectives`, with a warning). -/
 def silentDirectives : List Bytes :=
   [b!"pid", b!"sendfile", b!"tcp_nopush",
    b!"tcp_nodelay", b!"types_hash_max_size", b!"types_hash_bucket_size",
    b!"server_names_hash_bucket_size", b!"server_names_hash_max_size",
-   b!"worker_rlimit_nofile", b!"client_body_buffer_size", b!"keepalive_requests",
-   b!"reset_timedout_connection", b!"open_file_cache", b!"client_header_timeout",
-   b!"client_body_timeout", b!"send_timeout", b!"proxy_http_version", b!"proxy_buffering",
-   b!"proxy_read_timeout", b!"proxy_connect_timeout", b!"proxy_send_timeout",
-   b!"port_in_redirect",
-   b!"ssl_protocols", b!"ssl_ciphers", b!"ssl_prefer_server_ciphers", b!"ssl_session_cache",
-   b!"ssl_session_timeout", b!"ssl_session_tickets", b!"ssl_stapling", b!"ssl_stapling_verify",
-   b!"ssl_trusted_certificate", b!"ssl_dhparam", b!"ssl_ecdh_curve", b!"ssl_buffer_size",
-   b!"ssl_early_data", b!"http2"]
+   b!"worker_rlimit_nofile", b!"client_body_buffer_size",
+   b!"reset_timedout_connection", b!"open_file_cache", b!"ssl_buffer_size"]
 
-/-- Accepted for compatibility but with no effect that a client could notice: warned about. -/
+/-- Accepted for compatibility but with no effect: warned about (`ignoredWarning`). Among them
+the limits leannginx does not take from the configuration (its built-in ones apply: 60 s for
+every read and write, `Watch.limit`, no limit on requests per connection) and the TLS knobs (the
+TLS stack has its own fixed protocol version and cipher suites, LeanTLS). -/
 def ignoredDirectives : List Bytes :=
   [b!"log_format", b!"gzip_proxied", b!"gzip_http_version", b!"gzip_buffers",
    b!"gzip_disable", b!"gzip_static", b!"charset", b!"proxy_redirect", b!"etag",
    b!"if_modified_since", b!"expires",
    -- redirects are always relative (issue #8), as with `absolute_redirect off`, so neither
    -- directive can make a redirect carry the client's `Host`
-   b!"absolute_redirect", b!"server_name_in_redirect"]
+   b!"absolute_redirect", b!"server_name_in_redirect", b!"port_in_redirect",
+   -- limits and timeouts: the built-in ones apply
+   b!"keepalive_requests", b!"client_header_timeout", b!"client_body_timeout", b!"send_timeout",
+   b!"proxy_read_timeout", b!"proxy_connect_timeout", b!"proxy_send_timeout",
+   b!"proxy_http_version", b!"proxy_buffering",
+   -- TLS: LeanTLS's own protocol version and cipher suites apply
+   b!"ssl_protocols", b!"ssl_ciphers", b!"ssl_prefer_server_ciphers", b!"ssl_session_cache",
+   b!"ssl_session_timeout", b!"ssl_session_tickets", b!"ssl_stapling", b!"ssl_stapling_verify",
+   b!"ssl_trusted_certificate", b!"ssl_dhparam", b!"ssl_ecdh_curve", b!"ssl_early_data",
+   b!"http2"]
 
 /-- Unsupported directives whose *silent* acceptance would turn off a protection the operator
 asked for. These fail `nginx -t` with an explanation, so the operator is never left trusting a
@@ -1158,14 +1165,17 @@ def accessWarning (n : Bytes) (args : List Bytes) : List String :=
     | _ => []
   else []
 
+/-- The warning `nginx -t` prints for a directive of `ignoredDirectives`. -/
+def ignoredWarning (n : Bytes) : String :=
+  s!"directive \"{toStr n}\" is accepted but has no effect in leannginx"
+
 /-- Warnings for accepted directives that have no effect (`ignoredDirectives`) and for
 `allow`/`deny` networks with host bits set, in text order, over the blocks elaboration walks
 (`http`, `server`, `location`). -/
 def configWarnings : List Directive → List String
   | [] => []
   | .mk n args b :: rest =>
-    (if ignoredDirectives.contains n then
-      [s!"directive \"{toStr n}\" is accepted but has no effect in leannginx"] else []) ++
+    (if ignoredDirectives.contains n then [ignoredWarning n] else []) ++
     accessWarning n args ++
     (match b with
      | some body => if n == b!"http" || n == b!"server" || n == b!"location" then configWarnings body else []

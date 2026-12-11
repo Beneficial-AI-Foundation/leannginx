@@ -1,6 +1,7 @@
 import LeanNginx.Proxy
 import LeanNginx.ProxyManners
 import LeanNginx.Serve
+import LeanNginx.Multipart
 import LeanTLS.Server
 import Zip.Native.Gzip
 import Std.Async
@@ -159,6 +160,8 @@ structure Env where
   caseless : List Bytes := []
   /-- This server's `Via` pseudonym (random per start, shared by its worker processes). -/
   via : Bytes := b!"lnginx"
+  /-- The number of the next multipart boundary to try (`multipartAnswer`; nginx counts from 1). -/
+  boundarySeq : IO.Ref Nat
 
 def Env.http (e : Env) : HttpConf := e.cfg.http
 
@@ -449,7 +452,23 @@ def sendFinalSimple (env : Env) (c : Link) (head keep : Bool) : Final → Async 
 doubt or the connection is closed anyway: framing errors, upstream failures). -/
 def sendErrorPage (env : Env) (c : Link) (head : Bool) (code : Nat)
     (extra : List (Bytes × Bytes) := []) : Async Out :=
-  sendSimple env c head false code b!"text/html" (errorPage code env.http.serverTokens) extra
+  let (ct, b) := errorBody code env.http.serverTokens
+  sendSimple env c head false code ct b extra
+
+/-- Read `len` bytes of a file starting at `off` (fewer if the file is shorter). -/
+def readFileRange (path : String) (off len : Nat) : IO ByteArray := do
+  let h ← IO.FS.Handle.mk path .read
+  let mut skipped := 0
+  while skipped < off do
+    let chunk ← h.read (min (off - skipped) 1048576).toUSize
+    if chunk.isEmpty then break
+    skipped := skipped + chunk.size
+  let mut out := ByteArray.empty
+  while out.size < len do
+    let chunk ← h.read (min (len - out.size) 262144).toUSize
+    if chunk.isEmpty then break
+    out := out ++ (if out.size + chunk.size > len then chunk.extract 0 (len - out.size) else chunk)
+  return out
 
 /-- Send `len` bytes of a file starting at `off`. Returns the number of bytes sent.
 Lean 4.35's `IO.FS.Handle` has no seek, so the offset of a range request is skipped by reading,
@@ -532,12 +551,52 @@ partial def relayLoop (up c : Link) (st : RelaySt) (piece : ByteArray) (acc : Na
   if !st'.waiting then return (acc + n, st'.complete)
   match ← up.recv upstreamTimeoutMs with
   | some (some d) => relayLoop up c st' d (acc + n)
-  | _ => return (acc + n, false)
+  | some none => return (acc + n, st'.close.complete)
+  | none => return (acc + n, false)
 
-/-- Relay the body (`relayMode`), starting with the bytes read after the head. Errors on either
-side end the relay (incomplete); the caller then closes both connections. -/
-def relayBody (up c : Link) (mode : RelayMode) (rest : ByteArray) : Async (Nat × Bool) := do
-  try relayLoop up c (RelaySt.start mode) rest 0
+/-- Send the chunk `RelaySt.feedChunked` says for the piece `d`: the size line, the data, CRLF
+(`chunkWire`), then the last chunk if the body ended. The data goes out as the piece's own bytes
+when it is a prefix of the piece (no copy). The number of data bytes sent. -/
+def sendRelayChunk (c : Link) (d : ByteArray) (out : RelayOut) (fin : Bool) : Async Nat := do
+  let n ← match out with
+    | .prefix k =>
+      let k := min k d.size
+      if k > 0 then
+        sendB c (chunkHead k)
+        c.send (if k == d.size then d else d.extract 0 k)
+        sendB c crlf
+      pure k
+    | .data b =>
+      unless b.isEmpty do sendB c (chunkWire b)
+      pure b.length
+  if fin then sendB c lastChunk
+  return n
+
+/-- `relayLoop` for a client that gets the body chunked (`chunkOut`): every piece of data is a
+chunk, and the last chunk is sent only when the body ended as its framing says
+(`RelaySt.feedChunked`, `RelaySt.eofChunked`); a cut-short body ends without it. -/
+partial def relayLoopChunked (up c : Link) (st : RelaySt) (piece : ByteArray) (acc : Nat) :
+    Async (Nat × Bool) := do
+  if !st.waiting then return (acc, st.complete)
+  let (st', out) := st.feed piece
+  let n ← sendRelayChunk c piece out st'.complete
+  if !st'.waiting then return (acc + n, st'.complete)
+  match ← up.recv upstreamTimeoutMs with
+  | some (some d) => relayLoopChunked up c st' d (acc + n)
+  | some none =>
+    let (st'', last) := st'.eofChunked
+    unless last.isEmpty do sendB c last
+    return (acc + n, st''.complete)
+  | none => return (acc + n, false)
+
+/-- Relay the body (`relayMode`), starting with the bytes read after the head; chunked for the
+client when `chunked`. Errors on either side end the relay (incomplete); the caller then closes
+both connections. -/
+def relayBody (up c : Link) (mode : RelayMode) (rest : ByteArray) (chunked : Bool) :
+    Async (Nat × Bool) := do
+  try
+    if chunked then relayLoopChunked up c (RelaySt.start mode) rest 0
+    else relayLoop up c (RelaySt.start mode) rest 0
   catch _ => return (0, false)
 
 /-- Proxy a request: `proxyPlan` decides (508 for a request that already went through this
@@ -586,12 +645,14 @@ def proxyRequest (env : Env) (c : Link) (req : Request) (body : ByteArray)
     match res with
     | .error e => closeConn us; sendErrorPage env c head (upstreamErrorCode e)
     | .ok (code, hs, fr, rest) =>
-      let keep := keepAfter ka req code fr.delimited
-      sendB c (renderHead code (clientFields (← baseHeadersIO env) code hs fr adds keep))
+      let chunked := chunkOut req.minor head fr
+      let keep := keepAfter ka req code (fr.delimited || chunked)
+      sendB c (renderHead code (relayFields (← baseHeadersIO env) code hs fr adds keep chunked))
       headSent.set true
-      let (n, complete) ← relayBody us c (relayMode head fr) rest
+      let (n, complete) ← relayBody us c (relayMode head fr) rest chunked
       closeConn us
-      return { status := code, sent := n, keep := keepAfter ka req code (fr.delimited && complete) }
+      return { status := code, sent := n,
+               keep := keepAfter ka req code ((fr.delimited || chunked) && complete) }
   catch e =>
     eprintln s!"upstream {up.host}:{up.port}: {e}"
     closeConn us
@@ -628,7 +689,7 @@ def runServe (caseless : List Bytes) : SStep → IO Final
 
 /-- Send a file answer as `filePlan` says. One clock reading is both the `Date` and the `now` of
 `filePlan`, so `Last-Modified` is never later than `Date`. -/
-def sendFile (env : Env) (c : Link) (req : Request) (path : Bytes) (size : Nat) (mtime : Int)
+partial def sendFile (env : Env) (c : Link) (req : Request) (path : Bytes) (size : Nat) (mtime : Int)
     (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) : Async Out := do
   let head := req.method == b!"HEAD"
   let ka := env.http.keepaliveTimeout
@@ -643,6 +704,21 @@ def sendFile (env : Env) (c : Link) (req : Request) (path : Bytes) (size : Nat) 
     sendB c (renderHead 200 (base ++ hdrs z.size ++ [connHeader keep]))
     if sendBody then c.send z
     return { status := 200, sent := if sendBody then z.size else 0, keep }
+  | .page code ex =>
+    let (ct, pg) := errorBody code env.http.serverTokens
+    sendSimple env c head (keepAfter ka req code true) code ct pg ex
+  | .multipart mime fsize hs ps sendBody =>
+    let datas ← ps.mapM fun (a, b) => do pure (← readFileRange pathS a (b + 1 - a)).toList
+    let seed ← env.boundarySeq.get
+    match multipartAnswer seed mime fsize ps datas with
+    | some (k, fs, body) =>
+      env.boundarySeq.set (k + 1)
+      let keep := keepAfter ka req 206 true
+      sendB c (renderHead 206 (base ++ fs ++ hs ++ [connHeader keep]) ++ (if sendBody then body else []))
+      return { status := 206, sent := if sendBody then body.length else 0, keep }
+    | none =>
+      -- the file changed while it was read (or no boundary was free): the whole file instead
+      sendFile env c { req with headers := req.headers.filter (·.1 != b!"range") } path size mtime eff err
   | .plain st hs body =>
     let keep := keepAfter ka req st true
     let hdr := renderHead st (base ++ hs ++ [connHeader keep])
@@ -938,7 +1014,7 @@ def main (args : List String) : IO UInt32 := do
   unless caseless.isEmpty || quiet do
     IO.eprintln s!"  case-insensitive file system under {caseless.map toStr}: file names must match exactly"
   let env : Env := { cfg, log, idents, users, caseless, watches := ← Std.Mutex.new {}, active := ← IO.mkRef 0, nextId := ← IO.mkRef 0,
-                     dateCache := ← IO.mkRef (0, []), fileCache := ← Std.Mutex.new {},
+                     dateCache := ← IO.mkRef (0, []), fileCache := ← Std.Mutex.new {}, boundarySeq := ← IO.mkRef 1,
                      via := ofStr via }
   -- listeners: one socket per distinct address:port (TLS if any `listen` on it says `ssl`)
   let listens := cfg.http.servers.flatMap (·.listens)

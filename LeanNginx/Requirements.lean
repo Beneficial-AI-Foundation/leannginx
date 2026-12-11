@@ -11,6 +11,7 @@ import LeanNginx.SpecReqLine
 import LeanNginx.SpecConn
 import LeanNginx.SpecVhost
 import LeanNginx.SpecRouting
+import LeanNginx.SpecFeat
 /-!
 # leannginx: the requirements
 
@@ -165,7 +166,7 @@ certificate the handshake sent (the SNI name's, or the port's default without SN
 `skipNL buf 0` – where the request line starts. `closesStream` – statuses after which the connection is closed. `NoEndBefore
 buf k` – no request head ends in `buf` before position `k`. `wireName n` – a field name as
 rendered, lower-cased. `hopByHop`, `hiddenUpstream` – fields never forwarded to the upstream,
-never relayed from it. `upstreamLine m t` – `m SP t SP HTTP/1.0 CRLF`; `proxyHead m t fs` – the
+never relayed from it. `upstreamLine m t` – `m SP t SP HTTP/1.1 CRLF`; `proxyHead m t fs` – the
 request head the shell sends upstream: that line, one line per field of `fs`, the empty line.
 `connTokens hs` – the field names listed in `Connection`. `UpFrame` – how
 an upstream body ends (`none`, `length n`, `chunked`, `close`). `GoodChunk ch` – a chunk with a
@@ -205,6 +206,20 @@ to the client. `headTimeoutMs`, `clientBodyTimeoutMs`, `sendTimeoutMs`, `upstrea
 deadlines. `clientOf a` – the client address of socket address `a`; `requestVars` – the
 request's variables; `userTable files`/`usersFor` – the user files read, by path;
 `pickIdentityBy ident servers port sni` – the TLS identity a handshake uses.
+`dropFragment t` – `t` up to its first `#`. `rangeOfParts size ps` – the answer to the
+satisfiable ranges `ps` (none: `unsat`, one: `part`, more: `multi ps` unless longer than the file
+or 1 MiB together, then `full`); `ByteSpec.sel size` – the bytes one range element selects.
+`multipartAnswer seed mime size ps datas` – the boundary number, head fields and body of a
+`multipart/byteranges` answer; `encapsulated mime size a b data` – one part's fields, empty line
+and bytes; `boundaryOf k`, `dashB b` – the boundary and `--` boundary; `occursIn x y` – `x` is a
+contiguous piece of `y`. `chunkWire d`, `lastChunk` – one chunk of `d` and the last chunk;
+`RelaySt.feedChunked`/`eofChunked` – the relay re-chunking for an HTTP/1.1 client. `parseHttpDate`,
+`rfc850Year`, `tagList` – the three date forms, the two-digit-year window, an entity-tag list.
+`pageReason`, `hasPage`, `errorBody`, `ctypeField` – nginx's page titles, which statuses have a
+page, the page and its type, the `Content-Type` field when there is one. `proxyPathOk p` – no
+segment of `p`, raw or decoded, is `.`/`..`-like; `proxyTo up p q` – the forward, or 400.
+`authRun users u` – the salt, rounds, hash and padding rounds of one check (one run).
+`ignoredDirectives`, `ignoredWarning n` – directives accepted without effect and their warning.
 
 ## Outside this contract
 
@@ -221,7 +236,9 @@ What these requirements do **not** cover, so that nobody reads more into them th
    `readBody`, `readChunked`, `relayLoop`) do what the step functions say; enforcing the
    deadlines (the sweeper cancels overdue reads and aborts overdue writes once a second; proxy
    connect timeout); reading files (including reaching the start of a planned range by reading
-   and discarding, since Lean 4.35 has no seek; the range's bounds are R20), the small-file
+   and discarding, since Lean 4.35 has no seek; the range's bounds are R20, and each part of a
+   multipart answer is read the same way, `readFileRange`), the boundary counter
+   (`Env.boundarySeq`, the seed of `multipartAnswer`), the small-file
    cache, reading a directory for a listing (`listDir`), the TLS handshake (LeanTLS), worker
    processes, reading the connection's local address from the accepted socket (`getsockname`;
    the servers it selects are `Config.atLocal`'s, R24), and taking the peer address from the
@@ -255,7 +272,10 @@ What these requirements do **not** cover, so that nobody reads more into them th
    R34). `client_max_body_size` is enforced only in `http`;
    inside `server`/`location` it is refused by `nginx -t` rather than ignored. An `error_page`
    hop is a GET (HEAD stays HEAD), so a proxied error page is fetched with GET and without the
-   request body.
+   request body. No rate or concurrency limit on requests or `auth_basic` attempts
+   (`limit_req`/`limit_conn` are refused by `nginx -t`): R16 bounds the work of one check, not
+   the number of checks. Directives accepted with a `-t` warning (R54) have no effect: the
+   built-in deadlines and LeanTLS's protocol version and cipher suites apply.
 5. **Regex.** R6 proves the matcher exact for the compiled regex (`Re`) and proves the
    translation from nginx/PCRE syntax for anchors (with PCRE's `$` before a final newline),
    top-level alternation, literals, case folding, repetition (`*`, `{n}`, `{n,m}`, `{n,}`) and
@@ -295,7 +315,8 @@ The method is a token, the version is HTTP/1.0 (minor 0) or HTTP/1.1–1.9 (mino
 minor version is treated as the highest one supported, RFC 9110 §2.5; `parseVersion` exactly,
 R41), every field name is a token (stored in
 lower case) and every value is made of legal field bytes. The request is exactly what its head
-says: the request line split at single spaces, then one field per line, in order, nothing
+says: the request line split at single spaces (the target without its fragment, `#…`, which
+RFC 3986 §3.5 keeps out of requests and nginx drops), then one field per line, in order, nothing
 dropped, merged or invented. A request with `Transfer-Encoding` is accepted only if it is
 HTTP/1.1, carries no `Content-Length` and lists exactly one coding, `chunked` (its body is then
 read as R34 says); every other request with `Transfer-Encoding` is refused. Every
@@ -309,7 +330,7 @@ theorem R1_request_head (head : Bytes) (r : Request) (h : parseRequest head = .o
     isToken r.method = true ∧ r.minor ≤ 1 ∧
     (∀ f ∈ r.headers, isToken f.1 = true ∧ validValue f.2 = true ∧ lowerB f.1 = f.1) ∧
     (∃ line rest v thost, headLines head = line :: rest ∧
-      splitOnByte 32 line = [r.method, r.target, v] ∧ parseVersion v = .ok r.minor ∧
+      (∃ t, splitOnByte 32 line = [r.method, t, v] ∧ r.target = dropFragment t) ∧ parseVersion v = .ok r.minor ∧
       parseTarget r.target = .ok (thost, r.path, r.query) ∧ rest.mapM parseField = some r.headers) ∧
     (r.chunked = false → headerVals r.headers b!"transfer-encoding" = []) ∧
     (r.chunked = true → r.minor = 1 ∧ headerVals r.headers b!"content-length" = [] ∧
@@ -642,13 +663,17 @@ SHA-256-crypt hash is used only within glibc's bounds (1000 ≤ rounds ≤ 999,9
 most 16 bytes); a hash outside them, or one that does not parse, verifies no password (a line
 with `rounds=10` lets nobody in). `verifyCrypt` is the real SHA-256-crypt: Drepper's reference
 vector (`rounds=1000`) verifies, every block and round evaluated by the kernel. Passwords longer
-than `maxPasswordLen` (511) are refused before any hashing, and the largest buffer the hashing
-builds for an accepted password is under 256 KiB (no allocation-based denial of service). The
-compiled check (`basicOkTimed`, equal to `basicOk` by `@[csimp]`) hashes the same number of
-SHA-256-crypt rounds for every user name, known, unknown or with an unusable hash: the runs
-`authRuns` makes add up to `fileRounds`, the file's largest `rounds` (at least 1000), so the
-rounds hashed do not tell which users exist. Wall-clock time is not modelled: a round's cost
-still depends on the salt and password lengths, and the comparison is not constant time. Which entries the shell hands in for a
+than `maxPasswordLen` (511) are refused before any hashing; for an accepted password the
+setup's two repeated buffers (the password repeated its own length times, the salt repeated at
+most 16 + 255 times) are under 256 KiB and 5 KiB (no allocation-based denial of service). The
+compiled check (`basicOkTimed`, equal to `basicOk` by `@[csimp]`) makes exactly one SHA-256-crypt
+run for every user name, known, unknown or with an unusable hash (`authRun`: one setup), whose
+rounds plus padding rounds are `fileRounds`, the file's largest `rounds` (at least 1000), with a
+salt of at most 16 bytes; so neither the runs nor the rounds hashed tell which users exist.
+Wall-clock time is not modelled: a round's cost still depends on the salt's length (16 bytes for
+the padding salt and for hashes made by `openssl passwd -5`), and the comparison is not constant
+time. This bounds the work of one check, not the number of checks: there is no rate limit on
+attempts (`limit_req` is not implemented). Which entries the shell hands in for a
 location is R42d: the entries `parseUsers` reads from the bytes of its `auth_basic_user_file`
 (read once at startup, looked up by path), or none when the file could not be read.
 Source: RFC 7617; nginx `auth_basic_user_file`; U. Drepper, "Unix crypt using SHA-256 and
@@ -664,15 +689,22 @@ theorem R16_basic_auth :
       b!"the minimum number is still observed" = true ∧
     (∀ h pw : Bytes, maxPasswordLen < pw.length → verifyCrypt h pw = false) ∧
     (∀ pw : Bytes, pw.length ≤ maxPasswordLen → (repeatB (toBA pw) (toBA pw).size).size ≤ 511 * 511) ∧
+    (∀ (salt : Bytes) (k : Nat), salt.length ≤ 16 → k < 256 →
+      (repeatB (toBA salt) (16 + k)).size ≤ 16 * 271) ∧
     (∀ a b : Bytes, parseUsers (a ++ 10 :: b) = parseUsers a ++ parseUsers b) ∧
     (∀ l : Bytes, (10 : UInt8) ∉ l → (parseUsers l).length ≤ 1) ∧
+    (∀ (users : List (Bytes × Bytes)) (authz : Option Bytes) (u p : Bytes),
+      authz.bind basicCreds = some (u, p) →
+      basicOkTimed users authz =
+        if maxPasswordLen < p.length then false else runMatches p (authRun users u)) ∧
     (∀ (users : List (Bytes × Bytes)) (u : Bytes),
-      ((authRuns users u).map (·.2.1)).sum = fileRounds users) :=
+      (authRun users u).2.1 + (authRun users u).2.2.2 = fileRounds users ∧
+      (authRun users u).1.length ≤ 16) :=
   ⟨Spec.basicOk_exact, Spec.parseCrypt5_glibc_bounds, Spec.verifyCrypt_refuses_unparsed,
     Spec.verifyCrypt_drepper_rounds1000,
     fun h pw hl => Spec.verifyCrypt_long_password h pw hl,
-    fun pw hl => Spec.cryptWork_bounded pw hl, Spec.parseUsers_append, Spec.parseUsers_line,
-    Spec.authRuns_rounds⟩
+    fun pw hl => Spec.cryptWork_bounded pw hl, Spec.saltWork_bounded, Spec.parseUsers_append,
+    Spec.parseUsers_line, Spec.basicOkTimed_runs, Spec.authRun_rounds⟩
 
 /-! ## Reverse proxy (nginx `proxy_pass`) -/
 
@@ -712,8 +744,11 @@ theorem R18_no_response_splitting (code : Nat) (hs : List (Bytes × Bytes)) :
 /-- **R19. Every response says where it ends, and an error status is an error.** A response with
 an in-memory body (`return`, error pages, listings) and a bodyless status (1xx, 204, 304) is its
 head alone, with no `Content-Length` and no body; a 205 has `Content-Length: 0` and no body (R38);
-any other carries `Content-Length` equal to its body length, and the body follows unless the request was HEAD. Every file answer (whole, partial,
-or 416) carries a `Content-Length` equal to the bytes that go with it. The decimal numbers the
+any other carries `Content-Length` equal to its body length (and a `Content-Type` unless it has
+none: nginx sends no type with a status it has no page for, `ctypeField`), and the body follows
+unless the request was HEAD. Every file answer (whole, one part, or 416) carries a
+`Content-Length` equal to the bytes that go with it; a multipart answer's is that of the body
+built for it (R50). The decimal numbers the
 server writes read back as the numbers it means. `return` only produces 200–599 or 444, and every
 error routing produces is a 4xx or 5xx (400, 403, 404, 405, 500, or a `try_files … =code` clamped
 to 400–599), unless it is a text-less `return code;`, which answers with the configured code.
@@ -724,9 +759,9 @@ theorem R19_response_framing :
       simpleWire head code pre ct body post = renderHead code (pre ++ post)) ∧
     (∀ head code pre ct body post, bodyless code = false → code ≠ 205 →
       simpleWire head code pre ct body post =
-        renderHead code (pre ++ [(b!"Content-Type", ct), (b!"Content-Length", decDigits body.length)] ++ post) ++
+        renderHead code (pre ++ ctypeField ct ++ [(b!"Content-Length", decDigits body.length)] ++ post) ++
           (if head then [] else body)) ∧
-    (∀ mime size tag lm rr,
+    (∀ mime size tag lm rr, (∀ ps, rr ≠ .multi ps) →
       (b!"Content-Length", decDigits (((rangeResponse mime size tag lm rr).body.map (·.2)).getD 0)) ∈
         (rangeResponse mime size tag lm rr).headers) ∧
     (∀ n, n < 10 ^ 18 → parseNat? (decDigits n) = some n) ∧
@@ -737,7 +772,7 @@ theorem R19_response_framing :
       (400 ≤ c ∧ c ≤ 599) ∨ sv.ret = some (c, none) ∨ (sv.ret = none ∧ l.ret = some (c, none))) :=
   ⟨fun head code pre ct body post hb => Spec.simpleWire_bodyless head code pre ct body post hb,
     fun head code pre ct body post hb h205 => Spec.simpleWire_framed head code pre ct body post hb h205,
-    fun mime size tag lm rr => Spec.rangeResponse_framed mime size tag lm rr,
+    fun mime size tag lm rr hm => Spec.rangeResponse_framed mime size tag lm rr hm,
     Spec.parseNat_decDigits_roundtrip,
     fun args c t h => Spec.parseReturn_code args c t h,
     fun h sv req v np o c hr => Spec.route_error_code h sv req v np o c hr⟩
@@ -745,19 +780,30 @@ theorem R19_response_framing :
 /-- **R20. A file response never reads outside the file, and a 206 says what it carries.**
 Whatever `Range`, `If-Range` and conditional headers the client sends, the byte range a file
 response sends lies within the file, and its `Content-Length` is that range's length. A 206 sends
-bytes `a` to `b` of the file (`a ≤ b < size`) and says so in `Content-Range: bytes a-b/size`.
-Source: RFC 9110 §14.4, §15.3.7; CWE-125. primary-spec -/
+bytes `a` to `b` of the file (`a ≤ b < size`) and says so in `Content-Range: bytes a-b/size`,
+unless it is a multipart answer: then it lists at least two parts, each inside the file, together
+no longer than the file (nginx's limit) or `maxMultipart`, and the body is built from them (R50).
+Source: RFC 9110 §14.4, §14.6, §15.3.7; CWE-125. primary-spec -/
 theorem R20_ranges_in_file (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag : Bytes) :
     (∀ off len, (fileResponse req mime size mtime now tag).body = some (off, len) →
       off + len ≤ size ∧
         (b!"Content-Length", decDigits len) ∈ (fileResponse req mime size mtime now tag).headers) ∧
     ((fileResponse req mime size mtime now tag).status = 206 →
+      (fileResponse req mime size mtime now tag).parts = [] →
       ∃ a b, a ≤ b ∧ b < size ∧ (fileResponse req mime size mtime now tag).body = some (a, b + 1 - a) ∧
         (b!"Content-Range",
             b!"bytes " ++ decDigits a ++ [45] ++ decDigits b ++ [47] ++ decDigits size) ∈
-          (fileResponse req mime size mtime now tag).headers) :=
+          (fileResponse req mime size mtime now tag).headers) ∧
+    ((fileResponse req mime size mtime now tag).parts ≠ [] →
+      (fileResponse req mime size mtime now tag).status = 206 ∧
+      (fileResponse req mime size mtime now tag).body = none ∧
+      (∀ p ∈ (fileResponse req mime size mtime now tag).parts, p.1 ≤ p.2 ∧ p.2 < size) ∧
+      2 ≤ (fileResponse req mime size mtime now tag).parts.length ∧
+      partsLen (fileResponse req mime size mtime now tag).parts ≤ size ∧
+      partsLen (fileResponse req mime size mtime now tag).parts ≤ maxMultipart) :=
   ⟨fun off len h => Spec.fileResponse_body_in_file req mime size mtime now tag off len h,
-    fun hs => Spec.fileResponse_partial req mime size mtime now tag hs⟩
+    fun hs hp => Spec.fileResponse_partial req mime size mtime now tag hs hp,
+    fun hp => Spec.fileResponse_multi req mime size mtime now tag hp⟩
 
 /-- **R21. 304 Not Modified only when the client's copy is current.** A file is answered 304 only
 for GET or HEAD, and only when `If-None-Match` lists its entity tag (weak comparison: `W/` is
@@ -1098,7 +1144,9 @@ length, when there is a body or the method is POST/PUT/PATCH, and none otherwise
 field and none the client names in `Connection`; one line per field, so no request splitting.
 Back towards the client: no hop-by-hop, framing or proxy-set field of the upstream and none it
 names in `Connection`; a `Content-Length` exactly when the upstream body's length is known, and
-then exactly one, with that length; never `Transfer-Encoding` (`add_header` can add neither). The
+then exactly one, with that length; no `Transfer-Encoding` among `clientFields` (`add_header` can
+add neither; the shell adds `Transfer-Encoding: chunked` only through `relayFields` when it
+re-chunks a body of unknown length for an HTTP/1.1 client, R48). The
 upstream's framing is accepted only when it is unambiguous (else 502); an interim 1xx answer is
 never taken as the final one (`upstreamVerdict` gives a final answer only for 200–599; R35 says
 how interim answers are relayed); a well-formed chunked body is decoded exactly by `Dechunk` and
@@ -1434,8 +1482,7 @@ answer is never taken as the final one: it is a 1xx other than 101 (an upstream 
 relayed to an HTTP/1.1 client as its status line and relayable fields (`interimWire`), and not
 at all to an HTTP/1.0 client.
 Not covered: the pseudonym's randomness and that every worker process uses the same one (the
-shell does both); a loop through another proxy that strips `Via`; the request line still says
-`HTTP/1.0` (RFC 9112 §2.3 asks for the proxy's own version; see `rfc-musts.csv`).
+shell does both); a loop through another proxy that strips `Via`.
 Vocabulary: `proxyPlan pseudo minor method host hs bodyLen look sets` – the proxy's decision for a
 request received over HTTP/1.`minor` with fields `hs`, sent upstream as `method` with default
 `Host` `host`, `proxy_set_header` entries `sets` and variables `look`; `maxForwards hs` – the
@@ -1632,7 +1679,9 @@ theorem R40c_generated_heads :
       filePlan types { req with method := b!"HEAD" } path size mtime now eff err =
         match filePlan types { req with method := b!"GET" } path size mtime now eff err with
         | .plain st hs _ => .plain st hs none
-        | .gzip l hd _ => .gzip l hd false) ∧
+        | .gzip l hd _ => .gzip l hd false
+        | .page c ex => .page c ex
+        | .multipart m sz hs ps _ => .multipart m sz hs ps false) ∧
     (∀ types req path size mtime now (eff : Settings) hs body,
       (∀ e ∈ eff.addHeaders.getD [], wireName e.1 ≠ b!"content-length") →
       filePlan types req path size mtime now eff none = .plain 304 hs body →
@@ -1666,10 +1715,11 @@ theorem R40c_generated_heads :
       Spec.filePlan_fields_distinct types req path size mtime now eff tokens date keep hadd,
     Spec.generated_lists_no_empty, Spec.serverName_product, Spec.authChallenge_quoted⟩
 
-/-- **R40d. The proxy forwards and relays fields unchanged, and speaks HTTP/1.0 in origin form.**
+/-- **R40d. The proxy forwards and relays fields unchanged, and speaks HTTP/1.1 in origin form.**
 Towards the upstream, about what the shell sends (`proxyHead method target fs`, then the body,
 for `proxyPlan … = .forward fs`; `Main.proxyRequest`): the request line is
-`method SP target SP HTTP/1.0` and is followed directly by `Host`, the only `Host` line; exactly
+`method SP target SP HTTP/1.1` (RFC 9112 §2.3: its own version) and is followed directly by
+`Host`, the only `Host` line; exactly
 one `Connection: close`; exactly one `Content-Length`, equal to the body's length, when there is
 a body or the method is POST/PUT/PATCH (none otherwise), and no `Transfer-Encoding`; every client
 field that is not hop-by-hop, not named in the client's `Connection`, not named by a
@@ -1691,7 +1741,7 @@ Source: RFC 9110 §5.1, §5.3, §6.2, §6.6.1, §7.1, §7.6.1, §8.6, §10.2.1, 
 §12.5.5, §13.2.1; RFC 9112 §2.2, §3.2, §3.2.1, §6.1, §9.3. -/
 theorem R40d_proxy_fields :
     (∀ m t fs, proxyHead m t fs =
-      m ++ [32] ++ t ++ b!" HTTP/1.0" ++ [13, 10] ++ fs.flatMap renderField ++ [13, 10]) ∧
+      m ++ [32] ++ t ++ b!" HTTP/1.1" ++ [13, 10] ++ fs.flatMap renderField ++ [13, 10]) ∧
     (∀ pseudo minor m host hs n look sets fs t,
       proxyPlan pseudo minor m host hs n look sets = .forward fs →
       (∃ rest, proxyHead m t fs = upstreamLine m t ++ b!"Host: " ++ rest) ∧
@@ -1869,7 +1919,8 @@ theorem R37_preconditions :
     (∀ (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag : Bytes),
       (fileResponse req mime size mtime now tag).status =
         match fileAnswer req size tag (lastModified mtime now) now with
-        | .whole => 200 | .part _ _ => 206 | .unsat => 416 | .notModified => 304 | .failed => 412) ∧
+        | .whole => 200 | .part _ _ => 206 | .multi _ => 206 | .unsat => 416 | .notModified => 304
+        | .failed => 412) ∧
     (∀ (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat) (mtime now : Int)
       (eff : Settings) (hs : List (Bytes × Bytes)) (body : Option (Nat × Nat)),
       filePlan types req path size mtime now eff none = .plain 304 hs body →
@@ -2080,7 +2131,7 @@ theorem R42a_connection_loop :
       NoEndBefore (buf ++ d) k') ∧
     (∀ head line rest m t v minor x fields, headLines head = line :: rest →
       splitOnByte 32 line = [m, t, v] → isToken m = true → parseVersion v = .ok minor →
-      parseTarget t = .ok x → parseFields rest = some fields →
+      parseTarget (dropFragment t) = .ok x → parseFields rest = some fields →
       ((headerVals fields b!"transfer-encoding" ≠ [] ∧ headerVals fields b!"content-length" ≠ []) ∨
         (∃ a b, a ∈ headerVals fields b!"content-length" ∧
           b ∈ headerVals fields b!"content-length" ∧ a ≠ b)) →
@@ -2271,5 +2322,168 @@ theorem R42d_shell_inputs :
       rcases (hls l hl).2 with h1 | ⟨h1, _⟩
       · exact Or.inl h1
       · exact Or.inr h1⟩
+
+/-! ## Closed functional gaps (R48–R54) -/
+
+/-- **R48. The proxy speaks HTTP/1.1 upstream and never passes off a cut-short body as complete.**
+The upstream request line carries HTTP/1.1, the proxy's own version (R40d). An upstream body whose
+length is not known in advance (chunked or ending at the close) is re-chunked for an HTTP/1.1
+client (`chunkOut`: not for HEAD, not for HTTP/1.0, which gets it delimited by the close); the
+last chunk is sent only in the step in which the upstream body became complete, so a counted or
+chunked upstream body cut short by the upstream's close leaves the client without a last chunk
+(the connection is then closed): the answer is marked incomplete, as nginx does (RFC 9112 §8).
+Data re-chunked this way is a chunked body the strict decoder of R34 reads back (vector).
+Not covered: that the shell sends exactly these bytes (`Main.relayLoopChunked`, trusted like the
+rest of the relay loop, R42c).
+Source: RFC 9112 §2.3, §6.3, §7.1, §8; nginx `proxy_http_version`, `chunked_transfer_encoding`. -/
+theorem R48_proxy_http11 :
+    (∀ m t host hs n, upstreamHead m t host hs n =
+      m ++ [32] ++ t ++ b!" HTTP/1.1" ++ [13, 10] ++
+        (upstreamFields host m hs n).flatMap renderField ++ [13, 10]) ∧
+    (∀ minor head fr, chunkOut minor head fr = true ↔
+      minor ≠ 0 ∧ head = false ∧ (fr = .chunked ∨ fr = .close)) ∧
+    (∀ (st : RelaySt) (d : ByteArray),
+      ((st.feedChunked d).1.complete = false →
+        (st.feedChunked d).2 = chunkWire ((st.feed d).2.bytes d)) ∧
+      ((st.eofChunked).2 ≠ [] → st.close.complete = true ∧ (st.eofChunked).2 = lastChunk)) ∧
+    (RelaySt.counted 5).eofChunked = (.broken, []) ∧
+    (RelaySt.chunks .start).eofChunked = (.broken, []) ∧
+    chunkFeed 100 .start 0 (chunkWire b!"hello" ++ chunkWire [] ++ chunkWire b!", world" ++ lastChunk) =
+      (.done 27, b!"hello, world") :=
+  ⟨Spec.upstreamHead_request_line, Spec.chunkOut_spec, Spec.relay_lastChunk_complete,
+    Spec.vector_relay_close.1, Spec.vector_relay_close.2.1, Spec.vector_rechunk⟩
+
+/-- **R49. All three date formats are read, and entity-tag lists are split as the grammar says.**
+`If-Modified-Since`, `If-Unmodified-Since` and `If-Range` dates are read in IMF-fixdate, RFC 850
+and asctime form (the RFC's example gives the same instant in all three); an RFC 850 two-digit
+year is 1970–2069, never more than 50 years ahead of a clock from 2019 on. In `If-Match` and
+`If-None-Match` a comma inside a quoted tag belongs to the tag (`etagc` allows it), weak tags keep
+`W/`, empty elements are dropped. An `If-Range` date is compared with the file's date (R37).
+Source: RFC 9110 §5.6.7 (MUST accept all three formats), §8.8.3, §13.1.5. -/
+theorem R49_dates_and_tags :
+    parseHttpDate b!"Sun, 06 Nov 1994 08:49:37 GMT" = some 784111777 ∧
+    parseHttpDate b!"Sunday, 06-Nov-94 08:49:37 GMT" = some 784111777 ∧
+    parseHttpDate b!"Sun Nov  6 08:49:37 1994" = some 784111777 ∧
+    (∀ yy, yy < 100 → 1970 ≤ rfc850Year yy ∧ rfc850Year yy ≤ 2069) ∧
+    tagList b!"\"a,b\", W/\"c\"" = [b!"\"a,b\"", b!"W/\"c\""] :=
+  ⟨Spec.vector_date_formats.1, Spec.vector_date_formats.2.1, Spec.vector_date_formats.2.2.1,
+    Spec.rfc850Year_bounds, Spec.vector_tag_list.1⟩
+
+/-- **R50. Byte ranges as RFC 9110 §14 and nginx read them, several as `multipart/byteranges`.**
+The range unit is compared without regard to case and whitespace around elements is skipped; a
+range set that is invalid (`9-0`, `abc`, a number of more than 18 digits) is refused with 416
+(§14.2 allows ignoring or rejecting it; nginx rejects it); an empty set or another unit is
+ignored. `bytes=first-last` is exactly: 416 if invalid or `first` is past the end, else `first`
+to `last` cut at the end. The satisfiable ranges of a set are answered in the order asked: one as
+a single part, several as a multipart answer, unless together they are longer than the file
+(nginx's limit) or than `maxMultipart` (then the whole file, §14.2 MAY ignore); every part lies
+in the file. A multipart answer's body is, for each part, CRLF, `--boundary`, CRLF, the part's
+`Content-Type` and `Content-Range`, an empty line and its bytes, then the close delimiter; the
+boundary (nginx's 20-digit counter) occurs in no part (RFC 2046 §5.1.1); the head has
+`Content-Type: multipart/byteranges; boundary=…` and a `Content-Length` equal to the body's length
+and no `Content-Range` (§15.3.7.2). A HEAD gets the head a GET gets (R40c).
+Not covered: the shell reading the parts' bytes (`Main.readFileRange`); a part read short (the
+file changed) falls back to the whole file.
+Source: RFC 9110 §14.1–§14.2, §14.6, §15.3.7.2; RFC 2046 §5.1.1; nginx `ngx_http_range_filter`. -/
+theorem R50_ranges_multipart :
+    (∀ size a b s e, parseNat? a = some s → parseNat? b = some e →
+      resolveRange size (b!"bytes=" ++ a ++ 45 :: b) =
+        if e < s ∨ size ≤ s then .unsat else .part s (min e (size - 1))) ∧
+    (∀ size spec, (∀ a b, resolveRange size spec = .part a b → a ≤ b ∧ b < size) ∧
+      (∀ qs, resolveRange size spec = .multi qs →
+        (∀ p ∈ qs, p.1 ≤ p.2 ∧ p.2 < size) ∧ 2 ≤ qs.length ∧ partsLen qs ≤ size ∧
+          partsLen qs ≤ maxMultipart)) ∧
+    (∀ seed mime size ps datas k fs body,
+      multipartAnswer seed mime size ps datas = some (k, fs, body) →
+      datas.map List.length = ps.map (fun p => p.2 + 1 - p.1) ∧
+      body = ((ps.zip datas).map fun x =>
+          crlf ++ b!"--" ++ boundaryOf k ++ crlf ++ encapsulated mime size x.1 x.2).flatten ++
+        crlf ++ b!"--" ++ boundaryOf k ++ b!"--" ++ crlf ∧
+      (∀ x ∈ ps.zip datas, ¬ ∃ u w,
+        encapsulated mime size x.1 x.2 = u ++ b!"--" ++ boundaryOf k ++ w) ∧
+      fs = [(b!"Content-Type", b!"multipart/byteranges; boundary=" ++ boundaryOf k),
+            (b!"Content-Length", decDigits body.length)]) ∧
+    resolveRange 1000 b!"Bytes=0-1" = .part 0 1 ∧
+    resolveRange 1000 b!"bytes= 0-1" = .part 0 1 ∧
+    resolveRange 1000 b!"bytes=9-0" = .unsat ∧
+    resolveRange 1000 b!"bytes=0-1, 5-6" = .multi [(0, 1), (5, 6)] ∧
+    resolveRange 1000 b!"bytes=0-999,0-999" = .full :=
+  ⟨Spec.resolveRange_first_last_spec, Spec.resolveRange_parts_spec, Spec.multipartAnswer_spec,
+    Spec.vector_range_nginx.1, Spec.vector_range_nginx.2.1, Spec.vector_range_nginx.2.2.1,
+    Spec.vector_range_nginx.2.2.2.2.2.2.1, Spec.vector_range_nginx.2.2.2.2.2.2.2.1⟩
+
+/-- **R51. Where nginx's answer is as correct, leannginx answers the same.** A fragment in the
+request target is dropped (`GET /a.txt#frag` asks for `/a.txt`; the request's target is the bytes
+before the first `#`). Status lines and pages use nginx's words: 302 is "Moved Temporarily" on
+the status line and "302 Found" on its page, 401's page says "401 Authorization Required"; a
+status nginx has no page for (418, …) is answered with an empty body and no `Content-Type`; 412
+and 416 answers carry nginx's page. (Also, not in the statement: a `return` text is typed by the
+URI's extension; an `error_page` file carries its `ETag`, `filePlan_error`.)
+Source: RFC 3986 §3.5; RFC 9110 §15; nginx `ngx_http_special_response.c`. -/
+theorem R51_nginx_compat :
+    (parseRequest b!"GET /a.txt#frag HTTP/1.1\r\nHost: x").toOption.map (·.path) = some b!"/a.txt" ∧
+    (∀ t, ∃ f, t = dropFragment t ++ f ∧ (35 : UInt8) ∉ dropFragment t ∧
+      (f = [] ∨ f.head? = some 35)) ∧
+    statusLine 302 = b!"HTTP/1.1 302 Moved Temporarily\r\n" ∧
+    pageReason 302 = b!"Found" ∧ pageReason 401 = b!"Authorization Required" ∧
+    errorBody 418 true = ([], []) ∧ hasPage 412 = true ∧ hasPage 416 = true ∧
+    (∀ code tokens, hasPage code = false → errorBody code tokens = ([], [])) :=
+  ⟨Spec.vector_fragment.1, Spec.dropFragment_spec, Spec.vector_nginx_pages.1,
+    Spec.vector_nginx_pages.2.1, Spec.vector_nginx_pages.2.2.1, Spec.vector_nginx_pages.2.2.2.1,
+    Spec.vector_nginx_pages.2.2.2.2.1, Spec.vector_nginx_pages.2.2.2.2.2.1,
+    fun code tokens h => (Spec.errorBody_nopage code tokens h).1⟩
+
+/-- **R52. What a common nginx configuration needs but leannginx does not implement is refused by
+`nginx -t`.** A named location (`location @name`) is refused with an explanation, never accepted
+and ignored (R28's closed world: a location form not implemented is an error). The statement
+covers named locations only; that nested locations, regex server names, `error_page … =code`
+and `limit_req` are refused too is checked by smoke checks, not proved here. Multipart ranges,
+the HTTP/1.1 upstream and the compatibility items above are implemented (R48–R51).
+Source: nginx `location`, `server_name`. -/
+theorem R52_refused_forms :
+    locHead [b!"@name"] = .error "named locations (@name) are not supported" :=
+  rfl
+
+/-- **R53. `proxy_pass` with a URI part cannot be walked out of it.** For every configuration and
+request that routing forwards to an upstream with a URI part `u` (`proxy_pass http://h/u…`), the
+upstream target is `p` (then the query), where `p` starts with `u` as configured (percent-encoded)
+and has no segment that some servers read as `.` or `..` (`.`, `..`, `..;x`, a backslash), neither
+as sent nor once percent-decoded. With `location /public { proxy_pass http://up/public/; }`,
+`GET /public../admin/secret` is refused (400) instead of reaching `/admin/secret`; nginx 1.30.9
+forwards `/public/../admin/secret`.
+Source: nginx `proxy_pass`; CWE-22, CWE-436. -/
+theorem R53_proxy_uri_confined (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
+    (o : Bytes → Option Kind) (up : Upstream) (target u : Bytes)
+    (hr : (route h sv req v np).run o = .proxy up target) (hu : up.uri = some u) :
+    ∃ p rest, target = withQuery p req.query ∧ p = percentEncode u ++ rest ∧
+      (∀ s ∈ splitOnByte 47 p, proxyAmbiguous s = false) ∧
+      ∃ d, percentDecode p = some d ∧ ∀ s ∈ splitOnByte 47 d, proxyAmbiguous s = false :=
+  Spec.route_proxy_uri_confined h sv req v np o up target u hr hu
+
+/-- **R54. `nginx -t` warns about every directive it accepts without effect.** If `nginx -t`
+accepts a configuration, every directive of `ignoredDirectives` in it (main level, `http`, every
+`server`, every `location`) gets its warning (`ignoredWarning`). The limits leannginx does not
+take from the configuration (`keepalive_requests`, `client_header_timeout`, the body, send and
+proxy timeouts) and the TLS knobs (`ssl_protocols`, `ssl_ciphers`, …) are among them; the only
+directives accepted silently are process-model and buffer knobs (`silentDirectives`, listed).
+Source: CWE-1188; nginx `nginx -t`. -/
+theorem R54_no_silent_knobs :
+    (∀ ds cfg w, elabConfig ds = .ok (cfg, w) →
+      (∀ d ∈ ds, d.name ∈ ignoredDirectives → ignoredWarning d.name ∈ w) ∧
+      (∀ hd ∈ ds, hd.name = b!"http" → ∀ hb, hd.block = some hb →
+        (∀ c ∈ hb, c.name ∈ ignoredDirectives → ignoredWarning c.name ∈ w) ∧
+        ∀ sd ∈ hb, sd.name = b!"server" → ∀ sb, sd.block = some sb →
+          (∀ c ∈ sb, c.name ∈ ignoredDirectives → ignoredWarning c.name ∈ w) ∧
+          ∀ ld ∈ sb, ld.name = b!"location" → ∀ lb, ld.block = some lb →
+            ∀ c ∈ lb, c.name ∈ ignoredDirectives → ignoredWarning c.name ∈ w)) ∧
+    silentDirectives = [b!"pid", b!"sendfile", b!"tcp_nopush", b!"tcp_nodelay",
+      b!"types_hash_max_size", b!"types_hash_bucket_size", b!"server_names_hash_bucket_size",
+      b!"server_names_hash_max_size", b!"worker_rlimit_nofile", b!"client_body_buffer_size",
+      b!"reset_timedout_connection", b!"open_file_cache", b!"ssl_buffer_size"] ∧
+    (∀ n ∈ [b!"keepalive_requests", b!"client_header_timeout", b!"client_body_timeout",
+        b!"send_timeout", b!"proxy_read_timeout", b!"proxy_connect_timeout", b!"proxy_send_timeout",
+        b!"ssl_protocols", b!"ssl_ciphers", b!"ssl_prefer_server_ciphers", b!"ssl_session_tickets",
+        b!"http2"], n ∈ ignoredDirectives) :=
+  ⟨Spec.elabConfig_warns_ignored, Spec.vector_directive_classes.1, Spec.vector_directive_classes.2⟩
 
 end LeanNginx.Requirements

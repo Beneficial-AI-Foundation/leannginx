@@ -499,6 +499,41 @@ def accessDenied (eff : Settings) (c : ClientAddr) : Bool := !accessAllowed (eff
 def guardedLoc (eff : Settings) (c : ClientAddr) : Bool :=
   (match eff.authBasic with | some (some _) => true | _ => false) || accessDenied eff c
 
+/-- No segment of the path `p` (split at `/`) is one some servers read as `.` or `..`
+(`proxyAmbiguous`: `.`, `..`, `..;x`, a backslash), neither as sent nor once percent-decoded. -/
+def proxyPathOk (p : Bytes) : Bool :=
+  (splitOnByte 47 p).all (fun s => !proxyAmbiguous s) &&
+  (match percentDecode p with
+   | some d => (splitOnByte 47 d).all (fun s => !proxyAmbiguous s)
+   | none => false)
+
+/-- Forward to `up` with path `p`. With a URI part (`proxy_pass http://up/public/;`) the path is
+the URI part followed by the rest of the routed path after the location's prefix; joining them can
+make a dot segment that was not in the routed path (`location /public` and `/public../admin`
+give `/public/../admin`, nginx forwards it as is). Such a path is refused with 400, so the upstream
+never gets a path that climbs out of the URI part (`route_proxy_uri_confined`). -/
+def proxyTo (up : Upstream) (p : Bytes) (q : Option Bytes) : Action :=
+  if up.uri.isNone || proxyPathOk p then .proxy up (withQuery p q) else .error 400
+
+theorem proxyTo_eq (up : Upstream) (p : Bytes) (q : Option Bytes) (a : Action) :
+    proxyTo up p q = a ↔
+      ((up.uri.isNone || proxyPathOk p) = true ∧ a = .proxy up (withQuery p q)) ∨
+      ((up.uri.isNone || proxyPathOk p) = false ∧ a = .error 400) := by
+  unfold proxyTo
+  by_cases h : (up.uri.isNone || proxyPathOk p) = true
+  · rw [if_pos h]
+    constructor
+    · intro e; exact Or.inl ⟨h, e.symm⟩
+    · rintro (⟨_, e⟩ | ⟨h', _⟩)
+      · exact e.symm
+      · simp [h] at h'
+  · rw [if_neg h]
+    constructor
+    · intro e; exact Or.inr ⟨Bool.eq_false_iff.mpr h, e.symm⟩
+    · rintro (⟨h', _⟩ | ⟨_, e⟩)
+      · exact absurd h' h
+      · exact e.symm
+
 /-- Route a request whose path normalised to `np`. -/
 def route (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath) : Step :=
   match sv.ret with
@@ -520,7 +555,7 @@ def route (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath) :
       let uri := match up.uri with
         | some u => percentEncode u ++ percentEncodeStrict (np.uri.drop l.uri.length)
         | none => percentEncodeStrict np.uri
-      .done (.proxy up (withQuery uri req.query))
+      .done (proxyTo up uri req.query)
     | none, none =>
       -- RFC 9110 §9.1: a method the server knows but does not allow here is 405; one it does not
       -- know is 501 (nginx answers 405 or 400).

@@ -236,12 +236,14 @@ theorem vector_serve_loop :
 /-! ## 2. File answers (nginx-tests: `http_error_page.t`, `gzip.t`) -/
 
 /-- **An `error_page` file is sent with the error's status and headers.** Its head has the error's
-code, `Content-Type`, `Content-Length` equal to the file's size, then the error's extra headers;
-the whole file follows unless the request was HEAD. -/
+code, `Content-Type`, `Content-Length` equal to the file's size, the file's `ETag` (as nginx sends
+it; no `Last-Modified`), then the error's extra headers; the whole file follows unless the request
+was HEAD. -/
 theorem filePlan_error (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat)
     (mtime now : Int) (eff : Settings) (code : Nat) (ex : List (Bytes × Bytes)) :
     ∃ mime, filePlan types req path size mtime now eff (some (code, ex)) =
-      .plain code ([(b!"Content-Type", mime), (b!"Content-Length", decDigits size)] ++ ex)
+      .plain code ([(b!"Content-Type", mime), (b!"Content-Length", decDigits size),
+          (b!"ETag", etag size mtime)] ++ ex)
         (if req.method == b!"HEAD" then none else some (0, size)) :=
   ⟨_, rfl⟩
 
@@ -262,8 +264,10 @@ theorem filePlan_plain (types : List (Bytes × Bytes)) (req : Request) (path : B
   simp only [filePlan] at h
   split at h
   · simp at h
-  · simp only [FilePlan.plain.injEq] at h
-    exact ⟨_, h.1.symm, h.2.1.symm, h.2.2.symm⟩
+  · (repeat' split at h) <;> first
+      | (simp at h; done)
+      | (simp only [plainPlan, FilePlan.plain.injEq] at h
+         exact ⟨_, h.1.symm, h.2.1.symm, h.2.2.symm⟩)
 
 /-- **gzip only where it may be, with honest headers.** A gzip plan is chosen only for a 200
 `fileResponse` (no range, no 304, no 412) where `gzipApplies` holds, its headers for `z`
@@ -291,7 +295,7 @@ theorem filePlan_gzip (types : List (Bytes × Bytes)) (req : Request) (path : By
       rw [hg] at hc
       refine ⟨rfl, h.2.2.symm, _, hc.1, hc.2, fun z => ?_⟩
       rw [← h.2.1, hg]
-    · simp at h
+    · (repeat' split at h) <;> simp [plainPlan] at h
 
 /-- **gzip headers** (RFC 9110 §8.4, §8.6, §8.8.3, §12.5.5): `Content-Encoding: gzip`, a
 `Content-Length` equal to the compressed size (exactly one), the `ETag` given (a compressed file
