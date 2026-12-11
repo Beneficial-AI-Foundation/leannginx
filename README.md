@@ -23,8 +23,9 @@ That excludes path traversal, including nginx's well-known `alias` off-by-slash 
 
 ## The contract
 
-[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 47
-requirements (R1–R47; R40 is four theorems R40a–R40d and R42 four theorems R42a–R42d, 53 in all)
+[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 58
+requirements (R1–R54 and R61–R64; R40 is four theorems R40a–R40d and R42 four theorems R42a–R42d, 64 in
+all)
 in a few pages. Each is a plain sentence with its source (RFC section, nginx
 documentation, CWE), followed by the exact Lean statement, written out in full and proved by
 the specification (the `LeanNginx/Spec*.lean` files). The file also lists, just as explicitly,
@@ -68,6 +69,10 @@ rather than implemented).
 | R52 | Named locations are refused by `-t` (nested locations and regex server names too, pinned by smoke checks) |
 | R53 | `proxy_pass` with a URI part: the upstream path starts with the URI part and has no `.`/`..` segment, as sent or decoded (off-by-slash `GET /public../admin` is 400) |
 | R54 | `nginx -t` warns about every accepted directive without effect, including the unenforced limits and TLS knobs; only process-model and buffer knobs are silent |
+| R61 | Fields the server does not act on change nothing (non-interference): `Upgrade`, a request's `Content-Range`, `If-Range` on answers without range support |
+| R62 | The proxy forwards conditional fields and frames an upstream status by its class |
+| R63 | `100 Continue` is sent as soon as the head is complete, before any content is read |
+| R64 | On an `ssl` port every HTTP byte goes to the TLS link as application data, then exactly one `close_notify`; what LeanTLS must do with it is stated as `TlsContract` |
 
 Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
 CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors
@@ -269,10 +274,10 @@ toolchain, which lean-zip does not build with yet.
 
 ## What's proved
 
-In the twenty `LeanNginx/Spec*.lean` files: 882 theorems, restated as the 47 requirements (53
-theorems) of [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 935 are pinned by
-the axiom audit. Of the 179 RFC 9110/9112 MUSTs that apply to leannginx, 142 are proved, 31 are
-implemented but not proved, and 6 are not implemented ([docs/rfc-coverage.md](docs/rfc-coverage.md)).
+In `LeanNginx/Spec.lean` and the twenty-one other `LeanNginx/Spec*.lean` files: 951 theorems, restated
+as the 58 requirements (64 theorems) of [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean);
+all 1015 are pinned by the axiom audit. Of the 183 RFC 9110/9112 MUSTs that apply to leannginx,
+164 are proved, 15 are implemented but not proved, and 4 are not implemented ([docs/rfc-coverage.md](docs/rfc-coverage.md)).
 They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`),
 except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compiled checker that
 `bv_decide` uses. Below is the original overview; the requirements file has the full list, and
@@ -411,7 +416,7 @@ requests and bodies, answering, files, the proxy and the relay) is generic over 
 R43–R45 prove what it does over a model of them. Still trusted, as the smallest named primitives:
 that `Main`'s effects behave as the model's (`recv` returns the next bytes, a timeout, the
 peer's close or an error; `send` writes the bytes or fails; `close` closes, on TLS after LeanTLS's
-`close_notify`; `stat`/`statPath`, `openFile`/`read`, `readWhole`, `gzipFile` (lean-zip),
+`close_notify` (LeanTLS's side stated as `TlsContract`; the records a connection asks for are R64); `stat`/`statPath`, `openFile`/`read`, `readWhole`, `gzipFile` (lean-zip),
 `listDir` answer from the file system; `monoMs`/`nowSecs` are clocks; `connect` resolves and
 connects); socket I/O (`Std.Async`, libuv, `c/reuseport.c`: `lnginx_tcp_bind_reuseport` and
 `lnginx_tcp_abort`, contracts in the file); the sweeper that enforces the deadlines; LeanTLS
@@ -421,7 +426,7 @@ case-insensitive file systems (`statPath`, `exactNames`, `caselessDir`, a heuris
 listeners built per address and port (`uniq`, which merges `ssl`), loading the TLS identities and
 their mapping to servers, the upstream's DNS lookup and address choice (IPv4 first), `listDir`,
 the socket address reads (`getsockname`, `getpeername`), the worker processes, the small-file
-cache and `include`/glob expansion. `scripts/smoke.sh` checks them end to end (235 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
+cache and `include`/glob expansion. `scripts/smoke.sh` checks them end to end (254 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
 client being refused, gzip and regex locations).
 
 The IO shell also has limits that the specs cannot state: the request head (and the TLS

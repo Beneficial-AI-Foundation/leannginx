@@ -1,7 +1,7 @@
 # What leannginx does not do yet (HTTP standard)
 
 <!-- rfc-counts -->
-RFC 9110 and RFC 9112 are the two documents that define HTTP/1.1. They contain 289 hard rules ("MUST" / "MUST NOT"). 183 of them apply to a web server and reverse proxy like leannginx; the rest are about browsers, caches or forward proxies. leannginx follows 179 of the 183 in full: 150 of them are backed by a proof, 29 are implemented and tested but not proved. This page lists the 4 it does not follow or follows only in part, and a few places where a proof covers less than the rule. None of them lets a visitor read a protected file. The full list, rule by rule, is in [rfc-coverage.md](rfc-coverage.md).
+RFC 9110 and RFC 9112 are the two documents that define HTTP/1.1. They contain 289 hard rules ("MUST" / "MUST NOT"). 183 of them apply to a web server and reverse proxy like leannginx; the rest are about browsers, caches or forward proxies. leannginx follows 179 of the 183 in full: 164 of them are backed by a proof, 15 are implemented and tested but not proved. This page lists the 4 it does not follow or follows only in part, and a few places where a proof covers less than the rule. None of them lets a visitor read a protected file. The full list, rule by rule, is in [rfc-coverage.md](rfc-coverage.md).
 <!-- /rfc-counts -->
 
 ## `If-Range` with a date relies on the client's clock rule

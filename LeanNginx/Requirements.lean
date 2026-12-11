@@ -16,6 +16,7 @@ import LeanNginx.SpecConfigText
 import LeanNginx.SpecAccessExact
 import LeanNginx.SpecRfc2
 import LeanNginx.SpecFeat
+import LeanNginx.SpecRfc3
 /-!
 # leannginx: the requirements
 
@@ -245,7 +246,14 @@ to, and the data read from, `ch` in `es`. `ConnTrace cx ch sc sni pend es` – w
 does on `ch` from the held bytes `pend` (`SpecShellConn.lean`): `Exchange`s (data reads, at most
 one `100 Continue` for a request that asked, data reads, the answer, `Handled`), each continuing
 only after a `keep-alive` head, ending in reads that stop (`ReadsEnd`, with `ContinueOK`), a
-refusal page with `Connection: close`, or a last exchange, then exactly one close. `Handled` – an
+refusal page with `Connection: close`, or a last exchange, then exactly one close; the reads
+before the `100 Continue` (or before the answer, the refusal or the close) were all made while
+the head was still incomplete (`HeadReads`: before each of them `connStep` said `readHead`).
+`Exchange cx ch sc sni pend pend' keep E` – one such exchange, from the held bytes `pend` to
+`pend'`. `continueEv ch` – the write of `100 Continue` on `ch`. `tlsPlan es` – the TLS records
+the events of the TLS channel in `es` ask for, in order: `(23, b)` (application data) for a
+write of non-empty bytes `b`, `(21, closeNotify)` for the close; `closeNotify` – the
+`close_notify` alert body `[1, 0]`. `Handled` – an
 `Answered` response (`NoIn`: nothing read or closed meanwhile; `Interims`: 1xx only for HTTP/1.1;
 a final head with `HeadOk`: `Date`, `Server`, `connHeader hk` with `hk` only when keep-alive is on
 and the request allows it; the connection kept only after `hk`), the upstream side in `UpShape`
@@ -286,7 +294,8 @@ What these requirements do **not** cover, so that nobody reads more into them th
    code does over a model of the effects. What is trusted is that `Main`'s effects (`ioOps`, the
    plain and TLS links) behave as the model's: `recv` returns the next bytes, a timeout, the
    peer's close or an error; `send` writes the bytes or fails; `close` closes (on TLS after
-   LeanTLS's `close_notify`; LeanTLS seals every `send` as application-data records); `stat`
+   LeanTLS's `close_notify`; LeanTLS seals every `send` as application-data records: stated as
+   `Spec.TlsContract`, while what the connection asks of its TLS link is proved, R64); `stat`
    (`statPath`), `openFile`/`read`, `readWhole`, `gzipFile`, `listDir` answer from the file
    system; `monoMs`/`nowSecs` are clocks; `connect` resolves and connects; and the sweeper turns
    overdue reads and writes into timeouts and failures. The rest of this item lists what the
@@ -382,6 +391,7 @@ open LeanNginx.Spec (nginxSelect)
 -- (`SpecRfc2.lean`); see the vocabulary.
 open LeanNginx.Model (Sat World Snap mops clientLink mAccept mLink run Chan Ev Rx)
 open LeanNginx.Spec (ConnTrace PlainOnTls Clean txData ProxyTrace ProxyOnTrace reqBytes)
+open LeanNginx.Spec (Exchange continueEv rxData tlsPlan closeNotify)
 open LeanNginx.Spec (argOf LocHeadText hackmeConf serverView ImfFixdate)
 
 /-! ## Requests (RFC 9112) -/
@@ -2771,5 +2781,113 @@ theorem R54_no_silent_knobs :
         b!"ssl_protocols", b!"ssl_ciphers", b!"ssl_prefer_server_ciphers", b!"ssl_session_tickets",
         b!"http2"], n ∈ ignoredDirectives) :=
   ⟨Spec.elabConfig_warns_ignored, Spec.vector_directive_classes.1, Spec.vector_directive_classes.2⟩
+
+/-! ## RFC rows of the second round -/
+
+/-- **R61. Fields the server does not act on are ignored.** For every field name `x` other than
+`Authorization` and the four preconditions an in-memory answer evaluates, a request without its
+`x` fields gets exactly the same answer (`answerRequest`, for the same variables); for every `x`
+other than the preconditions, `If-Range`, `Range` and `Accept-Encoding`, a file's plan (status,
+fields and bytes, `filePlan`) is the same too; keep-alive reads only `Connection` and
+`100 Continue` only `Expect`. In particular `Upgrade` (in HTTP/1.0 or 1.1: the server never
+switches protocols, and the proxy never forwards it), `Content-Range` in a request, and `If-Range`
+for an answer that does not support ranges (in-memory answers, listings, errors) change nothing.
+Not covered: a configuration can read any field itself (`$http_x` in `return`, `add_header`,
+`proxy_set_header`); then that field matters because the operator asked for it.
+Source: RFC 9110 §7.8, §13.1.5, §14.4. -/
+theorem R61_ignored_fields :
+    (∀ x : Bytes, x ∉ [b!"authorization", b!"if-match", b!"if-none-match", b!"if-modified-since",
+        b!"if-unmodified-since"] →
+      ∀ (h : HttpConf) (port : Nat) (tls : Bool) (sni : Option Bytes) (req : Request)
+        (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes)),
+        answerRequest h port tls sni { req with headers := req.headers.filter (fun f => f.1 != x) }
+          vars users = answerRequest h port tls sni req vars users) ∧
+    (∀ x : Bytes, x ∉ [b!"if-match", b!"if-none-match", b!"if-modified-since", b!"if-unmodified-since",
+        b!"if-range", b!"range", b!"accept-encoding"] →
+      ∀ (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat) (mtime now : Int)
+        (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))),
+        filePlan types { req with headers := req.headers.filter (fun f => f.1 != x) } path size mtime
+          now eff err = filePlan types req path size mtime now eff err) ∧
+    (∀ (x : Bytes) (req : Request), b!"connection" ≠ x →
+      ({ req with headers := req.headers.filter (fun f => f.1 != x) } : Request).keepAlive = req.keepAlive) ∧
+    (∀ (x : Bytes) (req : Request), b!"expect" ≠ x →
+      ({ req with headers := req.headers.filter (fun f => f.1 != x) } : Request).wants100Continue =
+        req.wants100Continue) ∧
+    (b!"upgrade" ∉ [b!"authorization", b!"if-match", b!"if-none-match", b!"if-modified-since",
+        b!"if-unmodified-since"] ∧
+      b!"upgrade" ∉ [b!"if-match", b!"if-none-match", b!"if-modified-since", b!"if-unmodified-since",
+        b!"if-range", b!"range", b!"accept-encoding"] ∧
+      b!"content-range" ∉ [b!"authorization", b!"if-match", b!"if-none-match", b!"if-modified-since",
+        b!"if-unmodified-since"] ∧
+      b!"content-range" ∉ [b!"if-match", b!"if-none-match", b!"if-modified-since",
+        b!"if-unmodified-since", b!"if-range", b!"range", b!"accept-encoding"] ∧
+      b!"if-range" ∉ [b!"authorization", b!"if-match", b!"if-none-match", b!"if-modified-since",
+        b!"if-unmodified-since"]) ∧
+    hopByHop.contains b!"upgrade" = true :=
+  ⟨fun x hx h port tls sni req vars users => Spec.answerRequest_dropField x hx h port tls sni req vars users,
+    fun x hx types req path size mtime now eff err =>
+      Spec.filePlan_dropField x hx types req path size mtime now eff err,
+    fun x req hx => (Spec.keep_continue_dropField x req).1 hx,
+    fun x req hx => (Spec.keep_continue_dropField x req).2 hx,
+    Spec.ignored_fields, by decide⟩
+
+/-- **R62. The proxy forwards conditional fields, and frames an upstream status by its class.**
+Every `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since` and `If-Range` field
+of a proxied request is forwarded (unless the client named it in `Connection`, which makes it
+hop-by-hop); the proxy itself evaluates none of them (R37: proxied answers are left alone). For
+a final upstream status other than 204 and 304, the end of the body is found exactly as for the
+`x00` status of its class (an unknown 1xx other than 101 is interim like 100, R35); the status
+itself is relayed unchanged.
+Source: RFC 9110 §7.6.1, §13.2.1, §15. -/
+theorem R62_proxy_conditionals_and_classes :
+    (∀ (hs : List (Bytes × Bytes)) (f : Bytes × Bytes), f ∈ hs →
+      wireName f.1 ∈ [b!"if-match", b!"if-none-match", b!"if-modified-since", b!"if-unmodified-since",
+        b!"if-range"] →
+      wireName f.1 ∉ connTokens hs → f ∈ forwardable hs) ∧
+    (∀ (code : Nat) (hs : List (Bytes × Bytes)), 200 ≤ code → code < 600 → code ≠ 204 → code ≠ 304 →
+      upstreamFraming code hs = upstreamFraming (code / 100 * 100) hs) :=
+  ⟨fun hs f hf hc hn => Spec.forwardable_conditional hs f hf hc hn,
+    fun code hs h2 h6 h4 h3 => Spec.upstreamFraming_class code hs h2 h6 h4 h3⟩
+
+/-- **R63. `100 Continue` is sent without waiting for the content.** In every exchange of a
+connection (R43), the reads before the `100 Continue` were all made while the request head was
+still incomplete (before each of them `connStep` said `readHead`): once the head is complete the
+server reads nothing before it sends the `100 Continue` (for a request that asked, HTTP/1.1 with
+`Expect: 100-continue`) or answers; only then are the content's bytes read. The same holds when a
+connection ends while the content is read. The proxy does the same as an origin server: it answers
+the expectation itself and does not forward `Expect` (R31).
+Source: RFC 9110 §10.1.1. -/
+theorem R63_continue_first :
+    ∀ (cx : Shell.Ctx) (ch : Chan) (sc : Bytes) (sni : Option Bytes) (pend pend' : Bytes)
+      (keep : Bool) (E : List Ev), Exchange cx ch sc sni pend pend' keep E →
+      ∃ R1 C R2 A, E = R1 ++ C ++ R2 ++ A ∧
+        (∀ e ∈ R1, ∃ d, e = .recv ch (.data d)) ∧ (∀ e ∈ R2, ∃ d, e = .recv ch (.data d)) ∧
+        (C = [] ∨ C = [continueEv ch]) ∧
+        ∀ j, j < R1.length → ∀ b : ByteArray, b.data.toList = pend ++ rxData ch (R1.take j) →
+          ∃ k, connStep b 0 (bodyLimit cx.http) = .readHead k :=
+  fun _ _ _ _ _ _ _ _ h => by
+    obtain ⟨R1, C, R2, A, _, _, _, _, hE, hR1, hH, hR2, hC, -⟩ := h
+    exact ⟨R1, C, R2, A, hE, hR1, hR2, hC.imp_right (·.2), hH⟩
+
+/-- **R64. On an `ssl` port, HTTP goes to the TLS link as application data, and the connection
+ends with `close_notify`.** For every connection on an `ssl` port (a `ConnTrace` on the TLS channel,
+R43), the records it asks its TLS link for are application data records (content type 23, never
+empty) that carry, in order, exactly the HTTP bytes the connection sends, followed by exactly one
+`close_notify` alert, the last record; nothing goes to the plain socket (R43). The record
+`LeanTLS.Server.Conn.close` sends opens to that alert (LeanTLS's record round-trip).
+Trusted (LeanTLS, stated as `Spec.TlsContract`, to be proved there): that `Conn.write` of the data
+sends `sealChunks keys seq 23 data`, which is records of type 23 whose contents make up the data in
+order, and that `Conn.close` sends its sealed `close_notify` record before the socket is shut down.
+Source: RFC 9112 §9.7, §9.8; RFC 8446 §5.1, §6.1. -/
+theorem R64_tls_records :
+    (∀ (cx : Shell.Ctx) (sc : Bytes) (sni : Option Bytes) (p : Bytes) (es : List Ev),
+      ConnTrace cx .tls sc sni p es →
+      ∃ pre, tlsPlan es = pre ++ [(21, closeNotify)] ∧ (∀ r ∈ pre, r.1 = 23 ∧ r.2 ≠ []) ∧
+        pre.flatMap (·.2) = txData .tls es) ∧
+    (∀ (key iv : ByteArray) (seq : Nat),
+      let r := LeanTLS.Record.sealRecord key iv seq 21 ⟨closeNotify.toArray⟩
+      LeanTLS.Record.openRecord key iv seq (r.extract 0 5) (r.extract 5 r.size) =
+        some (⟨closeNotify.toArray⟩, 21)) :=
+  ⟨fun cx sc sni p es h => Spec.tls_records cx sc sni p es h, Spec.tlsContract_close⟩
 
 end LeanNginx.Requirements

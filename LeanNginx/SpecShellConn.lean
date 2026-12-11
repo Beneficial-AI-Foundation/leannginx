@@ -263,6 +263,18 @@ theorem sat_accessLog (cx : Shell.Ctx) (line : Bytes) (req? : Option Request) (o
 /-- The bytes `b` hold a request head that parses to `q`. -/
 def HeadIn (b : Bytes) (q : Request) : Prop := ∃ i j, parseRequest (b.extract i j) = .ok q
 
+/-- The reads `R` from `pend` were all made while the request's head was incomplete: before each
+of them, the bytes held (`pend` and the data of the reads before it) did not yet hold a whole head
+(`connStep` still said `readHead`). So once a head is complete nothing more is read before the
+server acts on it: a `100 Continue` right after `R` is sent without waiting for any content
+(RFC 9110 §10.1.1). -/
+def HeadReads (mb : Nat) (ch : Chan) (pend : Bytes) (R : List Ev) : Prop :=
+  ∀ j, j < R.length → ∀ b : ByteArray, b.data.toList = pend ++ rxData ch (R.take j) →
+    ∃ k, connStep b 0 mb = .readHead k
+
+theorem headReads_nil (mb : Nat) (ch : Chan) (pend : Bytes) : HeadReads mb ch pend [] :=
+  fun j hj => by simp at hj
+
 /-- A `100 Continue` sent at the end of a connection answers an HTTP/1.1 head read on it that
 asked for one. -/
 def ContinueOK (ch : Chan) (b : Bytes) (C : List Ev) : Prop :=
@@ -275,7 +287,8 @@ is `Handled`; and the connection goes on only if the answer kept it (which needs
 `keep-alive`). -/
 def Exchange (cx : Shell.Ctx) (ch : Chan) (sc : Bytes) (sni : Option Bytes) (pend pend' : Bytes)
     (keep : Bool) (E : List Ev) : Prop :=
-  ∃ R1 C R2 A req body w r, E = R1 ++ C ++ R2 ++ A ∧ DataReads ch R1 ∧ DataReads ch R2 ∧
+  ∃ R1 C R2 A req body w r, E = R1 ++ C ++ R2 ++ A ∧ DataReads ch R1 ∧
+    HeadReads (bodyLimit cx.http) ch pend R1 ∧ DataReads ch R2 ∧
     (C = [] ∨ (req.wants100Continue = true ∧ C = [continueEv ch])) ∧
     pend ++ rxData ch (R1 ++ R2) = w ++ pend' ∧ RequestWire req body w ∧
     Handled cx ch sc sni req r A ∧ (keep = true → ∃ o, r = .ok o ∧ o.keep = true)
@@ -288,9 +301,11 @@ follows it at once); a refused request (nginx's error page with `Connection: clo
 exchange. -/
 inductive ConnTrace (cx : Shell.Ctx) (ch : Chan) (sc : Bytes) (sni : Option Bytes) :
     Bytes → List Ev → Prop
-  | close {pend : Bytes} {D C R : List Ev} : DataReads ch D → ContinueOK ch (pend ++ rxData ch D) C →
+  | close {pend : Bytes} {D C R : List Ev} : DataReads ch D → HeadReads (bodyLimit cx.http) ch pend D →
+      ContinueOK ch (pend ++ rxData ch D) C →
       ReadsEnd ch R → ConnTrace cx ch sc sni pend (D ++ C ++ R ++ [.close ch])
-  | refuse {pend : Bytes} {D C R A : List Ev} : DataReads ch D → ContinueOK ch (pend ++ rxData ch D) C →
+  | refuse {pend : Bytes} {D C R A : List Ev} : DataReads ch D → HeadReads (bodyLimit cx.http) ch pend D →
+      ContinueOK ch (pend ++ rxData ch D) C →
       DataReads ch R → Sends ch A →
       (∃ code fs bd, txData ch A = renderHead code fs ++ bd ∧ HeadOk true fs false) →
       ConnTrace cx ch sc sni pend (D ++ C ++ R ++ A ++ [.close ch])
@@ -312,7 +327,8 @@ theorem sat_exchange_rest (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : 
     (ih : ∀ buf first, Sat (connLoop (mops S) cx (mLink ch sc sni) n buf first)
       (LoopTrace cx ch sc sni buf.data.toList))
     (pend : Bytes) (R1 C R2 : List Ev) (req : Request) (line : Bytes) (body rest : ByteArray)
-    (w : Bytes) (hR1 : DataReads ch R1) (hR2 : DataReads ch R2)
+    (w : Bytes) (hR1 : DataReads ch R1) (hH : HeadReads (bodyLimit cx.http) ch pend R1)
+    (hR2 : DataReads ch R2)
     (hC : C = [] ∨ (req.wants100Continue = true ∧ C = [continueEv ch]))
     (hw : pend ++ rxData ch (R1 ++ R2) = w ++ rest.data.toList)
     (hrw : RequestWire req body.data.toList w) :
@@ -324,38 +340,40 @@ theorem sat_exchange_rest (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : 
       (fun r es => LoopTrace cx ch sc sni pend r (R1 ++ C ++ R2 ++ es)) := by
   refine Sat.bind (sat_handle S cx ch hc sc sni req body) (fun out es3 h3 => ?_)
     (fun e es3 h3 => ⟨fun h => (by cases h), fun e' _ => .last
-      ⟨R1, C, R2, es3, req, _, w, .error e, rfl, hR1, hR2, hC, hw, hrw, h3, fun h => by cases h⟩⟩)
+      ⟨R1, C, R2, es3, req, _, w, .error e, rfl, hR1, hH, hR2, hC, hw, hrw, h3, fun h => by cases h⟩⟩)
   refine Sat.bind (sat_accessLog S cx line _ out) (fun _ es4 h4 => ?_) (fun e es4 h4 => by cases h4.2)
   obtain ⟨rfl, -⟩ := h4
   split
   · rename_i hk
     refine Sat.mono (ih rest false) (fun r es5 h5 => ⟨fun hr => ?_, fun e he => ?_⟩)
-    · have := ConnTrace.keep (⟨R1, C, R2, es3, req, _, w, .ok out, rfl, hR1, hR2, hC, hw, hrw, h3,
+    · have := ConnTrace.keep (⟨R1, C, R2, es3, req, _, w, .ok out, rfl, hR1, hH, hR2, hC, hw, hrw, h3,
         fun _ => ⟨out, rfl, hk⟩⟩ : Exchange cx ch sc sni pend rest.data.toList true _) (h5.1 hr)
       simpa using this
-    · have := ConnTrace.keep (⟨R1, C, R2, es3, req, _, w, .ok out, rfl, hR1, hR2, hC, hw, hrw, h3,
+    · have := ConnTrace.keep (⟨R1, C, R2, es3, req, _, w, .ok out, rfl, hR1, hH, hR2, hC, hw, hrw, h3,
         fun _ => ⟨out, rfl, hk⟩⟩ : Exchange cx ch sc sni pend rest.data.toList true _) (h5.2 e he)
       simpa using this
   · refine Sat.mono (sat_closeConn ch sc sni) (fun r es5 h5 => ?_)
     obtain ⟨rfl, rfl⟩ := h5
     refine ⟨fun _ => ?_, fun e h => by cases h⟩
-    have := ConnTrace.last (⟨R1, C, R2, es3, req, _, w, .ok out, rfl, hR1, hR2, hC, hw, hrw, h3,
+    have := ConnTrace.last (⟨R1, C, R2, es3, req, _, w, .ok out, rfl, hR1, hH, hR2, hC, hw, hrw, h3,
       fun h => by cases h⟩ : Exchange cx ch sc sni pend rest.data.toList false _)
     simpa using this
 
 theorem ct_close {cx : Shell.Ctx} {ch : Chan} {sc : Bytes} {sni : Option Bytes} {pend : Bytes}
-    {D C R : List Ev} (hD : DataReads ch D) (hC : ContinueOK ch (pend ++ rxData ch D) C)
+    {D C R : List Ev} (hD : DataReads ch D) (hH : HeadReads (bodyLimit cx.http) ch pend D)
+    (hC : ContinueOK ch (pend ++ rxData ch D) C)
     (hR : ReadsEnd ch R) :
     ConnTrace cx ch sc sni pend (D ++ (C ++ (R ++ [.close ch]))) := by
-  simpa using @ConnTrace.close cx ch sc sni pend D C R hD hC hR
+  simpa using @ConnTrace.close cx ch sc sni pend D C R hD hH hC hR
 
 theorem ct_refuse {cx : Shell.Ctx} {ch : Chan} {sc : Bytes} {sni : Option Bytes} {pend : Bytes}
-    {D C R : List Ev} (hD : DataReads ch D) (hC : ContinueOK ch (pend ++ rxData ch D) C)
+    {D C R : List Ev} (hD : DataReads ch D) (hH : HeadReads (bodyLimit cx.http) ch pend D)
+    (hC : ContinueOK ch (pend ++ rxData ch D) C)
     (hR : DataReads ch R)
     {b : ByteArray} {code : Nat} {fs : List (Bytes × Bytes)} {bd : Bytes}
     (htx : txData ch [.send ch b] = renderHead code fs ++ bd) (hh : HeadOk true fs false) :
     ConnTrace cx ch sc sni pend (D ++ (C ++ (R ++ (.send ch b :: [.close ch])))) := by
-  simpa using @ConnTrace.refuse cx ch sc sni pend D C R [.send ch b] hD hC hR
+  simpa using @ConnTrace.refuse cx ch sc sni pend D C R [.send ch b] hD hH hC hR
     (sends_one ch b) ⟨code, fs, bd, htx, hh⟩
 
 theorem bodyStep_shape {ch : Chan} {s : ConnStep} {r : Except IO.Error ConnStep} {es : List Ev}
@@ -394,7 +412,7 @@ theorem sat_connLoop (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes
     unfold connLoop
     refine Sat.mono (sat_closeConn ch sc sni) (fun r es h => ?_)
     obtain ⟨rfl, rfl⟩ := h
-    exact ⟨fun _ => by simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _ (dataReads_nil ch) (.inl rfl) (readsEnd_nil ch),
+    exact ⟨fun _ => by simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _ (dataReads_nil ch) (headReads_nil _ _ _) (.inl rfl) (readsEnd_nil ch),
       fun e h => by cases h⟩
   | succ n ih =>
     intro buf first
@@ -408,7 +426,7 @@ theorem sat_connLoop (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes
     refine Sat.bind (sat_readStep S ch sc sni _ _ cx.fuel buf 0 (noEndBefore_zero buf))
       (fun res es1 h1 => ?_) (fun e es1 h1 => ⟨fun h => (by cases h), fun e' _ => by
         simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _
-          (dataReads_nil ch) (.inl rfl) h1.1⟩)
+          (dataReads_nil ch) (headReads_nil _ _ _) (.inl rfl) h1.1⟩)
     refine Sat.bind (sat_limit ch sc sni 0) (fun _ esB hB => ?_) (fun e esB hB => by cases hB.2)
     obtain ⟨rfl, -⟩ := hB
     obtain ⟨hR1, hv1⟩ := h1
@@ -416,9 +434,9 @@ theorem sat_connLoop (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes
     · dsimp only
       refine Sat.mono (sat_closeConn ch sc sni) (fun r es h => ?_)
       obtain ⟨rfl, rfl⟩ := h
-      exact ⟨fun _ => by simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _ (dataReads_nil ch) (.inl rfl) hR1, fun e h => by cases h⟩
+      exact ⟨fun _ => by simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _ (dataReads_nil ch) (headReads_nil _ _ _) (.inl rfl) hR1, fun e h => by cases h⟩
     dsimp only
-    obtain ⟨hb, hd1, hs, hnr, -⟩ := hv1 _ rfl buf' s rfl
+    obtain ⟨hb, hd1, hs, hnr, hH1⟩ := hv1 _ rfl buf' s rfl
     have hb' : ∀ R, buf.data.toList ++ rxData ch (es1 ++ R) = buf'.data.toList ++ rxData ch R := by
       intro R; rw [rxData_append, ← List.append_assoc, ← hb]
     have hco : ∀ C, ContinueOK ch buf'.data.toList C →
@@ -426,14 +444,14 @@ theorem sat_connLoop (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes
     refine Sat.bind (sat_bodyStep ch sc sni _ cx.fuel buf' s hs) (fun s' es2 h2 => ?_)
       (fun e es2 h2 => ⟨fun h => (by cases h), fun e' _ => by
         obtain ⟨C, R, rfl, hC, hR⟩ := bodyStep_shape hs h2
-        simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _ hd1 (hco _ hC) hR⟩)
+        simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _ hd1 hH1 (hco _ hC) hR⟩)
     obtain ⟨C2, R2, hes2, hC2, hR2⟩ := bodyStep_shape hs h2
     have hclose : Sat (closeConn (mLink ch sc sni))
         (fun r es => LoopTrace cx ch sc sni buf.data.toList r ([] ++ ([] ++ (es1 ++ ([] ++ (es2 ++ es)))))) := by
       refine Sat.mono (sat_closeConn ch sc sni) (fun r es h => ?_)
       obtain ⟨rfl, rfl⟩ := h
       subst hes2
-      exact ⟨fun _ => by simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _ hd1 (hco _ hC2) hR2, fun e h => by cases h⟩
+      exact ⟨fun _ => by simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _ hd1 hH1 (hco _ hC2) hR2, fun e h => by cases h⟩
     cases s' with
     | serve req line body rest =>
       dsimp only
@@ -450,7 +468,7 @@ theorem sat_connLoop (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes
           · cases h
             exact ⟨C, R, rfl, hdR, hC, w, by rw [hb']; exact hw, hrw⟩
       obtain ⟨C, R, rfl, hdR, hC, w, hw, hrw⟩ := this
-      exact Sat.mono (sat_exchange_rest S cx ch hc sc sni n ih _ es1 C R req line body rest w hd1 hdR hC
+      exact Sat.mono (sat_exchange_rest S cx ch hc sc sni n ih _ es1 C R req line body rest w hd1 hH1 hdR hC
         hw hrw) (fun r es h => by simpa using h)
     | chunked req line piece =>
       dsimp only
@@ -462,7 +480,7 @@ theorem sat_connLoop (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes
       refine Sat.bind (sat_readChunked ch sc sni _ cx.fuel _ .start 0 .empty piece) (fun cr es3 h3 => ?_)
         (fun e es3 h3 => ⟨fun h => (by cases h), fun e' _ => by
           obtain ⟨C, R, rfl, hC, hR, -, -⟩ := h3
-          simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _ hd1
+          simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _ hd1 hH1
             (hco _ (hC.imp_right (fun h => ⟨h.2, req, h.1, chunked_headIn hs.symm⟩))) hR⟩)
       obtain ⟨C, R, rfl, hC, hR, hok, hrf⟩ := h3
       cases cr with
@@ -472,7 +490,7 @@ theorem sat_connLoop (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes
         obtain ⟨w, hw, hrw⟩ := chunked_wire_feed buf' _ req line piece hs.symm (rxData ch R) used out
           rest hf hdrop
         have hbody' : body.data.toList = out := by simpa using hbody
-        refine Sat.mono (sat_exchange_rest S cx ch hc sc sni n ih _ es1 C R req line body rest w hd1 hdR
+        refine Sat.mono (sat_exchange_rest S cx ch hc sc sni n ih _ es1 C R req line body rest w hd1 hH1 hdR
           hC (by rw [hb']; exact hw) (hbody' ▸ hrw)) (fun r es h => by simpa using h)
       | refused code =>
         dsimp only
@@ -480,19 +498,19 @@ theorem sat_connLoop (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes
         refine Sat.bind (sat_sendErrorPage S ch sc sni cx _ code true) (fun out es4 h4 => ?_)
           (fun e es4 h4 => ⟨fun h => (by cases h), fun e' _ => by
             obtain ⟨-, ⟨b, rfl⟩, fs, bd, htx, hh, -⟩ := h4
-            simpa using @ct_refuse cx ch sc sni (buf.data.toList) _ _ _ hd1
+            simpa using @ct_refuse cx ch sc sni (buf.data.toList) _ _ _ hd1 hH1
               (hco _ (hC.imp_right (fun h => ⟨h.2, req, h.1, chunked_headIn hs.symm⟩))) hdR _ _ _ _ htx hh⟩)
         refine Sat.bind (sat_accessLog S cx line _ out) (fun _ es5 h5 => ?_) (fun e es5 h5 => by cases h5.2)
         obtain ⟨rfl, -⟩ := h5
         refine Sat.mono (sat_closeConn ch sc sni) (fun r es6 h6 => ?_)
         obtain ⟨rfl, rfl⟩ := h6
         obtain ⟨-, ⟨b, rfl⟩, fs, bd, htx, hh, -⟩ := h4
-        exact ⟨fun _ => by simpa using @ct_refuse cx ch sc sni (buf.data.toList) _ _ _ hd1 (hco _ (hC.imp_right (fun h => ⟨h.2, req, h.1, chunked_headIn hs.symm⟩))) hdR _ _ _ _ htx hh, fun e h => by cases h⟩
+        exact ⟨fun _ => by simpa using @ct_refuse cx ch sc sni (buf.data.toList) _ _ _ hd1 hH1 (hco _ (hC.imp_right (fun h => ⟨h.2, req, h.1, chunked_headIn hs.symm⟩))) hdR _ _ _ _ htx hh, fun e h => by cases h⟩
       | gone =>
         dsimp only
         refine Sat.mono (sat_closeConn ch sc sni) (fun r es h => ?_)
         obtain ⟨rfl, rfl⟩ := h
-        exact ⟨fun _ => by simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _ hd1 (hco _ (hC.imp_right (fun h => ⟨h.2, req, h.1, chunked_headIn hs.symm⟩))) hR, fun e h => by cases h⟩
+        exact ⟨fun _ => by simpa using @ct_close cx ch sc sni (buf.data.toList) _ _ _ hd1 hH1 (hco _ (hC.imp_right (fun h => ⟨h.2, req, h.1, chunked_headIn hs.symm⟩))) hR, fun e h => by cases h⟩
     | refuse code headOnly req line =>
       dsimp only
       have : es2 = [] := by
@@ -503,14 +521,14 @@ theorem sat_connLoop (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes
       refine Sat.bind (sat_sendErrorPage S ch sc sni cx headOnly code true) (fun out es4 h4 => ?_)
         (fun e es4 h4 => ⟨fun h => (by cases h), fun e' _ => by
           obtain ⟨-, ⟨b, rfl⟩, fs, bd, htx, hh, -⟩ := h4
-          simpa using @ct_refuse cx ch sc sni (buf.data.toList) _ _ _ hd1
+          simpa using @ct_refuse cx ch sc sni (buf.data.toList) _ _ _ hd1 hH1
             (.inl rfl) (dataReads_nil ch) _ _ _ _ htx hh⟩)
       refine Sat.bind (sat_accessLog S cx line _ out) (fun _ es5 h5 => ?_) (fun e es5 h5 => by cases h5.2)
       obtain ⟨rfl, -⟩ := h5
       refine Sat.mono (sat_closeConn ch sc sni) (fun r es6 h6 => ?_)
       obtain ⟨rfl, rfl⟩ := h6
       obtain ⟨-, ⟨b, rfl⟩, fs, bd, htx, hh, -⟩ := h4
-      exact ⟨fun _ => by simpa using @ct_refuse cx ch sc sni (buf.data.toList) _ _ _ hd1 (.inl rfl) (dataReads_nil ch) _ _ _ _ htx hh,
+      exact ⟨fun _ => by simpa using @ct_refuse cx ch sc sni (buf.data.toList) _ _ _ hd1 hH1 (.inl rfl) (dataReads_nil ch) _ _ _ _ htx hh,
         fun e h => by cases h⟩
     | readHead k =>
       dsimp only
@@ -637,7 +655,7 @@ theorem clean_continue {ch : Chan} {b : Bytes} {C : List Ev} (h : ContinueOK ch 
 
 theorem exchange_clean {cx : Shell.Ctx} {ch : Chan} {sc : Bytes} {sni : Option Bytes}
     {p p' : Bytes} {k : Bool} {E : List Ev} (h : Exchange cx ch sc sni p p' k E) : Clean ch E := by
-  obtain ⟨R1, C, R2, A, req, body, w, r, rfl, hR1, hR2, hC, -, -, ⟨hA, -⟩, -⟩ := h
+  obtain ⟨R1, C, R2, A, req, body, w, r, rfl, hR1, -, hR2, hC, -, -, ⟨hA, -⟩, -⟩ := h
   refine clean_append (clean_append (clean_append (clean_dataReads hR1) ?_) (clean_dataReads hR2))
     (clean_noIn hA.1)
   rcases hC with rfl | ⟨-, rfl⟩
@@ -652,14 +670,14 @@ theorem connTrace_end {cx : Shell.Ctx} {ch : Chan} {sc : Bytes} {sni : Option By
     ∃ es' L, es = es' ++ L ++ [.close ch] ∧ Clean ch es' ∧
       (L = [] ∨ ∃ x, L = [.recv ch x] ∧ ∀ d, x ≠ .data d) := by
   induction h with
-  | @close pend D C R hD hC hR =>
+  | @close pend D C R hD _ hC hR =>
     obtain ⟨D', L, rfl, hD', hL⟩ := hR
     refine ⟨D ++ C ++ D', L, by simp, ?_, hL⟩
     exact clean_append (clean_append (clean_dataReads hD)
       (by rcases hC with rfl | ⟨rfl, -⟩
           · intro e he; simp at he
           · exact clean_noIn (sends_noIn (sends_one ch _)))) (clean_dataReads hD')
-  | @refuse pend D C R A hD hC hR hA _ =>
+  | @refuse pend D C R A hD _ hC hR hA _ =>
     refine ⟨D ++ C ++ R ++ A, [], by simp, ?_, .inl rfl⟩
     exact clean_append (clean_append (clean_append (clean_dataReads hD)
       (by rcases hC with rfl | ⟨rfl, -⟩

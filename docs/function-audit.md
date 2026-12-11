@@ -204,12 +204,12 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `frame`, `Frame.rejectCode`, `skipNL`, `isNL`, `maxHead`, `bodyLimit` | HAS | `frame_ready`, `frame_incremental`, `frame_reject`, `frame_reject_sent`, `frame_bad_parse` (R30), `frame_head_bounded` (R40b), `frame_chunked`, `frame_chunked_prefix` (R34), `frame_needHead_append`, `noEndBefore_zero`, `bodyLimit_spec` |
 | `keepAfter`, `connHeader`, `closesStream` | HAS | `keepAfter_spec` (R30), `proxy_keep` |
 | `hostShape`, `regNameByte`, `v6Byte`, `portOk` | HAS | `hostOk_shape`, `vector_host_shape` (issue #8) |
-| `filePlan`, `gzipHeaders`, `fileTag`, `fileVary` | HAS | `filePlan_error`, `filePlan_plain`, `filePlan_gzip`, `filePlan_304`, `gzipHeaders_spec`, `fileTag_fileVary` (R37), `filePlan_head`, `filePlan_304_no_length`, `fileResponse_cases`, `filePlan_fields_distinct` (R40c) |
+| `filePlan`, `gzipHeaders`, `fileTag`, `fileVary` | HAS | `filePlan_error`, `filePlan_plain`, `filePlan_gzip`, `filePlan_304`, `gzipHeaders_spec`, `fileTag_fileVary` (R37), `filePlan_head`, `filePlan_304_no_length`, `fileResponse_cases`, `filePlan_fields_distinct` (R40c), `filePlan_dropField` (R61) |
 | `connStep`, `ConnStep`, `firstLine`, `pipeline` | HAS | `connStep_spec`, `connStep_serve_wire`, `connStep_chunked_wire`, `connStep_readBody_append`, `connStep_incremental`, `connStep_bad`, `connStep_refuse_closes`, `parseRequest_conflict_400`, `pipeline_sound` (R42a), `conn_bounds` (R42b) |
 | `chunkNext`, `ChunkNext` | HAS | `chunkNext_spec`, `chunkLoop_feed`, `connStep_chunked_wire` (R42a, R34) |
 | `headTimeoutMs`, `clientHeaderTimeoutMs`, `clientBodyTimeoutMs`, `sendTimeoutMs` | HAS | R42b (the values; their enforcement by the sweeper is trusted) |
 | `clientOf`, `requestVars`, `userTable`, `usersFor`, `pickIdentityBy` | HAS | `clientOf_spec`, `requestVars_spec`, `serveRequest_vars`, `usersFor_userTable`, `pickIdentityBy_spec` (R42d, R39, R25, R16) |
-| `answerRequest`, `misdirected`, `certServer`, `SStep.mapFinal` | HAS | `answerRequest_locations` (R33), `answerRequest_misdirected`, `misdirected_tls`, `certServer_sni`, `certServer_none`, `certServer_port`, `misdirected_https_plain`, `answerRequest_plain`, `answerRequest_tls_same`, `sstep_mapFinal_run` (R38) |
+| `answerRequest`, `misdirected`, `certServer`, `SStep.mapFinal` | HAS | `answerRequest_locations` (R33), `answerRequest_misdirected`, `misdirected_tls`, `certServer_sni`, `certServer_none`, `certServer_port`, `misdirected_https_plain`, `answerRequest_plain`, `answerRequest_tls_same`, `sstep_mapFinal_run` (R38), `answerRequest_dropField`, `answerRequest_headers`, `serveLoop_congr` (R61) |
 | `condFinal` | HAS | `condFinal_spec`, `preconditions_none` (R37), `condFinal_proxy` (R47) |
 | `tooLargeCode`, `lineEnd` | HAS | `tooLargeCode_spec`, `lineEnd_spec` (R38), `frame_head_bounded` (R40b), `frame_reject_sent` (R30) |
 | `logEscape`, `logEscapeByte`, `accessLine`, `cycleLogLine` | HAS | `logEscape_safe`, `logEscape_no_lf`, `accessLine_one_line`, `cycleLogLine_safe` (R32) |
@@ -229,9 +229,9 @@ name in passing (for example a type in a binder) does not count as HAS.
 
 | Function | Label | Theorems |
 |---|---|---|
-| `upstreamFields`, `forwardable`, `hopByHop`, `connTokens`, `needsLength`, `wireName` | HAS | `upstreamFields_host`, `_cl`, `forwardable_spec` (R31), `upstreamFields_forwarded`, `upstreamFields_connection` (lemmas for R40d's `proxyPlan` theorems), `upstreamFields_no_te` |
+| `upstreamFields`, `forwardable`, `hopByHop`, `connTokens`, `needsLength`, `wireName` | HAS | `upstreamFields_host`, `_cl`, `forwardable_spec` (R31), `upstreamFields_forwarded`, `upstreamFields_connection` (lemmas for R40d's `proxyPlan` theorems), `upstreamFields_no_te`, `forwardable_conditional` (R62) |
 | `upstreamHead`, `upstreamLine` | HAS | `upstreamHead_lf` (R31), `upstreamLine_lf` (`upstreamHead` is no longer used by the shell; `proxyHead` is) |
-| `parseUpstreamHead`, `upstreamVerdict`, `upstreamFraming` | HAS | `parseUpstreamHead_spec`, `upstreamVerdict_final`, `upstreamFraming_spec` (R31), `upstreamVerdict_interim` (R35), `upstreamVerdict_http10_te` (R34), `upstream_ws_refused`, `parseUpstreamHead_values_trimmed` (R40b) |
+| `parseUpstreamHead`, `upstreamVerdict`, `upstreamFraming` | HAS | `parseUpstreamHead_spec`, `upstreamVerdict_final`, `upstreamFraming_spec` (R31), `upstreamVerdict_interim` (R35), `upstreamFraming_class` (R62), `upstreamVerdict_http10_te` (R34), `upstream_ws_refused`, `parseUpstreamHead_values_trimmed` (R40b) |
 | `clientFields`, `relayable`, `hiddenUpstream`, `notFraming` | HAS | `clientFields_cl`, `clientFields_te`, `relayable_spec` (R31), `clientFields_relayed`, `clientFields_relayed_exact`, `clientFields_date`, `relayable_disjoint_generated` (R40d) |
 | `relayMode`, `relayCounted`, `relayTake`, `UpFrame.delimited` | HAS | `relay_counted` (R31), `proxy_keep` |
 | `upHeadStep`, `UpHeadStep`, `upstreamTimeoutMs` | HAS | `upHeadStep_spec`, `upHeadStep_incremental` (R42c), `conn_bounds` (R42b) |
@@ -256,7 +256,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 
 | Function | Label | Theorems |
 |---|---|---|
-| `serveConn`, `connLoop`, `bodyStep`, `readStep`, `readBody`, `readChunked`, `closeConn` | HAS | `sat_serveConn_plain`, `sat_serveConn_tls`, `connTrace_end` (R43), `sat_connLoop` |
+| `serveConn`, `connLoop`, `bodyStep`, `readStep`, `readBody`, `readChunked`, `closeConn` | HAS | `sat_serveConn_plain`, `sat_serveConn_tls`, `connTrace_end` (R43), `sat_connLoop`, `HeadReads` in `Exchange` (R63), `tls_records` (R64) |
 | `handle`, `sendAnswer`, `runServe`, `accessLog` | HAS | `sat_handle`, `sat_sendAnswer`, `sat_runServe`, `sat_accessLog` (through R43: `Handled`) |
 | `sendSimple`, `sendFinalSimple`, `sendErrorPage`, `baseHeadersAt`, `baseHeadersNow`, `dateFor`, `sendB` | HAS | `sat_sendSimple_bytes`, `sat_sendSimple_ch`, `sat_sendErrorPage_ch` (R43: `HeadOk`) |
 | `sendFile`, `sendFileRange`, `skipFile`, `sendPieces` | HAS | `sendFileRange_bytes` (R44), `run_skipFile`, `run_sendPieces` |
@@ -306,7 +306,9 @@ the shell is listed under "Outside this contract", item 1.
 | `splitTags`, `tagList` | HAS | `vector_tag_list` (R49), `etagMatches_iff` (R21) |
 | `proxyPathOk`, `proxyTo` | HAS | `route_proxy_uri_confined` (R53), `proxyTo_eq`, `vector_proxy_off_by_slash` |
 | `plainPlan` | HAS | `filePlan_plain`, `filePlan_head` |
-| `readFileRange`, `sendRelayChunk`, `relayLoopChunked`, `Env.boundarySeq` (Main) | OK-IO | reading the parts' bytes, sending what `feedChunked`/`eofChunked` say, the boundary counter |
+| `readPieces`, `readFileRange`, `readParts`, `sendMultipart`, `sendFileAs`, `noRange` (Shell) | HAS | `sat_readFileRange_bytes`, `sat_readParts_bytes`, `sat_sendMultipart_bytes` (R44), `sat_sendFileAs`, `sat_sendFile` |
+| `sendRelayChunk`, `sendPiece`, `relayEof` (Shell) | HAS | `sat_sendRelayChunk`, `sat_sendPiece`, `sat_relayEof`, `sat_relayLoop` (R45: `relayRunE`) |
+| `Env.boundarySeq` (Main) | OK-IO | the boundary counter's storage (`Ops.boundarySeq`; any seed is proved safe, R50) |
 
 ## Open gaps (WORTH)
 
