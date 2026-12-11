@@ -11,6 +11,10 @@ import LeanNginx.SpecReqLine
 import LeanNginx.SpecConn
 import LeanNginx.SpecVhost
 import LeanNginx.SpecRouting
+import LeanNginx.SpecShellConn
+import LeanNginx.SpecConfigText
+import LeanNginx.SpecAccessExact
+import LeanNginx.SpecRfc2
 /-!
 # leannginx: the requirements
 
@@ -30,13 +34,16 @@ How to read a requirement:
 * **The proof** cites theorems of the specification (`LeanNginx/Spec.lean`, `SpecConfig.lean`,
   `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, `SpecAccess.lean`, `SpecProxy2.lean`,
   `SpecRfc.lean`, `SpecChunked.lean`, `SpecCond.lean`, `SpecReqLine.lean`, `SpecConn.lean`,
-  `SpecVhost.lean`, `SpecRouting.lean`, all in namespace
-  `LeanNginx.Spec`, with
+  `SpecVhost.lean`, `SpecRouting.lean`, `SpecShell.lean`, `SpecShellProxy.lean`,
+  `SpecShellConn.lean`, `SpecConfigText.lean`, `SpecAccessExact.lean`, `SpecRfc2.lean`, all in
+  namespace `LeanNginx.Spec`, with
   their conformance vectors). If a definition changes so that a requirement no longer holds, the
   build fails here.
 
 Requirements quantify over *every* configuration, request, credential and file-system state
 (`o : Bytes → Option Kind` answers each `stat` question; the theorems hold for every answer).
+R43–R45 run the shell's own code over a model of the world in which even that is not assumed:
+the `stat` answers are a stream, so the same path may get different answers.
 
 Vocabulary used below (all defined in the code):
 
@@ -206,19 +213,69 @@ deadlines. `clientOf a` – the client address of socket address `a`; `requestVa
 request's variables; `userTable files`/`usersFor` – the user files read, by path;
 `pickIdentityBy ident servers port sni` – the TLS identity a handshake uses.
 
+*The shell over a model of the world (R43–R45; `ShellModel.lean`, `SpecShell*.lean`).* The shell's
+code (`Shell.serveConn`, `Shell.proxyRequest`, `Shell.proxyOn`, `Shell.sendFileRange`, …) is
+generic over a monad with effects `Ops` and connections `Link`; `Main` runs it in `IO`, the specs
+run it in the model `M`. `World` – the model's state: what each client and upstream read returns
+(`Rx`: data, end, timeout, error), which connects and writes fail, the handshake's outcome and
+SNI, the clocks, the `stat` answers (a stream), and the trace of events `tr`. `Snap` – the bytes
+of each file and the entries of each directory (`S.files path`). `mops S` – the model's effects;
+`mLink ch sc sni` – the model connection on channel `ch` (`Chan`: `client`, `tls`, `up i`, the
+`i`-th upstream connection); `clientLink` – the client's plain connection; `mAccept` – the TLS
+handshake as the world says it ends. `run x w` – result and world after running `x` in `w`.
+`Sat x Q` – for every world `w` whose `Date` cache is consistent (`Inv w`), running `x` appends
+events `es` to the trace and `Q result es` holds. `Ev` – an event: `recv ch rx`, `send ch b`,
+`close ch`, `connect up i`, `connectFail up`. `txData ch es`, `rxData ch es` – the bytes written
+to, and the data read from, `ch` in `es`. `ConnTrace cx ch sc sni pend es` – what a connection
+does on `ch` from the held bytes `pend` (`SpecShellConn.lean`): `Exchange`s (data reads, at most
+one `100 Continue` for a request that asked, data reads, the answer, `Handled`), each continuing
+only after a `keep-alive` head, ending in reads that stop (`ReadsEnd`, with `ContinueOK`), a
+refusal page with `Connection: close`, or a last exchange, then exactly one close. `Handled` – an
+`Answered` response (`NoIn`: nothing read or closed meanwhile; `Interims`: 1xx only for HTTP/1.1;
+a final head with `HeadOk`: `Date`, `Server`, `connHeader hk` with `hk` only when keep-alive is on
+and the request allows it; the connection kept only after `hk`), the upstream side in `UpShape`
+(nothing, a failed attempt, or one connection with one request written, reads, the close), and
+the response `answerRequest` decided for some answers to its file questions (`Yields`): an
+in-memory answer is exactly `simpleWire` of it. `PlainOnTls cx b` – `b` is nginx's 400 page for
+plain HTTP on a TLS port. `Clean ch es` – no close of `ch` in `es`, and every read of `ch` in it
+returned data. `ProxyTrace`, `ProxyOnTrace` – what a proxied request does (one attempt, the
+request bytes `reqBytes method target fields body` = `proxyHead` then the body, written once,
+first; the upstream closed last; the client's bytes: interim heads, then a 502/504 page or a
+`clientFields` head of a final `upstreamVerdict` followed by `RelaySt.run` of the bytes read).
+
+*Configuration text (R46).* `argOf n b` – the first argument of the first `n` directive of block
+`b`. `LocHeadText args kind uri` – a `location` head as documented: `[u]` prefix (no `@`),
+`[=, u]` exact, `[^~, u]` stop-regex prefix, `[~, u]`/`[~*, u]` regex compiled by `compileRegex`.
+`resolveIn dir p` – `p` if it starts with `/`, else `dir/p`. `absolutize pfx cfg` – the
+configuration with every `root`/`alias` resolved against the prefix (and `root html` at `http`
+level when none is written): what the server runs. `hackmeConf` – the deployed hackme.click
+configuration text (`__HOST__` = `hackme.click`, TLS lines on, `include mime.types` left out);
+`serverView pfx cfg` – per server: names, ports with TLS, server `return`, and per location:
+modifier (`""` prefix, `=`, `^~`, `~`), URI, effective `auth_basic`, user file, `root`, `alias`.
+
+*Dates (R47).* `ImfFixdate b` – RFC 9110 §5.6.7's IMF-fixdate grammar, written out from the RFC.
+
 ## Outside this contract
 
 What these requirements do **not** cover, so that nobody reads more into them than is there:
 
-1. **The IO shell (`Main.lean`).** It is not verified; it does I/O around pure functions with
-   specs. The loop over internal redirects and `error_page` (R29), request framing and
+1. **The IO shell (`Main.lean`).** The connection loop, request reading, answering, files, the
+   proxy and the relay are `Shell.lean`, generic over the effects, and R43–R45 prove what that
+   code does over a model of the effects. What is trusted is that `Main`'s effects (`ioOps`, the
+   plain and TLS links) behave as the model's: `recv` returns the next bytes, a timeout, the
+   peer's close or an error; `send` writes the bytes or fails; `close` closes (on TLS after
+   LeanTLS's `close_notify`; LeanTLS seals every `send` as application-data records); `stat`
+   (`statPath`), `openFile`/`read`, `readWhole`, `gzipFile`, `listDir` answer from the file
+   system; `monoMs`/`nowSecs` are clocks; `connect` resolves and connects; and the sweeper turns
+   overdue reads and writes into timeouts and failures. The rest of this item lists what the
+   shell decides itself. The loop over internal redirects and `error_page` (R29), request framing and
    keep-alive (R30), where each request on a connection starts and ends (`connStep`,
    `chunkNext`; R42a), the loop's bounds and deadlines (R42b), the proxy's heads (R31) and the
    relay of its body (`upHeadStep`, `RelaySt.feed`; R42c), error answers and log lines (R32),
    redirects (R33), the client address, the request's variables, the user files and the TLS
    identity (`clientOf`, `requestVars`, `usersFor`, `pickIdentityBy`; R42d) are decided there.
-   Left to the shell and trusted: socket I/O, and that its loops (`connLoop`, `readStep`,
-   `readBody`, `readChunked`, `relayLoop`) do what the step functions say; enforcing the
+   Left to the shell and trusted: socket I/O (the loops `connLoop`, `readStep`, `readBody`,
+   `readChunked`, `relayLoop` are now proved over the model, R43–R45); enforcing the
    deadlines (the sweeper cancels overdue reads and aborts overdue writes once a second; proxy
    connect timeout); reading files (including reaching the start of a planned range by reading
    and discarding, since Lean 4.35 has no seek; the range's bounds are R20), the small-file
@@ -226,14 +283,16 @@ What these requirements do **not** cover, so that nobody reads more into them th
    processes, reading the connection's local address from the accepted socket (`getsockname`;
    the servers it selects are `Config.atLocal`'s, R24), and taking the peer address from the
    accepted socket (R39: behind a load balancer that is the balancer, since
-   `set_real_ip_from`/`real_ip_header` are refused). Also decided there and trusted: making
-   relative `root`/`alias` paths absolute (`absolutize`), opening one listening socket per
+   `set_real_ip_from`/`real_ip_header` are refused). Also decided there and trusted: the
+   `-p` prefix string (`absolutize` itself is pure and proved, R46), opening one listening socket per
    address and port with `ssl` when any of its `listen`s says so (`uniq`; `nginx -t` makes the
    `listen`s of one address and port agree on `ssl`, R38), loading the TLS certificates and
    mapping them to servers (`idents`; startup fails when a server with an `ssl` listen has
    none), the upstream's DNS lookup and address choice (IPv4 first), `include` and glob
    expansion, and the `worker_connections` cap.
-2. **The file system is modelled as a function of path bytes.** Symlinks inside a served
+2. **The routing specs model the file system as a function of path bytes** (R43–R45's model
+   does not: there every `stat` answer is a fresh one, and file contents are a snapshot `Snap`
+   fixed for the connection). Symlinks inside a served
    directory are followed; a file can change between the `stat` and the read. On a
    case-insensitive file system the shell enforces exact names below configured `root`/`alias`
    directories (and the directory of an alias the URI may continue, `aliasSplit`) only, not below
@@ -269,11 +328,14 @@ What these requirements do **not** cover, so that nobody reads more into them th
    implemented and allowed where it stands, or a listed no-effect knob, and the access-control
    directives it does not implement are refused. What is not proved is that each accepted
    directive *behaves* as in nginx beyond what the requirements here state (R27 states it for
-   `auth_basic`, the location list and quoted strings). `include` is expanded by the shell (file
+   `auth_basic`, the location list and quoted strings; R46 for the location heads, `root`,
+   `alias`, `auth_basic_user_file` and the `-p` prefix). `include` is expanded by the shell (file
    IO, globs, at most 10 levels deep) before elaboration; the theorems are about the expanded
    directive tree, so an `include` the shell left in place would be refused.
-7. **Trusted base:** the Lean kernel and compiler, the C shim `c/reuseport.c`, libuv, and the
-   LeanTLS and lean-zip libraries (their own specs apply; SHA-256 is pinned by the kernel-checked
+7. **Trusted base:** the Lean kernel and compiler, the C shim `c/reuseport.c` (two functions,
+   `lnginx_tcp_bind_reuseport` and `lnginx_tcp_abort`, each with its contract stated there),
+   libuv, and the LeanTLS and lean-zip libraries (lean-zip's own C files are linked into the
+   gzip path) (their own specs apply; SHA-256 is pinned by the kernel-checked
    FIPS 180-4 vectors `sha_fips_*`, and SHA-256-crypt by Drepper's `rounds=1000` vector, R16).
    The axiom audit (`LeanNginx/Audit.lean`) shows that every theorem rests only on `propext`,
    `Classical.choice` and `Quot.sound` (plus lean-zip's `bv_decide` axioms for R22's round trip).
@@ -287,6 +349,12 @@ open LeanNginx.Spec (securityNames)
 open LeanNginx.Spec (rfcFileAnswer rfcStep3 rfcStep4 rfcStep5)
 -- `nginxSelect` (nginx's location algorithm as documented) is defined in `SpecRouting.lean`.
 open LeanNginx.Spec (nginxSelect)
+-- The model of the world (`ShellModel.lean`) and the shell vocabulary (`SpecShell*.lean`),
+-- the configuration-text vocabulary (`SpecConfigText.lean`) and the IMF-fixdate grammar
+-- (`SpecRfc2.lean`); see the vocabulary.
+open LeanNginx.Model (Sat World Snap mops clientLink mAccept mLink run Chan Ev Rx)
+open LeanNginx.Spec (ConnTrace PlainOnTls Clean txData ProxyTrace ProxyOnTrace reqBytes)
+open LeanNginx.Spec (argOf LocHeadText hackmeConf serverView ImfFixdate)
 
 /-! ## Requests (RFC 9112) -/
 
@@ -552,7 +620,7 @@ theorem R12_try_files_uri (h : HttpConf) (sv : Server) (req : Request) (v : Vars
     (hitems : ∀ i ∈ items, i = b!"$uri" ∨ i = b!"$uri/")
     (path : Bytes) (size : Nat) (mtime : Int)
     (hr : (route h sv req v np).run o = .file path size mtime) :
-    path = dropTrailingSlash ((effective h sv l).root.getD defaultRoot) ++ np.uri :=
+    np.dir = false ∧ path = dropTrailingSlash ((effective h sv l).root.getD defaultRoot) ++ np.uri :=
   Spec.tryFiles_uri_serves_request_file h sv req v raw np hn hv o l hl hal items last htf hitems
     path size mtime hr
 
@@ -576,9 +644,11 @@ theorem R13_internal_redirects (h : HttpConf) (sv : Server) (req req' : Request)
 /-! ## Access control (nginx `auth_basic`, RFC 7617) -/
 
 /-- **R14. A file is served only as a file of the location whose access check passed.** If the
-answer is a file, it is the file of some path that selects the *same* location that handled the
+answer is a file, it is the file of a path that selects the *same* location that handled the
 request (the location chosen for the URI, R4), and that location's `auth_basic` check passed for
-the request's credentials. A `try_files` entry that names another location's file is handed to
+the request's credentials. That path is not a directory path (so `location = /x` and
+`$`-anchored regex locations are covered as written), and it is the request's own path or a
+`try_files` entry made of safe segments. A `try_files` entry that names another location's file is handed to
 that location (internal redirect), so its own check decides. The check that applies is the
 *chosen* location's: a regex location chosen for `/vault/x.png` applies its own rules, not those
 of `location /vault/` (as in nginx); R15 says when `nginx -t` warns about that.
@@ -588,10 +658,11 @@ theorem R14_file_authorized (h : HttpConf) (sv : Server) (req : Request) (v : Va
     (o : Bytes → Option Kind) (p : Bytes) (size : Nat) (mtime : Int)
     (hr : (routeAuth h sv req v np users authz).run o = .file p size mtime) :
     let l := (selectLocation sv.locations np.uri).getD defaultLocation
-    ∃ np', (selectLocation sv.locations np'.uri).getD defaultLocation = l ∧
+    ∃ np', np'.dir = false ∧ (np' = np ∨ ∀ s ∈ np'.segs, Safe s) ∧
+      (selectLocation sv.locations np'.uri).getD defaultLocation = l ∧
       FileOf l (effective h sv l) np' p ∧
       authDenied (effective h sv l) users authz = false :=
-  Spec.routeAuth_file_authorized h sv req v np users authz o p size mtime hr
+  Spec.routeAuth_file_exact h sv req v np users authz o p size mtime hr
 
 /-- **R15. No content without access, and no regex location silently takes a protected prefix's
 URIs.** (a) If the answer hands out content (a file, a directory listing or a proxied response),
@@ -926,6 +997,8 @@ call duplicates (a second `location /a` used to shadow the first one's `auth_bas
 strings decode as in nginx: `\"` and `\\` (and `\'`, `\n`, `\t`, `\r`) are escapes and any other
 backslash is kept (`"^/admin/\d+"` used to lose its backslash, so the guarded regex location
 never matched: fail-open).
+R46 states the same for the location heads, `root`, `alias` and `auth_basic_user_file`, and for
+the configuration the server runs after the `-p` prefix is applied.
 Source: nginx documentation, `auth_basic`, `location`; nginx `src/core/ngx_conf_file.c`.
 primary-spec -/
 theorem R27_config_faithful :
@@ -1010,12 +1083,16 @@ theorem R28_closed_world :
 and `error_page`.** `serveRequest` is the answer the server sends: it picks the server, normalises
 the path, and follows index files, `try_files` fallbacks and `error_page` targets for at most 10
 hops (then a 500, nginx's redirection-cycle limit). For every configuration, request, credential
-and file system: a file it answers with is the file of a path in the location that path selects,
-whose `auth_basic` let the request's `Authorization` through, and it is sent with that location's
+and file system: a file it answers with is the file of a path of safe segments, not a directory
+path, in the location that path selects, whose `auth_basic` let the request's `Authorization` through, and it is sent with that location's
 settings (also when it is an `error_page`); any content it hands out (file, listing, proxied
 response) is what `routeAuth` gave on some hop whose check passed; and every path it looks at, on
 every hop, is under the directory of the location selected by a path of safe segments (R7, R14
-and R15 end to end). It holds for every `vars` and `users`; the ones the shell passes are
+and R15 end to end). That path is not always the hop's own: a `try_files` entry of another
+location is looked at (when that location is not protected) under the directory of the location
+handling the hop, so part 3 names *a* location of the request's server, not the one the looked-at
+path selects; for prefix locations with one `root`, as on hackme.click, that is the same
+directory. It holds for every `vars` and `users`; the ones the shell passes are
 `requestVars` (client = the TCP peer) and `usersFor` of the user files it read (R42d).
 Source: nginx `auth_basic`, `index`, `try_files`, `error_page`; CWE-22, CWE-284, CWE-863.
 primary-spec -/
@@ -1023,7 +1100,8 @@ theorem R29_end_to_end (h : HttpConf) (port : Nat) (req : Request) (vars : Serve
     (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind) :
     (∀ p size mtime eff err,
       (serveRequest h port req vars users).run o = .file p size mtime eff err →
-      ∃ sv np', selectServer h.servers port req.host = some sv ∧
+      ∃ sv np', selectServer h.servers port req.host = some sv ∧ np'.dir = false ∧
+        (∀ s ∈ np'.segs, Safe s) ∧
         (let l := (selectLocation sv.locations np'.uri).getD defaultLocation
          FileOf l (effective h sv l) np' p ∧
          authDenied (effective h sv l) users (header? req.headers b!"authorization") = false ∧
@@ -1041,7 +1119,7 @@ theorem R29_end_to_end (h : HttpConf) (port : Nat) (req : Request) (vars : Serve
     (∀ c np q m e, serveLoop c 0 np q m e = .done (.cycle np.uri) ∧ maxHops = 10 ∧
       ∃ body, cycleFinal c.h = .simple 500 b!"text/html" body []) :=
   ⟨fun p size mtime eff err hr =>
-      Spec.serveRequest_file_authorized h port req vars users o p size mtime eff err hr,
+      Spec.serveRequest_file_exact h port req vars users o p size mtime eff err hr,
     fun a hs => Spec.serveRequest_content_authorized h port req vars users o a hs,
     Spec.serveRequest_confined h port req vars users,
     fun c np q m e => Spec.serveLoop_exhausted c np q m e⟩
@@ -1101,16 +1179,14 @@ names in `Connection`; a `Content-Length` exactly when the upstream body's lengt
 then exactly one, with that length; never `Transfer-Encoding` (`add_header` can add neither). The
 upstream's framing is accepted only when it is unambiguous (else 502); an interim 1xx answer is
 never taken as the final one (`upstreamVerdict` gives a final answer only for 200–599; R35 says
-how interim answers are relayed); a well-formed chunked body is decoded exactly by `Dechunk` and
-nothing after its last chunk is relayed (`Dechunk` is the earlier decoder, kept with this
-statement; the shell now relays chunked upstream bodies through the strict decoder of request
-bodies, `RelaySt.feed`, R42c); a body of known length relays exactly that many bytes, whatever
-reads they arrive in (`relayCounted` models the relay on the chunks as they arrive; the shell's
-loop runs `RelaySt.feed`, R42c, and is trusted to do the I/O it says). The
-request the shell actually sends is `proxyHead` of `proxyPlan`'s fields: `upstreamFields` plus
-`proxy_set_header`, `Max-Forwards` and `Via`, for which R36 restates the `Host`,
-`Content-Length`, hop-by-hop and line-count promises (`Host` may then be the configured
-`proxy_set_header Host` value).
+how interim answers are relayed). The request the shell actually sends is `proxyHead` of
+`proxyPlan`'s fields: `upstreamFields` plus `proxy_set_header`, `Max-Forwards` and `Via`, for
+which R36 restates the `Host`, `Content-Length`, hop-by-hop and line-count promises (`Host` may
+then be the configured `proxy_set_header Host` value); R45 proves that it is these bytes the shell
+writes. The relay of the upstream body is `RelaySt.feed` (R42c), and R45 proves that the bytes
+the shell writes to the client are exactly `RelaySt.run` of the bytes read. (Three earlier
+conjuncts, about `upstreamHead`, `Dechunk` and `relayCounted`, which the server no longer calls,
+were removed; their theorems stay in the specification.)
 Source: RFC 9110 §7.6.1, §8.6, §15.2; RFC 9112 §6.3, §7.1; CWE-444, CWE-113. primary-spec -/
 theorem R31_proxy_heads :
     (∀ host m hs n, (upstreamFields host m hs n).filter (fun f => wireName f.1 == b!"host") =
@@ -1119,8 +1195,6 @@ theorem R31_proxy_heads :
       (upstreamFields host m hs n).filter (fun f => wireName f.1 == b!"content-length") =
         if n > 0 || needsLength m then [(b!"Content-Length", decDigits n)] else []) ∧
     (∀ hs, ∀ f ∈ forwardable hs, f ∈ hs ∧ wireName f.1 ∉ hopByHop ∧ wireName f.1 ∉ connTokens hs) ∧
-    (∀ m t host hs n, (∀ c ∈ m ++ t, c ≠ 10) →
-      (upstreamHead m t host hs n).count 10 = (upstreamFields host m hs n).length + 2) ∧
     (∀ hs, ∀ f ∈ relayable hs,
       f ∈ hs ∧ wireName f.1 ∉ hiddenUpstream ∧ wireName f.1 ∉ connTokens hs) ∧
     (∀ tokens date code hs fr adds keep,
@@ -1140,27 +1214,22 @@ theorem R31_proxy_heads :
         headerVals hs b!"content-length" = [] ∧ headerVals hs b!"transfer-encoding" = [])) ∧
     (∀ head code hs fr, upstreamVerdict head = .final code hs fr →
       200 ≤ code ∧ code ≤ 599 ∧ upstreamFraming code hs = some fr ∧
-        ∃ fs, parseUpstreamHead head = some (code, fs) ∧ fs = hs) ∧
-    (∀ (cs : List (Bytes × Bytes)) (rest : Bytes), (∀ ch ∈ cs, GoodChunk ch) →
-      Dechunk.start.feed (cs.flatMap (fun ch => encodeChunk ch.1 ch.2) ++ b!"0\r\n\r\n" ++ rest) =
-        (.done, cs.flatMap (·.2))) ∧
-    (∀ head n cs, relayMode head (.length n) = (if head then .nothing else .exactly n) ∧
-      relayCounted n cs = cs.flatten.take n) :=
-  ⟨Spec.upstreamFields_host, Spec.upstreamFields_cl, Spec.forwardable_spec,
-    fun m t host hs n h => Spec.upstreamHead_lf m t host hs n h, Spec.relayable_spec,
+        ∃ fs, parseUpstreamHead head = some (code, fs) ∧ fs = hs) :=
+  ⟨Spec.upstreamFields_host, Spec.upstreamFields_cl, Spec.forwardable_spec, Spec.relayable_spec,
     fun tokens date code hs fr adds keep =>
       ⟨Spec.clientFields_cl tokens date code hs fr adds keep,
         Spec.clientFields_te tokens date code hs fr adds keep⟩,
     fun code hs fr h => Spec.upstreamFraming_spec code hs fr h,
-    fun head code hs fr h => Spec.upstreamVerdict_final head code hs fr h,
-    fun cs rest h => Spec.dechunk_exact cs rest h, Spec.relay_counted⟩
+    fun head code hs fr h => Spec.upstreamVerdict_final head code hs fr h⟩
 
 /-! ## Error answers and logs -/
 
 /-- **R32. Error answers keep their headers, and logs cannot be forged.** Every 405 the server
 sends carries `Allow: GET, HEAD`, also when an `error_page` answers it with a listing or a page;
 an `error_page` file sent for an error carries that error's own headers from the location that
-raised it (`WWW-Authenticate` for a 401 from `auth_basic`, `Allow` for a 405), as nginx does. In
+raised it (`WWW-Authenticate` for a 401 from `auth_basic`, `Allow` for a 405), as nginx does:
+some hop of the request, on a path of safe segments, was answered with that error by `routeAuth`,
+and the headers are that path's location's. In
 the logs, every request byte is escaped to printable ASCII without `"`, so an access-log line is
 exactly one line whatever the request line, `Referer` and `User-Agent` carry, and the
 redirection-cycle error message is one printable line.
@@ -1174,7 +1243,9 @@ theorem R32_errors_and_logs (h : HttpConf) (port : Nat) (req : Request) (vars : 
       (b!"Allow", b!"GET, HEAD") ∈ ex) ∧
     (∀ p size mtime eff code ex,
       (serveRequest h port req vars users).run o = .file p size mtime eff (some (code, ex)) →
-      ∃ sv, ∃ np : NPath, selectServer h.servers port req.host = some sv ∧
+      ∃ sv, ∃ np : NPath, ∃ req' v', selectServer h.servers port req.host = some sv ∧
+        (∀ s ∈ np.segs, Safe s) ∧
+        (routeAuth h sv req' v' np users (header? req.headers b!"authorization")).run o = .error code ∧
         ex = errorExtraHeaders
           (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)) code) ∧
     (∀ b, ∀ c ∈ logEscape b, 32 ≤ c ∧ c < 127 ∧ c ≠ 34) ∧
@@ -1185,7 +1256,7 @@ theorem R32_errors_and_logs (h : HttpConf) (port : Nat) (req : Request) (vars : 
   have hallow := Spec.serveRequest_405_allow h port req vars users o
   refine ⟨fun ct body ex hr => ?_, fun dir uri ex hr => ?_,
     fun p size mtime eff code ex hr =>
-      Spec.serveRequest_errorPage_headers h port req vars users o p size mtime eff code ex hr,
+      Spec.serveRequest_errorPage_hop h port req vars users o p size mtime eff code ex hr,
     Spec.logEscape_safe, Spec.accessLine_one_line, Spec.cycleLogLine_safe⟩
   · rw [hr] at hallow; exact hallow rfl
   · rw [hr] at hallow; exact hallow rfl
@@ -2271,5 +2342,175 @@ theorem R42d_shell_inputs :
       rcases (hls l hl).2 with h1 | ⟨h1, _⟩
       · exact Or.inl h1
       · exact Or.inr h1⟩
+
+/-! ## The shell over a model of the world (R43–R45) -/
+
+/-- **R43. A whole connection is answered as the proved functions decide, and is closed once,
+last.** The server's connection code (`Shell.serveConn` and everything it calls: reading heads
+and bodies, answering, files, the proxy, the relay, the access log) is generic over its effects;
+the server runs it with the operating system's, and here it runs over a model in which the
+client's bytes arrive in any pieces, every read may time out, see the peer close or fail, every
+write may fail, every `stat` may answer anything (a stream of answers: the disk may change
+between two questions), the clock may say anything and upstream connections may fail. In every
+such world (`Sat`), and for every snapshot `S` of file and directory contents:
+on a port without `ssl`, the connection never fails and what it does on the client's channel is a
+`ConnTrace`: exchanges, each one reading exactly one request's wire (the bytes held before and the
+bytes read are that request's `RequestWire` followed by what is held after, so pipelined requests
+are answered one at a time, in order, RFC 9112 §9.3.2), answering it as `answerRequest` decides
+(`Handled`: an in-memory answer is exactly `simpleWire` of it, `return 444` writes nothing, every
+final head carries `Date`, `Server` and the server's `Connection` field, interim 1xx responses
+never go to HTTP/1.0) with at most one upstream connection (`UpShape`); the connection goes on
+only after a head that said `keep-alive`, which it says only when `keepalive_timeout` is not 0
+and the request allows it (so after `Connection: close`, or an answer that says it, no further
+request is read); it ends with exactly one close. A `100 Continue` is sent only for an HTTP/1.1
+head that asked for one. On an `ssl` port the same holds on the TLS channel, with nothing on the
+plain socket; a client speaking plain HTTP gets nginx's 400 page and the close; a failed
+handshake is closed. Every `ConnTrace` is events that neither close the connection nor read
+anything but data, then at most one read that did not return data (a timeout, the peer closing,
+an error), then the close: nothing happens after the close, and a timeout closes at once.
+Trusted (the effects' IO side, `Main.lean`): that `ioOps` and the links do what the model's
+effects do: `recv` returns the next bytes, a timeout, the peer's close or an error; `send` writes
+the bytes (or fails); `close` closes (TLS: LeanTLS's `close_notify` first); `stat`, `openFile`,
+`readWhole`, `listDir` answer from the file system (`Main.statPath`); the clocks; `connect`.
+Source: RFC 9112 §6.3, §9.3, §9.3.2, §9.6; RFC 9110 §6.6.1, §10.1.1, §15.2. primary-spec -/
+theorem R43_whole_connection (S : Snap) (cx : Shell.Ctx) :
+    Sat (Shell.serveConn (mops S) cx false clientLink mAccept)
+      (fun r es => r = .ok () ∧ ConnTrace cx .client b!"http" none [] es) ∧
+    Sat (Shell.serveConn (mops S) cx true clientLink mAccept)
+      (fun r es => r = .ok () ∧
+        ((∃ sni, ConnTrace cx .tls b!"https" sni [] es) ∨
+         (∃ b, es = [.send .client b, .close .client] ∧ PlainOnTls cx b) ∨
+         es = [.close .client])) ∧
+    (∀ ch sc sni p es, ConnTrace cx ch sc sni p es →
+      ∃ es' L, es = es' ++ L ++ [.close ch] ∧ Clean ch es' ∧
+        (L = [] ∨ ∃ x, L = [.recv ch x] ∧ ∀ d, x ≠ .data d)) ∧
+    (∀ q : Request, q.wants100Continue = true → q.minor = 1) :=
+  ⟨Spec.sat_serveConn_plain S cx, Spec.sat_serveConn_tls S cx,
+    fun _ _ _ _ _ h => Spec.connTrace_end h, Spec.wants100_only_http11⟩
+
+/-- **R44. A file range is sent as it is on disk.** `sendFileRange` (what the server runs for a
+file answer, with the offset and length `filePlan` chose, R20) of a file whose bytes are `d`:
+everything it writes goes to the connection; the bytes written are a prefix of bytes `off` to
+`off + len` of the file (cut at its end); and when it returns, it has written exactly those bytes
+and returns their number. Nothing else is written, whatever the reads return.
+Trusted: that `Main`'s file handle reads the file's bytes in order (`IO.FS.Handle.read`), and that
+the file does not change while it is sent.
+Source: RFC 9110 §14.4 (the 206 carries the range's bytes), §6.4. -/
+theorem R44_file_bytes (S : Snap) (ch : Chan) (sc : Bytes) (sni : Option Bytes) (path : String)
+    (off len : Nat) (d : ByteArray) (hd : S.files path = some d) (w : World) :
+    ∃ es, (run (Shell.sendFileRange (mops S) (mLink ch sc sni) path off len) w).2.tr = w.tr ++ es ∧
+      (∀ e ∈ es, ∃ b, e = .send ch b) ∧ txData ch es <+: (d.data.toList.drop off).take len ∧
+      ∀ n, (run (Shell.sendFileRange (mops S) (mLink ch sc sni) path off len) w).1 = .ok n →
+        txData ch es = (d.data.toList.drop off).take len ∧ n = min len (d.size - off) :=
+  Spec.sendFileRange_bytes S ch sc sni path off len d hd w
+
+/-- **R45. The proxy writes what `proxyPlan` decides, once, and relays what `RelaySt` decides.**
+For a proxied request (`proxyRequest`, over the model): the client gets one `Answered` response;
+upstream there is nothing (a loop, a bad `Max-Forwards`, `OPTIONS` answered here), or exactly one
+connection attempt: it failed (and the client got 502), or the request — `proxyHead` of the fields
+`proxyPlan` chose, then the body — was written once, first, and the connection was closed last,
+with only reads in between. No request is retried (RFC 9110 §9.2.2), and every upstream request
+says `Connection: close` (R40d) and is the only one on its connection, which is closed after the
+response (RFC 9112 §9.6). Once connected (`proxyOn`): the client gets the upstream's interim heads
+(only on HTTP/1.1), then either nginx's 502/504 page after the upstream connection was closed (the
+upstream failed, timed out, or sent an invalid or ambiguous head: no response of the upstream is
+relayed, RFC 9112 §6.3), or one head built by `clientFields` from a final `upstreamVerdict` of
+the bytes read, followed by exactly `RelaySt.run` of the bytes after that head and the pieces
+read: the content is relayed unchanged (only a chunked transfer coding is removed, RFC 9110
+§7.7).
+Trusted: the effects, as in R43 (`connect` resolves and connects; IPv4 first).
+Source: RFC 9110 §7.7, §9.2.2, §15.2, §15.5.20; RFC 9112 §6.3, §9.6. primary-spec -/
+theorem R45_proxy_exchange (S : Snap) (cx : Shell.Ctx) (ch : Chan) (hc : ∀ i, ch ≠ .up i)
+    (sc : Bytes) (sni : Option Bytes) :
+    (∀ req body up target method adds sets vars,
+      Sat (Shell.proxyRequest (mops S) cx (mLink ch sc sni) req body up target method adds sets vars)
+        (ProxyTrace ch req.minor (cx.http.keepaliveTimeout != 0 && req.keepAlive)
+          (proxyPlan cx.via req.minor method (upstreamHost up) req.headers body.size
+            (proxyLookup req.headers vars up) sets) up
+          (fun fields => reqBytes method target fields body))) ∧
+    (∀ i req body up target method fields adds,
+      Sat (Shell.proxyOn (mops S) cx (mLink ch sc sni) (mLink (.up i) b!"http" none) req body up
+          target method fields adds)
+        (ProxyOnTrace ch i (reqBytes method target fields body) (req.method == b!"HEAD") adds
+          req.minor (cx.http.keepaliveTimeout != 0 && req.keepAlive))) :=
+  ⟨fun req body up target method adds sets vars =>
+      Spec.sat_proxyRequest S cx ch hc sc sni req body up target method adds sets vars,
+    fun i req body up target method fields adds =>
+      Spec.sat_proxyOn S cx ch hc sc sni i req body up target method fields adds⟩
+
+/-! ## The configuration's text, as the server runs it (R46) -/
+
+/-- **R46. `root`, `alias`, the user file and the location heads are what the text says, after
+the `-p` prefix.** If `nginx -t` accepts a configuration, then in the configuration the server
+runs (`absolutize pfx`, with `pfx` the `-p` prefix): the servers and their locations are the
+`server` and `location` blocks, in text order; each location's modifier and URI are its head as
+the nginx documentation describes it (`LocHeadText`: none = prefix, `=` exact, `^~` prefix that
+stops the regex search, `~`/`~*` regex); its `alias` is the one written in its block, resolved
+against the prefix (`resolveIn`: an absolute path is kept, any other is `pfx/path`); its
+effective `root` is the one written nearest (location, else server, else `http`; `html` when none
+is) resolved the same way; its `auth_basic_user_file` and `auth_basic` are the ones written
+nearest, as text (the shell reads the user file `resolveIn confDir file`, R42d). The deployed
+hackme.click configuration, elaborated and run with `-p /srv/hackme`, has exactly the locations,
+realms, user files, roots and alias its text shows (`vector_hackme_config`).
+Trusted: that the shell computes the prefix from `-p` and the working directory (`Main.main`,
+`absPath`), expands `include` (R27's file IO), and reads the user files.
+Source: nginx documentation, `location`, `root`, `alias`, `auth_basic_user_file`, command-line
+`-p`; CWE-284. primary-spec -/
+theorem R46_config_paths (pfx : Bytes) :
+    (∀ ds cfg w, elabConfig ds = .ok (cfg, w) →
+      ∃ hd hb, httpDirs ds = [hd] ∧ hd.block = some hb ∧
+        Forall2 (fun sd sv => ∃ sb, sd.block = some sb ∧
+            (effective (absolutize pfx cfg).http sv defaultLocation).root =
+              some (resolveIn pfx ((argOf b!"root" sb <|> argOf b!"root" hb).getD defaultRoot)) ∧
+            (effective (absolutize pfx cfg).http sv defaultLocation).authUserFile =
+              (argOf b!"auth_basic_user_file" sb <|> argOf b!"auth_basic_user_file" hb) ∧
+            (effective (absolutize pfx cfg).http sv defaultLocation).authBasic =
+              (authOf sb <|> authOf hb) ∧
+            Forall2 (fun ld l => ∃ lb, ld.block = some lb ∧ LocHeadText ld.args l.kind l.uri ∧
+                (effective (absolutize pfx cfg).http sv l).root = some (resolveIn pfx
+                  ((argOf b!"root" lb <|> (argOf b!"root" sb <|> argOf b!"root" hb)).getD
+                    defaultRoot)) ∧
+                (effective (absolutize pfx cfg).http sv l).authUserFile =
+                  (argOf b!"auth_basic_user_file" lb <|>
+                    (argOf b!"auth_basic_user_file" sb <|> argOf b!"auth_basic_user_file" hb)) ∧
+                (effective (absolutize pfx cfg).http sv l).authBasic =
+                  (authOf lb <|> (authOf sb <|> authOf hb)) ∧
+                l.alias = (resolveIn pfx ·) <$> argOf b!"alias" lb)
+              (locDirs sb) sv.locations)
+          (serverDirs hb) (absolutize pfx cfg).http.servers) ∧
+    (∀ dir p : Bytes, (p.head? = some 47 → resolveIn dir p = p) ∧
+      (p.head? ≠ some 47 → resolveIn dir p = dir ++ [47] ++ p)) ∧
+    (cfgOf hackmeConf).map (serverView b!"/srv/hackme") =
+      some [⟨[b!"hackme.click"], [(80, false), (443, true)], none,
+              [⟨b!"=", b!"/", none, none, some b!"/srv/hackme/html", none⟩,
+               ⟨b!"^~", b!"/vault/", some (some b!"vault"), some b!"htpasswd-vault",
+                 some b!"/srv/hackme/html", none⟩,
+               ⟨b!"^~", b!"/staff/", some (some b!"staff"), some b!"htpasswd-staff",
+                 some b!"/srv/hackme/html", none⟩,
+               ⟨b!"", b!"/files/", none, none, some b!"/srv/hackme/html", none⟩,
+               ⟨b!"", b!"/docs/", none, none, some b!"/srv/hackme/html", some b!"/srv/hackme/docs/"⟩,
+               ⟨b!"~", b!"\\.(png|svg|ico)$", none, none, some b!"/srv/hackme/html", none⟩,
+               ⟨b!"=", b!"/health", none, none, some b!"/srv/hackme/html", none⟩,
+               ⟨b!"", b!"/.well-known/acme-challenge/", none, none, some b!"/srv/hackme/html", none⟩]⟩,
+            ⟨[b!"other.hackme.click"], [(80, false), (443, true)], some (404, none), []⟩] :=
+  ⟨fun ds cfg w h => Spec.absolutize_text_faithful pfx ds cfg w h, Spec.resolveIn_spec,
+    Spec.vector_hackme_config⟩
+
+/-! ## RFC MUSTs, continued (R47) -/
+
+/-- **R47. Dates are IMF-fixdates, other range units are ignored, proxied answers are not
+evaluated.** Every date the server writes (`httpDate`, for every second from 1970 to the end of
+9999) matches RFC 9110's IMF-fixdate grammar, written out from the RFC (`ImfFixdate`: day name,
+comma, space, two-digit day, space, month name, space, four-digit year, space, `hh:mm:ss`, space,
+`GMT`; no other whitespace). A `Range` field that does not start with `bytes=` is ignored: the
+whole file is answered. `condFinal`, the precondition step `answerRequest` applies, leaves a
+proxied answer as it is (a gateway forwards the conditional fields and does not evaluate them).
+Source: RFC 9110 §5.6.7, §13.2.1, §14.2. -/
+theorem R47_rfc_musts :
+    (∀ t : Int, 0 ≤ t → t < 253402300800 → ImfFixdate (httpDate t)) ∧
+    (∀ size spec, (∀ r, spec ≠ b!"bytes=" ++ r) → resolveRange size spec = .full) ∧
+    (∀ h req up t m fb adds sets v,
+      condFinal h req (.proxy up t m fb adds sets v) = .proxy up t m fb adds sets v) :=
+  ⟨Spec.httpDate_imf, Spec.resolveRange_other_unit, Spec.condFinal_proxy⟩
 
 end LeanNginx.Requirements

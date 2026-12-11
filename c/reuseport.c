@@ -52,7 +52,16 @@ int * __errno_location(void);
 #define LNGINX_SOL_SOCKET 1
 #define LNGINX_SO_REUSEPORT 15
 
-/* LeanNginx.bindReusePort (socket : @& Std.Internal.UV.TCP.Socket) (addr : @& SocketAddress) : IO Unit */
+/* LeanNginx.bindReusePort (socket : @& Std.Internal.UV.TCP.Socket) (addr : @& SocketAddress) : IO Unit
+
+   Contract. Pre: `server` is a fresh, unbound Std.Async TCP socket of this process (made by
+   `TCP.Socket.mk`); `addr` is a socket address. Post, on success: the socket's libuv handle owns
+   a new TCP socket of `addr`'s family with SO_REUSEPORT and close-on-exec
+   set, bound to `addr`; nothing else is changed, and the caller listens on it as on any bound
+   Std.Async socket. On failure: an IO error with the errno, no descriptor is leaked (the socket
+   made here is closed if setsockopt fails; once handed to libuv it belongs to the handle), and
+   the handle is left for the runtime to free. It touches no Lean object other than reading its
+   two arguments, and holds the event-loop lock while it calls libuv. */
 LEAN_EXPORT lean_obj_res lnginx_tcp_bind_reuseport(b_lean_obj_arg server, b_lean_obj_arg addr) {
     lnginx_tcp_socket_prefix * s = (lnginx_tcp_socket_prefix *)lean_get_external_data(server);
     lnginx_sockaddr_storage sa;
@@ -88,7 +97,9 @@ LEAN_EXPORT lean_obj_res lnginx_tcp_bind_reuseport(b_lean_obj_arg server, b_lean
    the write's promise resolves with an error and the connection task closes the socket as usual.
    The handle itself is left to the runtime (closing it here would close it twice). */
 int uv_fileno(const void * handle, int * fd);
+#ifndef __linux__
 int setsockopt(int fd, int level, int name, const void * value, unsigned int len);
+#endif
 int shutdown(int fd, int how);
 #ifdef __linux__
 #define LNGINX_SOL_SOCKET_ 1
@@ -99,7 +110,14 @@ int shutdown(int fd, int how);
 #endif
 typedef struct { int l_onoff; int l_linger; } lnginx_linger;
 
-/* LeanNginx.abortSocket (socket : @& Std.Internal.UV.TCP.Socket) : IO Unit */
+/* LeanNginx.abortSocket (socket : @& Std.Internal.UV.TCP.Socket) : IO Unit
+
+   Contract. Pre: `sock` is a Std.Async TCP socket of this process (open or already closed).
+   Post: if the handle still has a descriptor, SO_LINGER is {on, 0} on it and it is shut down
+   for reading and writing, so every pending and later read or write on it fails; otherwise
+   nothing. It never fails, never closes or frees the descriptor or the handle (the runtime does
+   that, once), touches no Lean object other than reading its argument, and holds the event-loop
+   lock while it calls libuv. */
 LEAN_EXPORT lean_obj_res lnginx_tcp_abort(b_lean_obj_arg sock) {
     lnginx_tcp_socket_prefix * s = (lnginx_tcp_socket_prefix *)lean_get_external_data(sock);
     lnginx_event_loop_lock(&lnginx_global_ev);
