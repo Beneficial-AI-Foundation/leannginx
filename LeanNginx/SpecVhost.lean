@@ -778,7 +778,8 @@ theorem redirectTarget_written_host (v : Vars) (c : UInt8) (s a r : Bytes)
     leadingVar_plain _ (by intro x hx; simp at hx; subst hx; exact (hac a0 List.mem_cons_self).2.2)
   obtain ⟨ht1, ht2⟩ := takeWhile_append_stop authLitByte (a0 :: a') r hlit hrl
   have hat : authText (a0 :: a' ++ r) = (a0 :: a', r) := by
-    unfold authText; rw [hlv]; simp only [List.nil_append]; rw [ht1, ht2]
+    unfold authText portAfterHost; rw [hlv]; simp only [List.nil_append, List.isEmpty_nil, ite_true]
+    rw [ht1, ht2]
   have h36 : 36 ∉ a0 :: a' := fun hm => (hac 36 hm).2.2 rfl
   unfold redirectTarget
   rw [hsp]
@@ -834,7 +835,7 @@ theorem redirectTarget_accepted_host (v : Vars) (t s rest : Bytes) (he : redirec
   obtain ⟨c, s0, rfl, hc, hall, ht⟩ := splitScheme_parts t s _ (schemePrefix_some t s rest hp)
   have hlv := leadingVar_empty rest hv
   have hat : authText rest = (rest.takeWhile authLitByte, rest.dropWhile authLitByte) := by
-    unfold authText; rw [hv, hlv]; rfl
+    unfold authText portAfterHost; rw [hv, hlv]; simp
   unfold redirectTextError at he
   rw [hp] at he
   dsimp only at he

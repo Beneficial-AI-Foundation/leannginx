@@ -122,7 +122,8 @@ removed, leading `/` and `\` collapsed into one `/`, and a scheme kept only when
 host follows (`hasAuthority`: not `/ \ ? #`, `:` or `@`; else the value becomes a path on this
 server); `schemePrefix t` – the text `t` as `scheme://` (written, or `$scheme://`) and the rest;
 `leadingVar b` – a variable reference at the start of `b`; `authText b` – the authority text at
-the start of `b` (a leading variable, then bytes up to `/ \ ? #` or `$`) and what follows;
+the start of `b` (a leading variable, then bytes up to `/ \ ? #` or `$`, then `$server_port` when
+a `:` ends what follows a leading variable) and what follows;
 `authBad c` – `/ \ ? #` or `@`; `authEncode b` – `b` with `authBad` bytes percent-encoded;
 `pathStart e` – `e` with a `/` in front unless it is empty or starts with `/ \ ? #`;
 `schemeOf v` – `https` for `v.scheme = https`, else `http`; `redirectTarget v t` – a `return`
@@ -1247,8 +1248,9 @@ keeps only printable bytes (no space or control byte) and is a path with exactly
 non-empty host (its first byte not `:`), or a relative path without a scheme; it is absolute only
 when the configured text writes `scheme://` (or `$scheme://`). An absolute `Location` never
 carries userinfo (`@`) and its authority never ends early: whatever the request, the authority is
-the text's own (`authText`, a written host or `$host`/`$server_name`, with `@ / \ ? #` of a
-value percent-encoded) and what follows it starts a path, query or fragment (a variable right
+the text's own (`authText`, a written host or `$host`/`$server_name`, optionally followed by
+`:$server_port`, with `@ / \ ? #` of a value percent-encoded) and what follows it starts a path,
+query or fragment (a variable right
 after the host gets a `/`: `https://example.com$args` with `?@evil.com/x` gives
 `https://example.com/@evil.com/x`). A host written out in the text is the `Location`'s host for
 every request, and `nginx -t` accepts a redirect text only if its host is `$host`,

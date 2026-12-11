@@ -533,10 +533,26 @@ def leadingVar (b : Bytes) : Bytes × Bytes :=
 /-- A byte of the written part of an authority: not `/ \ ? #` and not `$`. -/
 def authLitByte (c : UInt8) : Bool := !authEndB c && c != 36
 
+/-- `$server_port` written as the port of a host variable: `$host:$server_port`. -/
+def portVarRefs : List Bytes := [b!"$server_port", b!"${server_port}"]
+
+/-- The port variable that continues an authority `a` led by the host variable `v` (`a` ends with
+`:`) at the start of `r`, if any. A written host never takes one (`redirectTextError` refuses a
+variable after it). -/
+def portAfterHost (v a r : Bytes) : Option Bytes :=
+  if v.isEmpty then none
+  else if a.getLast? != some 58 then none
+  else portVarRefs.find? (isPrefixB · r)
+
 /-- The authority text at the start of what follows `scheme://`: a leading variable reference, if
-any, then the bytes up to the first `/ \ ? #` or `$`; and the rest. -/
+any, then the bytes up to the first `/ \ ? #` or `$`, and `$server_port` right after a `:` that
+follows a host variable (`$host:$server_port`); and the rest. -/
 def authText (b : Bytes) : Bytes × Bytes :=
-  ((leadingVar b).1 ++ (leadingVar b).2.takeWhile authLitByte, (leadingVar b).2.dropWhile authLitByte)
+  let a := (leadingVar b).1 ++ (leadingVar b).2.takeWhile authLitByte
+  let r := (leadingVar b).2.dropWhile authLitByte
+  match portAfterHost (leadingVar b).1 a r with
+  | some p => (a ++ p, r.drop p.length)
+  | none => (a, r)
 
 /-- Host variables an authority may consist of: `$host` and `$server_name` (`${…}` too). -/
 def hostVarRefs : List Bytes := [b!"$host", b!"${host}", b!"$server_name", b!"${server_name}"]
