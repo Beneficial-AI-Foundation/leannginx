@@ -141,6 +141,8 @@ structure Env where
   caseless : List Bytes := []
   /-- This server's `Via` pseudonym (random per start, shared by its worker processes). -/
   via : Bytes := b!"lnginx"
+  /-- The number of the next multipart boundary to try (`multipartAnswer`; nginx counts from 1). -/
+  boundarySeq : IO.Ref Nat
 
 def Env.http (e : Env) : HttpConf := e.cfg.http
 
@@ -393,6 +395,8 @@ def ioOps (env : Env) : Shell.Ops Async where
         h.flush : IO _)
   warn s := (eprintln s : IO _)
   connect up := connectLink env up
+  boundarySeq := (env.boundarySeq.get : BaseIO _)
+  setBoundarySeq k := (env.boundarySeq.set k : BaseIO _)
 
 /-- The TLS identity for an SNI name on `port` (`pickIdentityBy`): `certServer`'s, else the first
 on the port that has one. -/
@@ -604,7 +608,7 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln s!"  case-insensitive file system under {caseless.map toStr}: file names must match exactly"
   let env : Env := { cfg, log, idents, users, caseless, watches := ← Std.Mutex.new {}, active := ← IO.mkRef 0, nextId := ← IO.mkRef 0,
                      dateCache := ← IO.mkRef (0, httpDate 0), fileCache := ← Std.Mutex.new {},
-                     via := ofStr via }
+                     boundarySeq := ← IO.mkRef 1, via := ofStr via }
   -- listeners: one socket per distinct address:port (TLS if any `listen` on it says `ssl`)
   let listens := cfg.http.servers.flatMap (·.listens)
   let uniq := listens.foldl (fun acc l =>

@@ -281,7 +281,7 @@ def Final.source : Final → Option Action
 
 /-- An error answer: nginx's page for `code`. -/
 def errorFinal (h : HttpConf) (code : Nat) (extra : List (Bytes × Bytes)) : Final :=
-  .simple code b!"text/html" (errorPage code h.serverTokens) extra
+  .simple code (errorBody code h.serverTokens).1 (errorBody code h.serverTokens).2 extra
 
 /-- The answer after an internal redirection cycle. -/
 def cycleFinal (h : HttpConf) : Final := errorFinal h 500 []
@@ -368,7 +368,7 @@ def hopOf (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes)
       ((b!"Location", loc) ::
         (allowFor code ++ addFor ((c.eff np).addHeaders.getD []) code)))
   | .text code t =>
-    .final (.simple code ((c.eff np).defaultType.getD b!"text/plain") t
+    .final (.simple code (mimeFor c.h.types ((c.eff np).defaultType.getD b!"text/plain") np.uri) t
       (allowFor code ++ addFor ((c.eff np).addHeaders.getD []) code))
   | .close => .final .close
   | .proxy up t => .final (.proxy up t method err.isNone ((c.eff np).addHeaders.getD [])
@@ -417,6 +417,14 @@ inductive FilePlan where
   | gzip (level : Nat) (headers : Nat → List (Bytes × Bytes)) (sendBody : Bool)
   /-- Status, headers, and the `(offset, length)` of the file to send (`none`: no body). -/
   | plain (status : Nat) (headers : List (Bytes × Bytes)) (body : Option (Nat × Nat))
+  /-- nginx's error page for `code` (a failed precondition, 412, or an unsatisfiable range, 416),
+  in memory, with these fields after its content fields (the 416's `Content-Range`). -/
+  | page (code : Nat) (extra : List (Bytes × Bytes))
+  /-- 206 with several parts (`multipart/byteranges`): the representation's type `mime` and size,
+  the fields besides `Content-Type` and `Content-Length`, the parts `(first, last)`; the body
+  follows when `sendBody` (not HEAD). `multipartAnswer` builds the rest from the parts' bytes. -/
+  | multipart (mime : Bytes) (size : Nat) (headers : List (Bytes × Bytes)) (parts : List (Nat × Nat))
+      (sendBody : Bool)
 
 /-- The entity tag of a file's 200: weak when it is compressed (RFC 9110 §8.8.3, as nginx). -/
 def fileTag (gz : Bool) (size : Nat) (mtime : Int) : Bytes :=
@@ -426,6 +434,12 @@ def fileTag (gz : Bool) (size : Nat) (mtime : Int) : Bytes :=
 `gzip_vary` is on. -/
 def fileVary (gz vary : Bool) : List (Bytes × Bytes) :=
   if gz && vary then [(b!"Vary", b!"Accept-Encoding")] else []
+
+/-- The plan of a file answer `fr` sent as it is: its status, its fields, the `Vary` of the 200
+for a 304, the `add_header` fields for its status, and its byte range unless the request is HEAD. -/
+def plainPlan (fr : FileResp) (vary adds : List (Bytes × Bytes)) (head : Bool) : FilePlan :=
+  .plain fr.status (fr.headers ++ (if fr.status == 304 then vary else []) ++ addFor adds fr.status)
+    (if head then none else fr.body)
 
 /-- The answer for a file at time `now`: an `error_page` file gets the error's status and extra
 headers; a normal one gets `fileResponse` (preconditions, ranges), gzip when `gzipApplies`, and
@@ -438,7 +452,8 @@ def filePlan (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (siz
   let adds := eff.addHeaders.getD []
   match err with
   | some (code, ex) =>
-    .plain code ([(b!"Content-Type", mime), (b!"Content-Length", decDigits size)] ++ ex)
+    .plain code ([(b!"Content-Type", mime), (b!"Content-Length", decDigits size),
+        (b!"ETag", etag size mtime)] ++ ex)
       (if head then none else some (0, size))
   | none =>
     let gz := gzipApplies eff req mime size
@@ -449,9 +464,11 @@ def filePlan (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (siz
       .gzip (eff.gzipLevel.getD 1)
         (fun z => gzipHeaders mime (httpDate (lastModified mtime now)) tag z (eff.gzipVary.getD false) ++
           addFor adds 200) !head
-    else
-      .plain fr.status (fr.headers ++ (if fr.status == 304 then vary else []) ++ addFor adds fr.status)
-        (if head then none else fr.body)
+    else if fr.status == 412 then .page 412 []
+    else if fr.status == 416 then .page 416 [(b!"Content-Range", b!"bytes */" ++ decDigits size)]
+    else if !fr.parts.isEmpty then
+      .multipart mime size (fr.headers ++ addFor adds fr.status) fr.parts !head
+    else plainPlan fr vary adds head
 
 /-! ## Preconditions on in-memory answers -/
 

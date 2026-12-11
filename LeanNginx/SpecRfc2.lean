@@ -91,23 +91,19 @@ theorem httpDate_imf (t : Int) (h0 : 0 ≤ t) (h1 : t < 253402300800) : ImfFixda
 /-! ## RFC 9110 §14.2: a range unit it does not understand -/
 
 /-- **A `Range` of another unit is ignored** (RFC 9110 §14.2: "MUST ignore a Range header field
-that contains a range unit it does not understand"): unless the field value starts with `bytes=`,
-the whole file is answered. -/
-theorem resolveRange_other_unit (size : Nat) (spec : Bytes) (h : ∀ r, spec ≠ b!"bytes=" ++ r) :
+that contains a range unit it does not understand"; §14.1: range units are compared without regard
+to case). The range unit is what comes before the first `=`; unless it is `bytes` in some case
+(`lowerB`), or there is no `=` at all, the whole file is answered. -/
+theorem resolveRange_other_unit (size : Nat) (spec : Bytes)
+    (h : ∀ u r, spec = u ++ 61 :: r → 61 ∉ u → lowerB u ≠ b!"bytes") :
     resolveRange size spec = .full := by
-  unfold resolveRange
-  cases hs : stripPrefix? b!"bytes=" spec with
-  | none => rfl
-  | some r =>
-    exfalso
-    unfold stripPrefix? at hs
-    split at hs
-    · rename_i hp
-      cases hs
-      obtain ⟨t, ht⟩ := List.isPrefixOf_iff_prefix.mp hp
-      apply h t
-      rw [← ht]
-    · cases hs
+  unfold resolveRange rangeSpecs
+  rcases hs : splitFirst 61 spec with ⟨u, _ | r⟩
+  · rfl
+  · obtain ⟨he, hn⟩ := Proofs.splitFirst_some 61 spec u r hs
+    have hu := h u r he hn
+    simp only
+    rw [if_neg (by simpa using hu)]
 
 /-! ## RFC 9110 §13.2.1: a gateway does not evaluate preconditions -/
 

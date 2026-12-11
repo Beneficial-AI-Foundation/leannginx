@@ -604,8 +604,8 @@ lines are well-formed, but which carries both `Transfer-Encoding` and `Content-L
 theorem parseRequest_conflict_400 (head line : Bytes) (rest : List Bytes) (m t v : Bytes)
     (minor : Nat) (x : Option Bytes × Bytes × Option Bytes) (fields : List (Bytes × Bytes))
     (hl : headLines head = line :: rest) (hs : splitOnByte 32 line = [m, t, v])
-    (hm : isToken m = true) (hv : parseVersion v = .ok minor) (ht : parseTarget t = .ok x)
-    (hf : parseFields rest = some fields)
+    (hm : isToken m = true) (hv : parseVersion v = .ok minor)
+    (ht : parseTarget (dropFragment t) = .ok x) (hf : parseFields rest = some fields)
     (hc : (headerVals fields b!"transfer-encoding" ≠ [] ∧ headerVals fields b!"content-length" ≠ []) ∨
       (∃ a b, a ∈ headerVals fields b!"content-length" ∧ b ∈ headerVals fields b!"content-length" ∧
         a ≠ b)) :

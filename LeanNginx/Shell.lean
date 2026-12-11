@@ -1,6 +1,7 @@
 import LeanNginx.Serve
 import LeanNginx.Proxy
 import LeanNginx.ProxyManners
+import LeanNginx.Multipart
 /-!
 # The shell's loops, generic over their effects
 
@@ -76,6 +77,10 @@ structure Ops (m : Type → Type) where
   warn : String → m Unit
   /-- Connect to an upstream (throws when that fails). -/
   connect : Upstream → m (Link m)
+  /-- The number of the next `multipart/byteranges` boundary to try (`multipartAnswer`; nginx
+  counts from 1), shared by the connections of a worker. -/
+  boundarySeq : m Nat
+  setBoundarySeq : Nat → m Unit
 
 /-- What a connection's loops need to know besides the effects. -/
 structure Ctx where
@@ -232,9 +237,11 @@ def sendFinalSimple (o : Ops m) (cx : Ctx) (c : Link m) (head keep : Bool) : Fin
   | .simple code ct b ex => sendSimple o cx c head keep code ct b ex
   | _ => pure { status := 444, sent := 0, keep := false }
 
-/-- nginx's error page for `code`, with `Connection: close`. -/
+/-- nginx's answer for an error `code` (`errorBody`: its page, or nothing for a status without
+one), with `Connection: close`. -/
 def sendErrorPage (o : Ops m) (cx : Ctx) (c : Link m) (head : Bool) (code : Nat) : m Out :=
-  sendSimple o cx c head false code b!"text/html" (errorPage code cx.http.serverTokens) []
+  sendSimple o cx c head false code (errorBody code cx.http.serverTokens).1
+    (errorBody code cx.http.serverTokens).2 []
 
 /-- Read and drop the next `left` bytes of a file (Lean 4.35's file handles have no seek), at
 most 1 MiB per read; stops early at the end of the file. -/
@@ -267,10 +274,59 @@ def sendFileRange (o : Ops m) (c : Link m) (path : String) (off len : Nat) : m N
   let left ← sendPieces c h (len + 1) len
   pure (len - left)
 
-/-- Send a file answer as `filePlan` says. One clock reading is both the `Date` and the `now` of
-`filePlan`, so `Last-Modified` is never later than `Date`. -/
-def sendFile (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (path : Bytes) (size : Nat)
-    (mtime : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) : m Out := do
+/-- Read the next `left` bytes of a file into `acc`, at most 256 KiB per read; stops early at the
+end of the file. -/
+def readPieces (h : FileH m) : Nat → Nat → ByteArray → m ByteArray
+  | 0, _, acc => pure acc
+  | n + 1, left, acc =>
+    if left = 0 then pure acc
+    else do
+      let chunk ← h.read (min left 262144)
+      if chunk.isEmpty then pure acc
+      else
+        let chunk := if chunk.size > left then chunk.extract 0 left else chunk
+        readPieces h n (left - chunk.size) (acc ++ chunk)
+
+/-- Read `len` bytes of a file starting at `off` (fewer if the file is shorter). -/
+def readFileRange (o : Ops m) (path : String) (off len : Nat) : m ByteArray := do
+  let h ← o.openFile path
+  skipFile h (off + 1) off
+  readPieces h (len + 1) len .empty
+
+/-- The bytes of the parts `(first, last)` of a file, each read as `readFileRange` reads it. -/
+def readParts (o : Ops m) (path : String) : List (Nat × Nat) → m (List Bytes)
+  | [] => pure []
+  | (a, b) :: ps => do
+    let d ← readFileRange o path a (b + 1 - a)
+    let ds ← readParts o path ps
+    pure (d.data.toList :: ds)
+
+/-- A 206 with several parts (`FilePlan.multipart`): read the parts' bytes (`readParts`), build the
+body with `multipartAnswer` (boundary numbers from the counter on), and send the head (`base`, its
+`Content-Type` and `Content-Length`, the plan's fields, `Connection`) and the body in one write.
+If the parts read cannot be framed (a part was read short: the file changed), `whole` instead. -/
+def sendMultipart (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (pathS : String)
+    (base : List (Bytes × Bytes)) (mime : Bytes) (fsize : Nat) (hs : List (Bytes × Bytes))
+    (ps : List (Nat × Nat)) (sendBody : Bool) (whole : m Out) : m Out := do
+  let datas ← readParts o pathS ps
+  let seed ← o.boundarySeq
+  match multipartAnswer seed mime fsize ps datas with
+  | some (k, fs, body) => do
+    o.setBoundarySeq (k + 1)
+    let keep := keepAfter cx.http.keepaliveTimeout req 206 true
+    sendB c (renderHead 206 (base ++ fs ++ hs ++ [connHeader keep]) ++
+      (if sendBody then body else []))
+    pure { status := 206, sent := if sendBody then body.length else 0, keep }
+  | none => whole
+
+/-- Send a file answer as `filePlan` says for the request `preq` (`req` itself, or `req` without its
+`Range` field). One clock reading is both the `Date` and the `now` of `filePlan`, so
+`Last-Modified` is never later than `Date`. A multipart answer reads its parts (`readParts`) and
+builds the body with `multipartAnswer`; if a part was read short (the file changed), `whole` is
+sent instead. -/
+def sendFileAs (o : Ops m) (cx : Ctx) (c : Link m) (req preq : Request) (path : Bytes) (size : Nat)
+    (mtime : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) (whole : m Out) :
+    m Out := do
   let head := req.method == b!"HEAD"
   let ka := cx.http.keepaliveTimeout
   match toStrStrict? path with
@@ -279,13 +335,18 @@ def sendFile (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (path : Bytes) 
   | some pathS =>
     let now ← o.nowSecs
     let base ← baseHeadersAt o cx now
-    match filePlan cx.http.types req path size mtime now eff err with
+    match filePlan cx.http.types preq path size mtime now eff err with
     | .gzip level hdrs sendBody => do
       let z ← o.gzipFile pathS size mtime level
       let keep := keepAfter ka req 200 true
       sendB c (renderHead 200 (base ++ hdrs z.size ++ [connHeader keep]))
       if sendBody then c.send z
       pure { status := 200, sent := if sendBody then z.size else 0, keep }
+    | .page code ex =>
+      sendSimple o cx c head (keepAfter ka req code true) code
+        (errorBody code cx.http.serverTokens).1 (errorBody code cx.http.serverTokens).2 ex
+    | .multipart mime fsize hs ps sendBody =>
+      sendMultipart o cx c req pathS base mime fsize hs ps sendBody whole
     | .plain st hs body =>
       let keep := keepAfter ka req st true
       let hdr := renderHead st (base ++ hs ++ [connHeader keep])
@@ -306,6 +367,18 @@ def sendFile (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (path : Bytes) 
             pure { status := st, sent := size, keep }
           else ranged
         else ranged
+
+/-- The request without its `Range` field. -/
+def noRange (req : Request) : Request :=
+  { req with headers := req.headers.filter (·.1 != b!"range") }
+
+/-- Send a file answer (`sendFileAs`). If a multipart answer's file changed while its parts were
+read, the whole file is answered (the request without `Range`); if that changes again, 500. -/
+def sendFile (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (path : Bytes) (size : Nat)
+    (mtime : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) : m Out :=
+  sendFileAs o cx c req req path size mtime eff err
+    (sendFileAs o cx c req (noRange req) path size mtime eff err
+      (sendErrorPage o cx c (req.method == b!"HEAD") 500))
 
 /-! ## Reverse proxy -/
 
@@ -341,26 +414,65 @@ def sendRelayOut (c : Link m) (d : ByteArray) : RelayOut → m Nat
       sendB c b
       pure b.length
 
-/-- Relay an upstream body: feed `piece` to `RelaySt.feed`, send what it says, and read the next
-piece (`upstreamTimeoutMs`) while the state is `waiting`. `(sent, complete)`. -/
-def relayLoop (up c : Link m) : Nat → RelaySt → ByteArray → Nat → m (Nat × Bool)
+/-- Send the chunk `RelaySt.feedChunked` says for the piece `d`, in one write: the size line, the
+data, CRLF (`chunkWire`), then the last chunk if the body ended (`fin`). The number of data bytes
+sent. -/
+def sendRelayChunk (c : Link m) (d : ByteArray) (out : RelayOut) (fin : Bool) : m Nat :=
+  match out with
+  | .prefix k =>
+    let k := min k d.size
+    if k > 0 then do
+      c.send (bytesOf (chunkHead k) ++ d.extract 0 k ++ bytesOf (crlf ++ (if fin then lastChunk else [])))
+      pure k
+    else if fin then do
+      sendB c lastChunk
+      pure k
+    else pure k
+  | .data b =>
+    let w := chunkWire b ++ (if fin then lastChunk else [])
+    if w.isEmpty then pure b.length
+    else do
+      sendB c w
+      pure b.length
+
+/-- Send what the client gets of the piece `d` in state `st`: `RelaySt.feed`'s bytes, or (re-chunked,
+`chunked`) those bytes as a chunk, then the last chunk if the body ends with this piece. -/
+def sendPiece (c : Link m) (chunked : Bool) (st : RelaySt) (d : ByteArray) : m Nat :=
+  if chunked then sendRelayChunk c d (st.feed d).2 (st.feed d).1.complete
+  else sendRelayOut c d (st.feed d).2
+
+/-- The upstream closed while the relay was in state `st`: a re-chunked body that this completes
+(`RelaySt.eofChunked`) gets its last chunk; the relay is complete as `RelaySt.close` says. -/
+def relayEof (c : Link m) (chunked : Bool) (st : RelaySt) (acc : Nat) : m (Nat × Bool) :=
+  if chunked && !st.eofChunked.2.isEmpty then do
+    sendB c st.eofChunked.2
+    pure (acc, st.close.complete)
+  else pure (acc, st.close.complete)
+
+/-- Relay an upstream body: feed `piece` to `RelaySt.feed`, send what it says (`sendPiece`: as one
+chunk when the client gets the body re-chunked, `chunked`), and read the next piece
+(`upstreamTimeoutMs`) while the state is `waiting`. When the upstream closes, the relay ends as
+`relayEof` says (a body delimited by the close is then complete). `(sent, complete)`. -/
+def relayLoop (up c : Link m) (chunked : Bool) : Nat → RelaySt → ByteArray → Nat → m (Nat × Bool)
   | fuel, st, piece, acc =>
     if !st.waiting then pure (acc, st.complete)
     else do
-      let r := st.feed piece
-      let n ← sendRelayOut c piece r.2
-      if !r.1.waiting then pure (acc + n, r.1.complete)
+      let n ← sendPiece c chunked st piece
+      if !(st.feed piece).1.waiting then pure (acc + n, (st.feed piece).1.complete)
       else match fuel with
         | 0 => pure (acc + n, false)
         | k + 1 => do
           match ← up.recv upstreamTimeoutMs with
-          | some (some d) => relayLoop up c k r.1 d (acc + n)
-          | _ => pure (acc + n, false)
+          | some (some d) => relayLoop up c chunked k (st.feed piece).1 d (acc + n)
+          | some none => relayEof c chunked (st.feed piece).1 (acc + n)
+          | none => pure (acc + n, false)
 
-/-- Relay the body (`relayMode`), starting with the bytes read after the head. Errors on either
-side end the relay (incomplete); the caller then closes both connections. -/
-def relayBody (cx : Ctx) (up c : Link m) (mode : RelayMode) (rest : ByteArray) : m (Nat × Bool) :=
-  tryCatch (relayLoop up c cx.fuel (RelaySt.start mode) rest 0) (fun _ => pure (0, false))
+/-- Relay the body (`relayMode`), starting with the bytes read after the head; re-chunked for the
+client when `chunked` (`chunkOut`). Errors on either side end the relay (incomplete); the caller
+then closes both connections. -/
+def relayBody (cx : Ctx) (up c : Link m) (mode : RelayMode) (rest : ByteArray) (chunked : Bool) :
+    m (Nat × Bool) :=
+  tryCatch (relayLoop up c chunked cx.fuel (RelaySt.start mode) rest 0) (fun _ => pure (0, false))
 
 /-- The upstream's final response head: interim (1xx) heads are relayed to the client as
 `interimWire` says (nothing to an HTTP/1.0 client) and skipped, at most `maxInterim` of them. -/
@@ -409,13 +521,15 @@ def proxyOn (o : Ops m) (cx : Ctx) (c us : Link m) (req : Request) (body : ByteA
     closeConn us
     sendErrorPage o cx c head (upstreamErrorCode e)
   | .ok (code, hs, fr, rest) => do
-    let keep := keepAfter ka req code fr.delimited
+    let chunked := chunkOut req.minor head fr
+    let keep := keepAfter ka req code (fr.delimited || chunked)
     let base ← tryCatch (baseHeadersNow o cx) (fun e => do closeConn us; throw e)
-    tryCatch (sendB c (renderHead code (clientFields base code hs fr adds keep)))
+    tryCatch (sendB c (renderHead code (relayFields base code hs fr adds keep chunked)))
       (fun e => do closeConn us; throw e)
-    let r ← relayBody cx us c (relayMode head fr) rest
+    let r ← relayBody cx us c (relayMode head fr) rest chunked
     closeConn us
-    pure { status := code, sent := r.1, keep := keepAfter ka req code (fr.delimited && r.2) }
+    pure { status := code, sent := r.1,
+           keep := keepAfter ka req code ((fr.delimited || chunked) && r.2) }
 
 /-- Proxy a request: `proxyPlan` decides (508 for a request that already went through this
 server, the `OPTIONS`/`Max-Forwards: 0` answer, or the fields to forward); then one connection

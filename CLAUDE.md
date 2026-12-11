@@ -34,7 +34,9 @@
   RFC 9110 §13.2.2 order, HTTP dates, 421, 205, 414), `SpecReqLine.lean` (request lines refused
   at once, 405 or 501 by method), `SpecConn.lean` (the connection loop, the proxy relay and the
   shell's inputs, R42), `SpecVhost.lean` (local address, nginx's server order, `Location`,
-  `parseVersion`), `SpecRouting.lean` (location choice equal to nginx's documented algorithm,
+  `parseVersion`), `SpecFeat.lean` (ranges and multipart answers, the HTTP/1.1 upstream and re-chunked relay,
+  dates and tag lists, nginx compatibility, `proxy_pass` URI confinement, `-t` warnings, R48–R54),
+  `SpecRouting.lean` (location choice equal to nginx's documented algorithm,
   regex locations over protected prefixes, user-file order, finite regex states; supporting
   `Proofs/RegexStates.lean`), `SpecShell.lean`/`SpecShellProxy.lean`/`SpecShellConn.lean` (the
   shell's own code over the model `ShellModel.lean`: whole connections, the proxy, file bytes;
@@ -119,4 +121,4 @@
 - The audit allows lean-zip's `bv_decide` axioms only for `gzip_roundtrip` (`BV_DECIDE_OK` in
   `scripts/gen_audit.py`).
 - `Except` gets `DecidableEq` via `deriving instance` at the top of `Spec.lean`.
-- `scripts/smoke.sh` has 235 checks; behaviour fixes get a live check or a `-t` refusal check.
+- `scripts/smoke.sh` has 252 checks; behaviour fixes get a live check or a `-t` refusal check.

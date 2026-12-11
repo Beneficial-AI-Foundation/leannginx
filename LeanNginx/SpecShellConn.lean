@@ -846,4 +846,155 @@ theorem sendFileRange_bytes (ch : Chan) (sc : Bytes) (sni : Option Bytes) (path 
       refine ⟨h1, ?_⟩
       rw [← hn, h2]; omega
 
+/-! ## Multipart answers: the parts are the file's bytes -/
+
+theorem run_readPieces (d : ByteArray) :
+    ∀ fuel left acc (w : World), S.files w.rfile = some d → w.rpos ≤ d.size → left < fuel →
+      ∃ r, run (readPieces ({ read := mRead S } : FileH M) fuel left acc) w =
+          (.ok r, { w with rpos := min (w.rpos + left) d.size }) ∧
+        r.data.toList = acc.data.toList ++ (d.data.toList.drop w.rpos).take left
+  | 0, left, acc, w, _, _, hl => absurd hl (Nat.not_lt_zero _)
+  | n + 1, left, acc, w, hd, hp, hl => by
+    unfold readPieces
+    by_cases h0 : left = 0
+    · rw [if_pos h0, run_pure]; subst h0
+      exact ⟨acc, by rw [Nat.add_zero, Nat.min_eq_left hp], by simp⟩
+    · rw [if_neg h0, run_bind]
+      dsimp only
+      rw [run_mRead S w d hd]
+      dsimp only
+      have hsz := @ByteArray.size_extract d w.rpos (w.rpos + min left 262144)
+      have hcl0 := ba_extract_toList d w.rpos (w.rpos + min left 262144)
+      generalize d.extract w.rpos (w.rpos + min left 262144) = c at hsz hcl0 ⊢
+      by_cases he : c.isEmpty = true
+      · rw [if_pos he, run_pure]
+        have h0' : c.size = 0 := by simpa [ByteArray.isEmpty] using he
+        have hge : d.size ≤ w.rpos := by omega
+        have hdrop : d.data.toList.drop w.rpos = [] := by
+          apply List.drop_eq_nil_of_le; simp; omega
+        have hmin : min (w.rpos + left) d.size = w.rpos + c.size := by omega
+        exact ⟨acc, by rw [hmin], by simp [hdrop]⟩
+      · rw [if_neg he]
+        have hcs : c.size ≤ left := by
+          rw [hsz]
+          have := Nat.min_le_left (w.rpos + min left 262144) d.size
+          have := Nat.min_le_left left 262144
+          omega
+        have hcs2 : w.rpos + c.size ≤ d.size := by
+          rw [hsz]; have := Nat.min_le_right (w.rpos + min left 262144) d.size; omega
+        have hne : c.size ≠ 0 := by
+          intro h; exact he (by simp [ByteArray.isEmpty, h])
+        have hle : ¬ c.size > left := by omega
+        rw [if_neg hle]
+        have hcl : c.data.toList = (d.data.toList.drop w.rpos).take c.size := by
+          rw [hcl0, List.extract_eq_drop_take, List.take_eq_take_iff]
+          simp only [List.length_drop, Array.length_toList, ByteArray.size_data]
+          rw [hsz]
+          have := Nat.min_le_left (w.rpos + min left 262144) d.size
+          have := Nat.min_le_right (w.rpos + min left 262144) d.size
+          omega
+        obtain ⟨r, hr, hrd⟩ := run_readPieces d n (left - c.size) (acc ++ c)
+          { w with rpos := w.rpos + c.size } hd hcs2 (by omega)
+        refine ⟨r, hr.trans ?_, ?_⟩
+        · show (Except.ok r, { w with rpos := min (w.rpos + c.size + (left - c.size)) d.size }) =
+            (Except.ok r, { w with rpos := min (w.rpos + left) d.size })
+          rw [show w.rpos + c.size + (left - c.size) = w.rpos + left by omega]
+        · have hsplit : (d.data.toList.drop w.rpos).take left =
+              (d.data.toList.drop w.rpos).take c.size ++
+                (d.data.toList.drop (w.rpos + c.size)).take (left - c.size) := by
+            rw [← List.drop_drop, ← List.take_add]; congr 1; omega
+          rw [hrd, hsplit, ba_append_toList, hcl]
+          simp
+
+/-- The bytes of the parts `ps` of a file whose bytes are `d`: for each `(first, last)`, bytes
+`first` to `last` (cut at the end of the file). -/
+def filePartsOf (d : ByteArray) (ps : List (Nat × Nat)) : List Bytes :=
+  ps.map fun p => (d.data.toList.drop p.1).take (p.2 + 1 - p.1)
+
+/-- `readFileRange` of an existing file returns exactly bytes `off` to `off + len` of it (cut at
+its end), and touches nothing on the network. -/
+theorem sat_readFileRange_bytes (path : String) (off len : Nat) (d : ByteArray)
+    (hd : S.files path = some d) :
+    Sat (readFileRange (mops S) path off len)
+      (fun r es => es = [] ∧ ∃ x, r = .ok x ∧ x.data.toList = (d.data.toList.drop off).take len) := by
+  intro w hw
+  have hdrop : d.data.toList.drop (min off d.size) = d.data.toList.drop off := by
+    by_cases h : off ≤ d.size
+    · rw [Nat.min_eq_left h]
+    · rw [Nat.min_eq_right (by omega), List.drop_eq_nil_of_le (by simp),
+        List.drop_eq_nil_of_le (by simp; omega)]
+  have hOpen : run ((mops S).openFile path) w =
+      (.ok ({ read := mRead S } : FileH M), { w with rfile := path, rpos := 0 }) := by
+    show run (mOpen S path) w = _
+    unfold mOpen; rw [run_mk]; simp only [hd]
+  have hSkip := run_skipFile S d (off + 1) off { w with rfile := path, rpos := 0 } hd (by simp) (by omega)
+  obtain ⟨r, hr, hrd⟩ := run_readPieces S d (len + 1) len .empty
+    { ({ w with rfile := path, rpos := 0 } : World) with
+      rpos := min (({ w with rfile := path, rpos := 0 } : World).rpos + off) d.size } hd
+    (Nat.min_le_right _ _) (by omega)
+  unfold readFileRange
+  rw [run_bind_of_ok _ _ _ _ _ hOpen, run_bind_of_ok _ _ _ _ _ hSkip, hr]
+  refine ⟨hw, [], by simp, rfl, r, rfl, ?_⟩
+  rw [hrd]
+  simp only [Nat.zero_add] at hdrop ⊢
+  simp [hdrop]
+
+/-- `readParts` of an existing file returns exactly the parts' bytes (`filePartsOf`). -/
+theorem sat_readParts_bytes (path : String) (d : ByteArray) (hd : S.files path = some d) :
+    ∀ ps, Sat (readParts (mops S) path ps)
+      (fun r es => es = [] ∧ r = .ok (filePartsOf d ps)) := by
+  intro ps
+  induction ps with
+  | nil => exact Sat.pure ⟨rfl, rfl⟩
+  | cons p ps ih =>
+    obtain ⟨a, b⟩ := p
+    unfold readParts
+    refine Sat.bind (sat_readFileRange_bytes S path _ _ d hd) (fun x es1 h1 => ?_)
+      (fun e es1 h1 => by obtain ⟨_, x, hx, _⟩ := h1; cases hx)
+    obtain ⟨rfl, x', hx, hxd⟩ := h1
+    cases hx
+    refine Sat.bind ih (fun ds es2 h2 => ?_) (fun e es2 h2 => by cases h2.2)
+    obtain ⟨rfl, hds⟩ := h2
+    cases hds
+    exact Sat.pure ⟨rfl, by simp [filePartsOf, hxd]⟩
+
+/-- **A multipart answer is built from the file's bytes.** `sendMultipart` (what the server runs
+for a `FilePlan.multipart`, R50) of a file whose bytes are `d`: either `multipartAnswer` of the
+parts' bytes of `d` (`filePartsOf`) gave a boundary number, the fields and the body, and the
+shell wrote exactly one response, `renderHead 206` of the base fields, those fields, the plan's
+fields and `Connection`, followed by the body unless the request is HEAD; or `multipartAnswer` of
+those bytes gave nothing (they do not have the parts' lengths: the file is shorter than its
+`stat` said) and the shell did what `whole` does. -/
+theorem sat_sendMultipart_bytes (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx)
+    (req : Request) (pathS : String) (base : List (Bytes × Bytes)) (mime : Bytes) (fsize : Nat)
+    (hs : List (Bytes × Bytes)) (ps : List (Nat × Nat)) (sendBody : Bool) (whole : M Out)
+    (W : Except IO.Error Out → List Ev → Prop) (hw : Sat whole W) (d : ByteArray)
+    (hd : S.files pathS = some d) :
+    Sat (sendMultipart (mops S) cx (mLink ch sc sni) req pathS base mime fsize hs ps sendBody whole)
+      (fun r es =>
+        (∃ seed k fs body, multipartAnswer seed mime fsize ps (filePartsOf d ps) = some (k, fs, body) ∧
+          es = [.send ch (bytesOf (renderHead 206 (base ++ fs ++ hs ++
+            [connHeader (keepAfter cx.http.keepaliveTimeout req 206 true)]) ++
+            (if sendBody then body else [])))]) ∨
+        (∃ seed, multipartAnswer seed mime fsize ps (filePartsOf d ps) = none ∧ W r es)) := by
+  unfold sendMultipart
+  refine Sat.bind (sat_readParts_bytes S pathS d hd ps) (fun datas es3 h3 => ?_)
+    (fun e es3 h3 => by cases h3.2)
+  obtain ⟨rfl, hdat⟩ := h3
+  cases hdat
+  refine Sat.bind (sat_boundarySeq S) (fun seed es4 h4 => ?_)
+    (fun e es4 h4 => by obtain ⟨_, k, hk⟩ := h4; cases hk)
+  obtain ⟨rfl, -⟩ := h4
+  split
+  · rename_i k fs mbody hma
+    refine Sat.bind (sat_setBoundarySeq S _) (fun _ es5 h5 => ?_) (fun e es5 h5 => by cases h5.2)
+    obtain ⟨rfl, -⟩ := h5
+    refine Sat.bind (sat_sendB ch sc sni _) (fun _ es6 h6 => ?_) (fun e es6 h6 => ?_)
+    · subst h6
+      exact Sat.pure (.inl ⟨seed, k, fs, mbody, hma, by simp⟩)
+    · subst h6
+      exact .inl ⟨seed, k, fs, mbody, hma, by simp⟩
+  · rename_i hma
+    exact Sat.mono hw (fun r es h => .inr ⟨seed, hma, by simpa using h⟩)
+
 end LeanNginx.Spec

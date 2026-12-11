@@ -57,13 +57,15 @@ theorem rfc850Year_range (yy : Nat) (h : yy < 100) : 1970 ≤ rfc850Year yy ∧ 
 
 /-! ## 2. Preconditions, step by step (RFC 9110 §13.2.2) -/
 
-/-- §13.2.2 steps 5 and 6. Step 5: a GET with `Range` and `If-Range` gets the range if `If-Range`
-holds and the range applies to the file, otherwise the whole file. Step 6: otherwise the method is
+/-- §13.2.2 steps 5 and 6. Step 5: a GET with `Range` and `If-Range` gets the range (or ranges,
+§14.6) if `If-Range` holds and the range applies to the file, otherwise the whole file. Step 6: otherwise the method is
 performed: the range if one applies, else the whole file. -/
 def rfcStep5 (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) : FileAnswer :=
   match rangeFor req size, header? req.headers b!"if-range" with
   | .part a b, some ir => if ifRangeHolds ir tag lm now then .part a b else .whole
   | .part a b, none => .part a b
+  | .multi ps, some ir => if ifRangeHolds ir tag lm now then .multi ps else .whole
+  | .multi ps, none => .multi ps
   | _, _ => .whole
 
 /-- §13.2.2 step 4: for GET or HEAD without `If-None-Match`, a valid `If-Modified-Since` is
@@ -139,7 +141,8 @@ theorem fileAnswer_rfc (req : Request) (size : Nat) (tag : Bytes) (lm now : Int)
 theorem fileResponse_status (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag : Bytes) :
     (fileResponse req mime size mtime now tag).status =
       match fileAnswer req size tag (lastModified mtime now) now with
-      | .whole => 200 | .part _ _ => 206 | .unsat => 416 | .notModified => 304 | .failed => 412 := by
+      | .whole => 200 | .part _ _ => 206 | .multi _ => 206 | .unsat => 416 | .notModified => 304
+      | .failed => 412 := by
   unfold fileResponse
   simp only
   cases fileAnswer req size tag (lastModified mtime now) now <;> rfl

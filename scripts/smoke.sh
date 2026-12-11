@@ -46,6 +46,8 @@ http {
     location /files/ { autoindex on; }
     location /img { alias $(pwd)/html/files/; }
     location /api/ { proxy_pass http://127.0.0.1:$UP/; }
+    location /apix { proxy_pass http://127.0.0.1:$UP/; }
+    location = /r302 { return 302 /; }
     location = /health { default_type text/plain; return 200 "ok\n"; }
     location = /gone { return 410; }
     location ~* \.(gif|jpe?g)$ { return 200 "regex\n"; }
@@ -224,7 +226,7 @@ check "accept proxy URI in prefix" 0 "$(printf 'http{server{listen 127.0.0.1:%d;
 check "access log"         1 "$(grep -c '"GET /files/hello.txt HTTP/1.1" 200 21' "$TMP/access.log" | awk '{print ($1>0)}')"
 # spec-review fixes (2026-11-29)
 check "204 has no body"    "204 200" "$(printf 'GET /nocontent HTTP/1.1\r\nHost: localhost\r\n\r\nGET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | grep '^HTTP/1.1' | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//')"
-check "416 is framed"      "0" "$(curl -s --max-time 3 -D - -o /dev/null -r 99999999- $B/files/hello.txt | tr -d '\r' | grep -i '^content-length:' | cut -d' ' -f2)"
+check "416 is framed"      "ok" "$(H=$(curl -s --max-time 3 -D - -o /dev/null -r 99999999- $B/files/hello.txt | tr -d '\r' | grep -i '^content-length:' | cut -d' ' -f2); N=$(curl -s --max-time 3 -o /dev/null -w '%{size_download}' -r 99999999- $B/files/hello.txt); [ "$H" = "$N" ] && echo ok)"
 check "server_name not Host" "localhost" "$(curl -s -H 'Host: evil.example' $B/sn)"
 check "regex alt anchors"  "alt" "$(curl -s $B/x/file.bak)"
 check "longest wildcard"   "deep" "$(curl -s -H 'Host: x.a.vhost.test' $B/)"
@@ -236,7 +238,7 @@ printf 'http { server { listen 127.0.0.1:%s; location ~ \\bfoo { return 200; } }
 check "reject unknown regex escape" "1" "$("$BIN" -t -c "$TMP/bad3.conf" >/dev/null 2>&1; echo $?)"
 # Main.lean decisions moved into the pure layer (serveRequest, frame, proxy heads), 2026-11-30
 check "proxy chunked decoded"  "hello chunked" "$(curl -s $B/up2/chunked)"
-check "proxy chunked: no TE"   0 "$(curl -s -D - -o /dev/null $B/up2/chunked | grep -ci '^transfer-encoding')"
+check "proxy chunked: re-chunked" 1 "$(curl -s -D - -o /dev/null $B/up2/chunked | grep -ci '^transfer-encoding: chunked')"
 check "proxy 1xx then final"   "200 ok" "$(curl -s -w '%{http_code} ' -o "$TMP/o" $B/up2/interim; cat "$TMP/o")"
 check "proxy conflicting CL"   502 "$(code $B/up2/dupcl)"
 check "proxy relays CL bytes"  "abc" "$(printf 'GET /up2/extra HTTP/1.0\r\nHost: a\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d')"
@@ -261,6 +263,28 @@ check "Host bad port 400"      400 "$(code -H 'Host: example.com:notaport' $B/)"
 check "Host bad brackets 400"  "400 400 400" "$(code -H 'Host: [foo]bar' $B/) $(code -H 'Host: [::1' $B/) $(code -H 'Host: []' $B/)"
 check "Host ok forms 200"      "200 200 200" "$(code -H 'Host: a.example:8080' $B/) $(code -H 'Host: a.example.' $B/) $(code -H 'Host: [::1]:80' $B/)"
 check "accept absolute_redirect" 0 "$(printf 'http{absolute_redirect off;server_name_in_redirect on;server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?)"
+# feat stream (R48-R54): ranges, multipart, nginx compatibility, proxy URI part, -t warnings
+check "Range unit any case"    "from" "$(curl -s -H 'Range: Bytes=6-9' $B/files/hello.txt)"
+check "Range with spaces"      "from" "$(curl -s -H 'Range: bytes= 6-9' $B/files/hello.txt)"
+check "multipart ranges 206"   "206 multipart/byteranges" "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -H 'Range: bytes=0-1,6-9' $B/files/hello.txt | cut -d';' -f1)"
+check "multipart parts"        "2 1" "$(curl -s -H 'Range: bytes=0-1,6-9' $B/files/hello.txt | tr -d '\r' | grep -c '^Content-Range: bytes') $(curl -s -H 'Range: bytes=0-1,6-9' $B/files/hello.txt | tr -d '\r' | grep -c -- '--00000000000000000[0-9]*--$')"
+check "overlapping ranges: whole file" 200 "$(code -H 'Range: bytes=0-20,0-20' $B/files/hello.txt)"
+check "fragment dropped"       "hello from leannginx" "$(printf 'GET /files/hello.txt#frag HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' | nc -w 2 127.0.0.1 $PORT | tail -1)"
+check "302 reason phrase"      "Moved Temporarily" "$(curl -s -D - -o /dev/null $B/r302 | head -1 | tr -d '\r' | cut -d' ' -f3-)"
+check "416 page with Content-Range" "416 1" "$(code -r 999- $B/files/hello.txt) $(curl -s -D - -o /dev/null -r 999- $B/files/hello.txt | grep -ci '^content-range: bytes \*/')"
+check "-t warns: keepalive_requests" 1 "$(printf 'http{keepalive_requests 10;server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" 2>&1 | grep -c 'keepalive_requests.*no effect')"
+check "-t warns: ssl_protocols" 1 "$(printf 'http{ssl_protocols TLSv1.3;server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" 2>&1 | grep -c 'ssl_protocols.*no effect')"
+check "-t refuses named location" 1 "$(printf 'http{server{listen 127.0.0.1:%d;location @x {return 200;}}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
+check "-t refuses nested location" 1 "$(printf 'http{server{listen 127.0.0.1:%d;location /a/ {location /a/b {}}}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
+check "-t refuses regex server_name" 1 "$(printf 'http{server{listen 127.0.0.1:%d;server_name ~^w+$;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
+check "-t refuses error_page =code" 1 "$(printf 'http{server{listen 127.0.0.1:%d;error_page 404 =200 /x;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
+check "-t refuses limit_req_zone" 1 "$(printf 'http{limit_req_zone $binary_remote_addr zone=z:1m rate=1r/s;server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
+check "proxy URI part: off-by-slash refused" 400 "$(code --path-as-is $B/apix../admin)"
+check "proxy URI part: normal path"  "from upstream" "$(curl -s $B/apix/u.txt)"
+check "chunked upstream re-chunked" 1 "$(curl -s -D - -o /dev/null $B/api/chunked | grep -ci '^transfer-encoding: chunked')"
+check "cut-short chunked upstream: incomplete" 18 "$(curl -s -o /dev/null $B/api/badchunk; echo $?)"
+
+
 # second review fixes (2026-11-30): config lexer, request parsing, regex, gzip, ranges, auth
 check "quoted regex escape"    "re 404" "$(curl -s $B/re/42) $(code $B/re/d)"
 check "regex \$ before final LF" "admin" "$(curl -s "$B/admin%0A")"
@@ -269,7 +293,7 @@ check "POSIX class"            "posix 404" "$(curl -s $B/px/123) $(code $B/px/12
 check "request_uri origin form" "/ru?x" "$(printf 'GET http://127.0.0.1/ru?x HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d' | tr -d '\r\n')"
 check "duplicate Authorization" 400 "$(raw 'GET / HTTP/1.1\r\nHost: a\r\nAuthorization: Basic eDp5\r\nAuthorization: Basic eTp6\r\n\r\n')"
 check "gzip;q=0 refuses gzip"  "" "$(curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip;q=0, *' $B/gz/page.html | grep -i content-encoding)"
-check "invalid range ignored"  200 "$(code -H 'Range: bytes=20-10' $B/files/hello.txt)"
+check "invalid range 416 (as nginx)" 416 "$(code -H 'Range: bytes=20-10' $B/files/hello.txt)"
 check "crypt rounds=1000 ok"   "from upstream" "$(curl -s -u 'r1000:the minimum number is still observed' $B/private/u.txt)"
 check "crypt rounds=10 refused" 401 "$(code -u 'r10:the minimum number is still observed' $B/private/u.txt)"
 check "reject duplicate location" 1 "$(rejconf 'location /a { } location /a { auth_basic x; }')"
@@ -358,7 +382,7 @@ check "upstream extra bytes dropped" "200 410" "$(printf "GET /up2/extra HTTP/1.
 check "upstream short CL closes" "200" "$(printf "GET /up2/short HTTP/1.1\r\nHost: a\r\n\r\n${SMUG}" | st)"
 check "upstream bad chunk closes" "200" "$(printf "GET /up2/badchunk HTTP/1.1\r\nHost: a\r\n\r\n${SMUG}" | st)"
 check "upstream bad chunk: data before" "hello" "$(curl -s $B/up2/badchunk)"
-check "upstream chunked: tail not relayed" "hello" "$(printf 'GET /up2/chunktail HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d')"
+check "upstream chunked: tail not relayed" "hello" "$(curl -s $B/up2/chunktail)"
 # conditional requests, 421, small fixes (RFC 9110 §5.6.7, §7.4, §8.8.2.1, §13, §14.2, §15.3.6; RFC 9112 §3)
 check "If-Match mismatch 412"  412 "$(code -H 'If-Match: "nope"' $B/files/hello.txt)"
 check "If-Match ETag 200"      200 "$(code -H "If-Match: $ET" $B/files/hello.txt)"

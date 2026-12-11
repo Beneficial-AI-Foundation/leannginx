@@ -18,11 +18,11 @@ open LeanNginx LeanNginx.Proofs
 
 /-- **The request is what the head says.** For an accepted request, the head's first line is
 exactly `method SP target SP version` (split at single spaces), the version reads as `r.minor`,
-the target parses to `r.path`/`r.query`, and `r.headers` is exactly the remaining lines parsed one
+the target (without its fragment, `dropFragment`) parses to `r.path`/`r.query`, and `r.headers` is exactly the remaining lines parsed one
 by one as `name: value` fields, in order: nothing is dropped, merged or invented. -/
 theorem parseRequest_head_lines (head : Bytes) (r : Request) (h : parseRequest head = .ok r) :
     ∃ line rest v thost, headLines head = line :: rest ∧
-      splitOnByte 32 line = [r.method, r.target, v] ∧
+      (∃ t, splitOnByte 32 line = [r.method, t, v] ∧ r.target = dropFragment t) ∧
       parseVersion v = .ok r.minor ∧ parseTarget r.target = .ok (thost, r.path, r.query) ∧
       rest.mapM parseField = some r.headers := by
   obtain ⟨line, rest, v, thost, hl, hs, _, hv, ht, hf, _⟩ := parseRequest_shape head r h
@@ -280,31 +280,9 @@ theorem vector_try_files_code :
 
 /-! ## 6. Ranges (RFC 9110 §14) -/
 
-/-- **`bytes=first-last` as RFC 9110 §14.1.2 says.** A range whose last position is before its
-first is invalid and ignored (the whole file, 200); a first position at or past the end is
-unsatisfiable (416); otherwise the range is `first` to `last`, cut at the end of the file. -/
-theorem resolveRange_first_last_spec (size : Nat) (a b : Bytes) (s e : Nat)
-    (ha : parseNat? a = some s) (hb : parseNat? b = some e) :
-    resolveRange size (b!"bytes=" ++ a ++ 45 :: b) =
-      if e < s then .full else if size ≤ s then .unsat else .part s (min e (size - 1)) :=
-  resolveRange_first_last size a b s e ha hb
-
-/-- Conformance: an in-file `first-last` range is served as asked, cut at the end of the file. -/
-theorem resolveRange_conform (size : Nat) (a b : Bytes) (s e : Nat)
-    (ha : parseNat? a = some s) (hb : parseNat? b = some e) (hs : s < size) (hse : s ≤ e) :
-    resolveRange size (b!"bytes=" ++ a ++ 45 :: b) = .part s (min e (size - 1)) := by
-  rw [resolveRange_first_last size a b s e ha hb]
-  have h1 : ¬ e < s := by omega
-  have h2 : ¬ size ≤ s := by omega
-  simp [h1, h2]
-
-/-- `bytes=2000-1000` is invalid (ignored, 200), not unsatisfiable, also past the end. -/
-theorem vector_range_invalid :
-    resolveRange 1000 b!"bytes=2000-1000" = .full ∧
-    resolveRange 1000 b!"bytes=500-100" = .full ∧
-    resolveRange 1000 b!"bytes=2000-3000" = .unsat ∧
-    resolveRange 1000 b!"bytes=999-999" = .part 999 999 := by
-  decide +kernel
+-- `bytes=first-last`, its conformance and the invalid-range vectors are in `SpecFeat.lean`
+-- (`resolveRange_first_last_spec`, `resolveRange_conform`, `vector_range_invalid`): an invalid
+-- range set is now answered 416, as nginx does (RFC 9110 §14.2 allows ignoring or rejecting it).
 
 /-! ## 7. gzip negotiation (RFC 9110 §12.5.3) -/
 
@@ -418,40 +396,78 @@ theorem vector_mime :
 
 /-- **Every 200/206 file response describes the file.** It carries `Content-Type` (the MIME type
 given), `Last-Modified` (the file's, or the response time if that is earlier) and the `ETag` the
-answer was given. -/
+answer was given; a multipart answer carries the last two, and the type in every part
+(`multipartAnswer_spec`). -/
 theorem fileResponse_content_headers (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int)
     (tag : Bytes)
     (hs : (fileResponse req mime size mtime now tag).status = 200 ∨
       (fileResponse req mime size mtime now tag).status = 206) :
-    (b!"Content-Type", mime) ∈ (fileResponse req mime size mtime now tag).headers ∧
+    ((fileResponse req mime size mtime now tag).parts = [] →
+      (b!"Content-Type", mime) ∈ (fileResponse req mime size mtime now tag).headers) ∧
     (b!"Last-Modified", httpDate (lastModified mtime now)) ∈
       (fileResponse req mime size mtime now tag).headers ∧
     (b!"ETag", tag) ∈ (fileResponse req mime size mtime now tag).headers := by
   unfold fileResponse at *
   simp only at *
-  revert hs
+  have hm := fileAnswer_multi_bounds req size tag (lastModified mtime now) now
+  revert hs hm
   generalize fileAnswer req size tag (lastModified mtime now) now = fa
-  intro hs
-  cases fa <;> simp [rangeResponse] at hs ⊢
+  intro hs hm
+  cases fa with
+  | multi ps =>
+    have := (hm ps rfl).2.1
+    refine ⟨fun hp => ?_, by simp [rangeResponse]⟩
+    simp only [rangeResponse] at hp
+    subst hp; simp at this
+  | _ => simp [rangeResponse] at hs ⊢
 
 /-- **A 206 says which bytes it carries.** Its body is bytes `a` to `b` of the file
 (`a ≤ b < size`) and its `Content-Range` is `bytes a-b/size`. -/
 theorem fileResponse_partial (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int)
-    (tag : Bytes) (hs : (fileResponse req mime size mtime now tag).status = 206) :
+    (tag : Bytes) (hs : (fileResponse req mime size mtime now tag).status = 206)
+    (hp : (fileResponse req mime size mtime now tag).parts = []) :
     ∃ a b, a ≤ b ∧ b < size ∧ (fileResponse req mime size mtime now tag).body = some (a, b + 1 - a) ∧
       (b!"Content-Range", b!"bytes " ++ decDigits a ++ [45] ++ decDigits b ++ [47] ++ decDigits size) ∈
         (fileResponse req mime size mtime now tag).headers := by
   unfold fileResponse at *
   simp only at *
   have hb := fileAnswer_part_bounds req size tag (lastModified mtime now) now
-  revert hs hb
+  have hm := fileAnswer_multi_bounds req size tag (lastModified mtime now) now
+  revert hs hp hb hm
   generalize fileAnswer req size tag (lastModified mtime now) now = fa
-  intro hs hb
+  intro hs hp hb hm
   cases fa with
   | part a b =>
     obtain ⟨h1, h2⟩ := hb a b rfl
     exact ⟨a, b, h1, h2, rfl, by simp [rangeResponse]⟩
+  | multi ps =>
+    have := (hm ps rfl).2.1
+    simp only [rangeResponse] at hp
+    subst hp; simp at this
   | _ => simp [rangeResponse] at hs
+
+/-- **A multipart answer lists parts inside the file.** A file response with parts (RFC 9110
+§14.6) is a 206 without a single body range, and its parts are at least two, each inside the file,
+together no longer than the file or `maxMultipart`. -/
+theorem fileResponse_multi (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int)
+    (tag : Bytes) (hp : (fileResponse req mime size mtime now tag).parts ≠ []) :
+    (fileResponse req mime size mtime now tag).status = 206 ∧
+    (fileResponse req mime size mtime now tag).body = none ∧
+    (∀ p ∈ (fileResponse req mime size mtime now tag).parts, p.1 ≤ p.2 ∧ p.2 < size) ∧
+    2 ≤ (fileResponse req mime size mtime now tag).parts.length ∧
+    partsLen (fileResponse req mime size mtime now tag).parts ≤ size ∧
+    partsLen (fileResponse req mime size mtime now tag).parts ≤ maxMultipart := by
+  unfold fileResponse at *
+  simp only at *
+  have hb := fileAnswer_multi_bounds req size tag (lastModified mtime now) now
+  revert hp hb
+  generalize fileAnswer req size tag (lastModified mtime now) now = fa
+  intro hp hb
+  cases fa with
+  | multi ps =>
+    obtain ⟨h1, h2, h3, h4⟩ := hb ps rfl
+    exact ⟨rfl, rfl, h1, h2, h3, h4⟩
+  | _ => simp [rangeResponse] at hp
 
 /-- **ETags are plain.** An `ETag` is `"`, lower-case hex digits and `-` only: nothing a client or
 cache could misparse, and no file name in it. -/

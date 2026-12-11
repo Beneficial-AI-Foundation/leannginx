@@ -152,15 +152,80 @@ theorem cleanName_safe (n : Bytes) : ∀ c ∈ cleanName n, c ≠ 0 ∧ c ≠ 10
 
 /-! ## Ranges -/
 
+theorem sel_bounds (size : Nat) (s : ByteSpec) (a b : Nat) (h : s.sel size = some (a, b)) :
+    a ≤ b ∧ b < size := by
+  cases s with
+  | span f l =>
+    simp only [ByteSpec.sel] at h
+    split at h
+    · rename_i hc
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+      simp only [Option.some.injEq, Prod.mk.injEq] at h; omega
+    · cases h
+  | tail f =>
+    simp only [ByteSpec.sel] at h
+    split at h
+    · simp only [Option.some.injEq, Prod.mk.injEq] at h; omega
+    · cases h
+  | suffix n =>
+    simp only [ByteSpec.sel] at h
+    split at h
+    · cases h
+    · rename_i hz
+      simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hz
+      simp only [Option.some.injEq, Prod.mk.injEq] at h; omega
+
+theorem mem_sel (size : Nat) (ss : List ByteSpec) (p : Nat × Nat)
+    (h : p ∈ ss.filterMap (·.sel size)) : p.1 ≤ p.2 ∧ p.2 < size := by
+  obtain ⟨s, -, hs⟩ := List.mem_filterMap.mp h
+  exact sel_bounds size s p.1 p.2 hs
+
+/-- The parts a range answer carries lie inside the file; a multipart answer has at least two,
+and together they are not longer than the file or `maxMultipart`. -/
+theorem rangeOfParts_bounds (size : Nat) (ps : List (Nat × Nat))
+    (hp : ∀ p ∈ ps, p.1 ≤ p.2 ∧ p.2 < size) :
+    (∀ a b, rangeOfParts size ps = .part a b → a ≤ b ∧ b < size) ∧
+    (∀ qs, rangeOfParts size ps = .multi qs →
+      qs = ps ∧ 2 ≤ qs.length ∧ partsLen qs ≤ size ∧ partsLen qs ≤ maxMultipart) := by
+  match ps with
+  | [] => simp [rangeOfParts]
+  | [p] =>
+    refine ⟨fun a b h => ?_, fun qs h => by simp [rangeOfParts] at h⟩
+    simp only [rangeOfParts, RangeRes.part.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact hp p (by simp)
+  | p :: q :: rest =>
+    constructor
+    · intro a b h
+      simp only [rangeOfParts] at h
+      split at h <;> cases h
+    · intro qs h
+      simp only [rangeOfParts] at h
+      split at h
+      · cases h
+      · rename_i hc
+        simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_lt] at hc
+        cases h
+        exact ⟨rfl, by simp, hc.1, hc.2⟩
+
+theorem resolveRange_parts (size : Nat) (spec : Bytes) :
+    (∀ a b, resolveRange size spec = .part a b → a ≤ b ∧ b < size) ∧
+    (∀ qs, resolveRange size spec = .multi qs →
+      (∀ p ∈ qs, p.1 ≤ p.2 ∧ p.2 < size) ∧ 2 ≤ qs.length ∧ partsLen qs ≤ size ∧
+        partsLen qs ≤ maxMultipart) := by
+  unfold resolveRange
+  split
+  · simp
+  · simp
+  · rename_i ss _
+    have hb := rangeOfParts_bounds size _ (mem_sel size ss)
+    refine ⟨hb.1, fun qs h => ?_⟩
+    obtain ⟨rfl, h2, h3, h4⟩ := hb.2 qs h
+    exact ⟨mem_sel size ss, h2, h3, h4⟩
+
 theorem resolveRange_bounds (size : Nat) (spec : Bytes) (a b : Nat)
-    (h : resolveRange size spec = .part a b) : a ≤ b ∧ b < size := by
-  unfold resolveRange at h
-  repeat' (first | split at h | (cases h; done))
-  all_goals (cases h)
-  all_goals first
-    | omega
-    | (rename_i hz; simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hz; omega)
-    | (simp_all; omega)
+    (h : resolveRange size spec = .part a b) : a ≤ b ∧ b < size :=
+  (resolveRange_parts size spec).1 a b h
 
 theorem rangeFor_bounds (req : Request) (size : Nat) (a b : Nat)
     (h : rangeFor req size = .part a b) : a ≤ b ∧ b < size := by
@@ -187,7 +252,49 @@ theorem fileAnswer_part (req : Request) (size : Nat) (tag : Bytes) (lm now : Int
           · cases h; exact hrr
           · cases h
         · cases h; exact hrr
+      · split at h
+        · split at h <;> cases h
+        · cases h
       · cases h
+
+theorem fileAnswer_multi (req : Request) (size : Nat) (tag : Bytes) (lm now : Int)
+    (ps : List (Nat × Nat)) (h : fileAnswer req size tag lm now = .multi ps) :
+    rangeFor req size = .multi ps := by
+  unfold fileAnswer at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases h
+    · split at h
+      · split at h
+        · split at h <;> cases h
+        · cases h
+      · rename_i hrr
+        split at h
+        · split at h
+          · cases h; exact hrr
+          · cases h
+        · cases h; exact hrr
+      · cases h
+
+theorem rangeFor_multi (req : Request) (size : Nat) (ps : List (Nat × Nat))
+    (h : rangeFor req size = .multi ps) : ∃ spec, resolveRange size spec = .multi ps := by
+  unfold rangeFor at h
+  split at h
+  · split at h
+    · exact ⟨_, h⟩
+    · cases h
+  · cases h
+
+/-- The parts of a multipart answer lie inside the file: at least two, together not longer than
+the file or `maxMultipart`. -/
+theorem fileAnswer_multi_bounds (req : Request) (size : Nat) (tag : Bytes) (lm now : Int)
+    (ps : List (Nat × Nat)) (h : fileAnswer req size tag lm now = .multi ps) :
+    (∀ p ∈ ps, p.1 ≤ p.2 ∧ p.2 < size) ∧ 2 ≤ ps.length ∧ partsLen ps ≤ size ∧
+      partsLen ps ≤ maxMultipart := by
+  obtain ⟨spec, hs⟩ := rangeFor_multi req size ps (fileAnswer_multi req size tag lm now ps h)
+  exact (resolveRange_parts size spec).2 ps hs
 
 theorem fileAnswer_part_bounds (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) (a b : Nat)
     (h : fileAnswer req size tag lm now = .part a b) : a ≤ b ∧ b < size :=

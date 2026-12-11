@@ -86,6 +86,8 @@ structure World where
   rfile : String := ""
   rpos : Nat := 0
   nup : Nat := 0
+  /-- The multipart boundary counter (any number). -/
+  bseq : Nat := 1
   tr : List Ev := []
 
 /-- The bytes of each file and the entries of each directory. -/
@@ -283,6 +285,8 @@ def mops (S : Snap) : Ops M where
   logLine _ := Pure.pure ()
   warn _ := Pure.pure ()
   connect := mConnect
+  boundarySeq := mGet (·.bseq)
+  setBoundarySeq k := mk fun w => (.ok (), { w with bseq := k })
 
 /-- The TLS handshake: its outcome; a TLS connection is channel `.tls`. -/
 def mAccept : M (Accepted M) := mk fun w =>

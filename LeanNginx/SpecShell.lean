@@ -768,14 +768,111 @@ theorem sat_gzipFile (p : String) (size : Nat) (mtime : Int) (level : Nat) :
 theorem sat_readWhole (p : String) (size : Nat) (mtime : Int) :
     Sat ((mops S).readWhole p size mtime) (fun _ es => es = []) := sat_whole S p
 
-/-- A file answer: one head that is `HeadOk`, then the file's bytes; the connection stays open
-only if that head said so. -/
-theorem sat_sendFile (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx) (req : Request)
-    (path : Bytes) (size : Nat) (mtime : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) :
-    Sat (sendFile (mops S) cx (mLink ch sc sni) req path size mtime eff err)
+theorem sat_readPieces (h : FileH M) (hr : ∀ n, Sat (h.read n) (fun _ es => es = [])) :
+    ∀ fuel left acc, Sat (readPieces h fuel left acc) (fun _ es => es = []) := by
+  intro fuel
+  induction fuel with
+  | zero => intro left acc; exact Sat.pure rfl
+  | succ n ih =>
+    intro left acc
+    unfold readPieces
+    split
+    · exact Sat.pure rfl
+    · refine Sat.bind (hr _) (fun c es1 h1 => ?_) (fun e es1 h1 => by simpa using h1)
+      subst h1
+      split
+      · exact Sat.pure rfl
+      · exact Sat.mono (ih _ _) (fun r es h => by simpa using h)
+
+theorem sat_readFileRange (path : String) (off len : Nat) :
+    Sat (readFileRange (mops S) path off len) (fun _ es => es = []) := by
+  unfold readFileRange
+  refine Sat.bind (sat_openFile S path) (fun h es1 h1 => ?_) (fun e es1 h1 => h1.1)
+  obtain ⟨rfl, hh⟩ := h1
+  cases hh h rfl
+  refine Sat.bind (sat_skipFile _ (sat_mRead S) _ _) (fun _ es2 h2 => ?_) (fun e es2 h2 => by simpa using h2)
+  subst h2
+  exact Sat.mono (sat_readPieces _ (sat_mRead S) _ _ _) (fun r es h => by simpa using h)
+
+theorem sat_readParts (path : String) :
+    ∀ ps, Sat (readParts (mops S) path ps) (fun _ es => es = []) := by
+  intro ps
+  induction ps with
+  | nil => exact Sat.pure rfl
+  | cons p ps ih =>
+    unfold readParts
+    refine Sat.bind (sat_readFileRange S path _ _) (fun d es1 h1 => ?_) (fun e es1 h1 => h1)
+    subst h1
+    refine Sat.bind ih (fun ds es2 h2 => ?_) (fun e es2 h2 => by simpa using h2)
+    subst h2
+    exact Sat.pure rfl
+
+theorem sat_boundarySeq : Sat (mops S).boundarySeq (fun r es => es = [] ∧ ∃ k, r = .ok k) := by
+  intro w hw
+  exact ⟨hw, [], (List.append_nil _).symm, rfl, _, rfl⟩
+
+theorem sat_setBoundarySeq (k : Nat) :
+    Sat ((mops S).setBoundarySeq k) (fun r es => es = [] ∧ r = .ok ()) := by
+  intro w hw
+  exact ⟨hw, [], (List.append_nil _).symm, rfl, rfl⟩
+
+/-- A multipart answer: one `HeadOk` head (the base fields, the multipart fields, the plan's, and
+`Connection`) with its body in one write, or what `whole` does. -/
+theorem sat_sendMultipart (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx)
+    (req : Request) (pathS : String) (base : List (Bytes × Bytes)) (mime : Bytes) (fsize : Nat)
+    (hs : List (Bytes × Bytes)) (ps : List (Nat × Nat)) (sendBody : Bool) (whole : M Out) (now : Int)
+    (hb : ∀ x ∈ baseHeaders cx.http.serverTokens (httpDate now), x ∈ base)
+    (hw : Sat whole (fun r es => Sends ch es ∧
+        Answered ch req.minor (cx.http.keepaliveTimeout != 0 && req.keepAlive) (KeepOK r) es)) :
+    Sat (sendMultipart (mops S) cx (mLink ch sc sni) req pathS base mime fsize hs ps sendBody whole)
       (fun r es => Sends ch es ∧
         Answered ch req.minor (cx.http.keepaliveTimeout != 0 && req.keepAlive) (KeepOK r) es) := by
-  unfold sendFile
+  unfold sendMultipart
+  refine Sat.bind (sat_readParts S pathS ps) (fun datas es3 h3 => ?_)
+    (fun e es3 h3 => by
+      subst h3
+      exact ⟨sends_nil ch, sends_noIn (sends_nil ch), [], interims_nil _, .inl ⟨rfl, fun o ho => by cases ho⟩⟩)
+  subst h3
+  refine Sat.bind (sat_boundarySeq S) (fun seed es4 h4 => ?_)
+    (fun e es4 h4 => by obtain ⟨_, k, hk⟩ := h4; cases hk)
+  obtain ⟨rfl, -⟩ := h4
+  split
+  · rename_i k fs mbody hma
+    refine Sat.bind (sat_setBoundarySeq S _) (fun _ es5 h5 => ?_) (fun e es5 h5 => by cases h5.2)
+    obtain ⟨rfl, -⟩ := h5
+    have hh : HeadOk (cx.http.keepaliveTimeout != 0 && req.keepAlive)
+        (base ++ fs ++ hs ++ [connHeader (keepAfter cx.http.keepaliveTimeout req 206 true)])
+        (keepAfter cx.http.keepaliveTimeout req 206 true) :=
+      ⟨⟨now, by simp only [List.mem_append]; exact .inl (.inl (.inl (hb _ (by simp [baseHeaders]))))⟩,
+        ⟨serverName cx.http.serverTokens, by
+          simp only [List.mem_append]; exact .inl (.inl (.inl (hb _ (by simp [baseHeaders]))))⟩,
+        by simp, keepAfter_canKeep⟩
+    refine Sat.bind (sat_sendB ch sc sni _) (fun _ es6 h6 => ?_) (fun e es6 h6 => ?_)
+    · subst h6
+      refine Sat.pure ⟨by simpa using sends_one ch _, ?_⟩
+      have := answered_head (minor := req.minor) (code := 206) (b := if sendBody then mbody else []) hh
+        (keepOK := KeepOK (.ok { status := 206, sent := (if sendBody then mbody.length else 0), keep := keepAfter cx.http.keepaliveTimeout req 206 true }))
+        (fun o ho hk => by cases ho; exact hk) (sends_nil ch)
+      simpa using this
+    · subst h6
+      refine ⟨by simpa using sends_one ch _, ?_⟩
+      have := answered_head (minor := req.minor) (code := 206) (b := if sendBody then mbody else []) hh
+        (keepOK := KeepOK (.error e)) (fun o ho hk => by cases ho) (sends_nil ch)
+      simpa using this
+  · exact Sat.mono hw (fun r es h => by simpa using h)
+
+/-- A file answer for the plan of `preq`: one head that is `HeadOk`, then the file's bytes (or
+what `whole` does, for a multipart answer whose file changed); the connection stays open only if
+that head said so. -/
+theorem sat_sendFileAs (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx) (req preq : Request)
+    (path : Bytes) (size : Nat) (mtime : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes)))
+    (whole : M Out)
+    (hw : Sat whole (fun r es => Sends ch es ∧
+        Answered ch req.minor (cx.http.keepaliveTimeout != 0 && req.keepAlive) (KeepOK r) es)) :
+    Sat (sendFileAs (mops S) cx (mLink ch sc sni) req preq path size mtime eff err whole)
+      (fun r es => Sends ch es ∧
+        Answered ch req.minor (cx.http.keepaliveTimeout != 0 && req.keepAlive) (KeepOK r) es) := by
+  unfold sendFileAs
   dsimp only
   split
   · exact Sat.mono (sat_sendErrorPage_ch S ch sc sni cx _ 500 req.minor _) (fun r es h => ⟨h.1, h.2.1⟩)
@@ -824,6 +921,12 @@ theorem sat_sendFile (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.C
         have := answered_head (minor := req.minor) (code := 200) (b := []) hh
           (keepOK := KeepOK (.error e)) (fun o ho hk => by cases ho) (sends_nil ch)
         simpa using this
+    · rename_i code ex hplan
+      exact Sat.mono (sat_sendSimple_ch S ch sc sni cx _ _ code _ _ ex req.minor _ keepAfter_canKeep)
+        (fun r es h => ⟨h.1, h.2.1⟩)
+    · rename_i mime fsize hs ps sendBody hplan
+      exact sat_sendMultipart S ch sc sni cx req pathS _ mime fsize hs ps sendBody whole now
+        (fun x hx => hx) hw
     · rename_i st hs body hplan
       have hh : ∀ c, HeadOk (cx.http.keepaliveTimeout != 0 && req.keepAlive)
           (baseHeaders cx.http.serverTokens (httpDate now) ++ hs ++
@@ -893,5 +996,17 @@ theorem sat_sendFile (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.C
               rw [bytesOf_append_ba]; exact this
           · exact Sat.mono hranged (fun r es h => by simpa using h)
         · exact hranged
+
+/-- A file answer: one head that is `HeadOk`, then the file's bytes; the connection stays open
+only if that head said so. -/
+theorem sat_sendFile (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx) (req : Request)
+    (path : Bytes) (size : Nat) (mtime : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) :
+    Sat (sendFile (mops S) cx (mLink ch sc sni) req path size mtime eff err)
+      (fun r es => Sends ch es ∧
+        Answered ch req.minor (cx.http.keepaliveTimeout != 0 && req.keepAlive) (KeepOK r) es) := by
+  unfold sendFile
+  exact sat_sendFileAs S ch sc sni cx req req path size mtime eff err _
+    (sat_sendFileAs S ch sc sni cx req (noRange req) path size mtime eff err _
+      (Sat.mono (sat_sendErrorPage_ch S ch sc sni cx _ 500 req.minor _) (fun r es h => ⟨h.1, h.2.1⟩)))
 
 end LeanNginx.Spec

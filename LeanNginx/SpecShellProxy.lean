@@ -348,16 +348,207 @@ theorem rxPieces_sends {i : Nat} {ch : Chan} (hc : ClientCh ch) {es : List Ev} (
 theorem txData_reads_up {ch : Chan} (i : Nat) (rx : Rx) (es : List Ev) :
     txData ch (.recv (.up i) rx :: es) = txData ch es := by simp [txData]
 
-/-- **The relay sends exactly what `RelaySt.feed` decides.** Whatever happens (the upstream
-closes, times out, fails, or a write to the client fails), the bytes written to the client are
-`RelaySt.run` over the first piece and the data pieces read from the upstream, and the relay
-reports a complete body only when that run ends `finished`. -/
+/-! ### The relay's reference: what the client gets of the upstream's pieces -/
+
+/-- What the client gets of one upstream piece `d` in relay state `st`: the bytes `RelaySt.feed`
+says to send, or, when the body is re-chunked for the client (`chunked`, `chunkOut`), those bytes
+as one chunk followed by the last chunk if the body ends with this piece (`RelaySt.feedChunked`). -/
+def relayPieceWire (chunked : Bool) (st : RelaySt) (d : ByteArray) : Bytes :=
+  if chunked then (st.feedChunked d).2 else (st.feed d).2.bytes d
+
+/-- The relay over the pieces read, while it is `waiting`: the final state and the bytes the client
+gets. Not re-chunked, this is `RelaySt.run` (`relayRunW_plain`). -/
+def relayRunW (chunked : Bool) : RelaySt → List ByteArray → RelaySt × Bytes
+  | st, [] => (st, [])
+  | st, d :: ds =>
+    if st.waiting then
+      ((relayRunW chunked (st.feed d).1 ds).1, relayPieceWire chunked st d ++ (relayRunW chunked (st.feed d).1 ds).2)
+    else (st, [])
+
+/-- The relay over the pieces read and then, if `eof`, the upstream's close: the state becomes
+`RelaySt.close` of the state the pieces left (a close-delimited body is then complete, a counted
+or chunked one that has not ended is broken), and a re-chunked body gets the last chunk exactly
+when that close completed it (`RelaySt.eofChunked`). -/
+def relayRunE (chunked : Bool) (st : RelaySt) (ps : List ByteArray) (eof : Bool) : RelaySt × Bytes :=
+  if eof then
+    ((relayRunW chunked st ps).1.close,
+      (relayRunW chunked st ps).2 ++ (if chunked then (relayRunW chunked st ps).1.eofChunked.2 else []))
+  else relayRunW chunked st ps
+
+/-- Did `es` read the close of `ch`? -/
+def eofIn (ch : Chan) : List Ev → Bool
+  | [] => false
+  | .recv c .eof :: es => decide (c = ch) || eofIn ch es
+  | _ :: es => eofIn ch es
+
+theorem eofIn_append (ch : Chan) (a b : List Ev) : eofIn ch (a ++ b) = (eofIn ch a || eofIn ch b) := by
+  induction a with
+  | nil => simp [eofIn]
+  | cons e es ih =>
+    cases e with
+    | recv c r => cases r <;> simp [eofIn, ih, Bool.or_assoc]
+    | _ => simp [eofIn, ih]
+
+theorem eofIn_sends {ch c : Chan} {es : List Ev} (h : Sends c es) : eofIn ch es = false := by
+  induction es with
+  | nil => rfl
+  | cons e es ih =>
+    obtain ⟨b, rfl⟩ := h e (by simp)
+    simp only [eofIn]
+    exact ih (fun e' he' => h e' (by simp [he']))
+
+/-- Not re-chunked, the relay is `RelaySt.run`. -/
+theorem relayRunW_plain : ∀ (st : RelaySt) (ps : List ByteArray), relayRunW false st ps = RelaySt.run st ps
+  | st, [] => rfl
+  | st, d :: ds => by
+    simp only [relayRunW, RelaySt.run, relayPieceWire, Bool.false_eq_true, if_false, relayRunW_plain]
+
+theorem relayRunE_cons {st : RelaySt} (hw : st.waiting = true) (c : Bool) (d : ByteArray)
+    (ds : List ByteArray) (eof : Bool) :
+    relayRunE c st (d :: ds) eof =
+      ((relayRunE c (st.feed d).1 ds eof).1, relayPieceWire c st d ++ (relayRunE c (st.feed d).1 ds eof).2) := by
+  cases eof <;> simp [relayRunE, relayRunW, hw]
+
+theorem relayRunE_idle {st : RelaySt} (hw : st.waiting = false) (c : Bool) (ps : List ByteArray) :
+    relayRunE c st ps false = (st, []) := by
+  cases ps <;> simp [relayRunE, relayRunW, hw]
+
+theorem relayRunE_one_end {st : RelaySt} (hw : st.waiting = true) (c : Bool) (d : ByteArray) :
+    relayRunE c st [d] false = ((st.feed d).1, relayPieceWire c st d) := by
+  simp [relayRunE, relayRunW, hw]
+
+theorem relayRunE_one_eof {st : RelaySt} (hw : st.waiting = true) (c : Bool) (d : ByteArray) :
+    relayRunE c st [d] true = ((st.feed d).1.close,
+      relayPieceWire c st d ++ (if c then (st.feed d).1.eofChunked.2 else [])) := by
+  simp [relayRunE, relayRunW, hw]
+
+theorem chunkWire_take (d : ByteArray) (k : Nat) (hk : 0 < min k d.size) :
+    chunkWire (d.data.toList.take k) =
+      chunkHead (min k d.size) ++ (d.extract 0 (min k d.size)).data.toList ++ crlf := by
+  have hlen : (d.data.toList.take k).length = min k d.size := by simp
+  have hne : (d.data.toList.take k).isEmpty = false := by
+    cases h : d.data.toList.take k with
+    | nil => rw [h] at hlen; simp at hlen; omega
+    | cons _ _ => rfl
+  rw [chunkWire, if_neg (by simp [hne]), hlen, ba_extract_toList, List.extract_eq_take_drop]
+  simp
+
+/-- `sendRelayChunk` writes, in one write, the piece's bytes as a chunk and the last chunk if
+`fin`. -/
+theorem sat_sendRelayChunk (ch : Chan) (sc : Bytes) (sni : Option Bytes) (d : ByteArray)
+    (out : RelayOut) (fin : Bool) :
+    Sat (sendRelayChunk (mLink ch sc sni) d out fin) (fun _ es => Sends ch es ∧
+      txData ch es = chunkWire (out.bytes d) ++ (if fin then lastChunk else [])) := by
+  cases out with
+  | «prefix» k =>
+    unfold sendRelayChunk
+    dsimp only
+    split
+    · rename_i hk
+      refine Sat.bind (sat_send ch sc sni _) (fun _ es1 h1 => ?_) (fun e es1 h1 => ?_)
+      · subst h1
+        refine Sat.pure ⟨by simpa using sends_one ch _, ?_⟩
+        simp only [txData, if_pos, List.append_nil, RelayOut.bytes, chunkWire_take d k hk]
+        simp [ba_append_toList, bytesOf_toList]
+      · subst h1
+        refine ⟨sends_one ch _, ?_⟩
+        simp only [txData, if_pos, List.append_nil, RelayOut.bytes, chunkWire_take d k hk]
+        simp [ba_append_toList, bytesOf_toList]
+    · rename_i hk
+      have h0 : d.data.toList.take k = [] := by
+        rw [List.take_eq_nil_iff]
+        rcases Nat.eq_zero_or_pos k with h | h
+        · exact .inl h
+        · right; apply List.eq_nil_of_length_eq_zero; rw [← size_eq]; omega
+      by_cases hf : fin = true
+      · rw [if_pos hf]
+        refine Sat.bind (sat_sendB ch sc sni _) (fun _ es1 h1 => ?_) (fun e es1 h1 => ?_)
+        · subst h1
+          exact Sat.pure ⟨by simpa using sends_one ch _,
+            by simp [txData, bytesOf_toList, RelayOut.bytes, h0, chunkWire, hf]⟩
+        · subst h1
+          exact ⟨sends_one ch _, by simp [txData, bytesOf_toList, RelayOut.bytes, h0, chunkWire, hf]⟩
+      · rw [if_neg hf]
+        exact Sat.pure ⟨sends_nil ch, by simp [txData, RelayOut.bytes, h0, chunkWire, hf]⟩
+  | data b =>
+    unfold sendRelayChunk
+    dsimp only
+    by_cases he : (chunkWire b ++ (if fin then lastChunk else [])).isEmpty = true
+    · rw [if_pos he]
+      exact Sat.pure ⟨sends_nil ch, by simp [txData, RelayOut.bytes]; simpa using he⟩
+    · rw [if_neg he]
+      refine Sat.bind (sat_sendB ch sc sni _) (fun _ es1 h1 => ?_) (fun e es1 h1 => ?_)
+      · subst h1
+        exact Sat.pure ⟨by simpa using sends_one ch _, by simp [txData, bytesOf_toList, RelayOut.bytes]⟩
+      · subst h1
+        exact ⟨sends_one ch _, by simp [txData, bytesOf_toList, RelayOut.bytes]⟩
+
+/-- One piece: the client gets `relayPieceWire` of it. -/
+theorem sat_sendPiece (ch : Chan) (sc : Bytes) (sni : Option Bytes) (chunked : Bool) (st : RelaySt)
+    (d : ByteArray) :
+    Sat (sendPiece (mLink ch sc sni) chunked st d)
+      (fun _ es => Sends ch es ∧ txData ch es = relayPieceWire chunked st d) := by
+  unfold sendPiece
+  cases chunked with
+  | true =>
+    simp only [if_true]
+    exact Sat.mono (sat_sendRelayChunk ch sc sni d _ _) (fun r es h =>
+      ⟨h.1, by rw [h.2]; simp [relayPieceWire, RelaySt.feedChunked]⟩)
+  | false =>
+    simp only [Bool.false_eq_true, if_false]
+    exact Sat.mono (sat_sendRelayOut ch sc sni d _) (fun r es h =>
+      ⟨h.1, by rw [h.2]; simp [relayPieceWire]⟩)
+
+/-- The upstream's close: a re-chunked body gets `RelaySt.eofChunked`'s bytes; the relay is
+complete only if `RelaySt.close` says so. -/
+theorem sat_relayEof (ch : Chan) (sc : Bytes) (sni : Option Bytes) (chunked : Bool) (st : RelaySt)
+    (acc : Nat) :
+    Sat (relayEof (mLink ch sc sni) chunked st acc)
+      (fun r es => Sends ch es ∧ txData ch es = (if chunked then st.eofChunked.2 else []) ∧
+        ∀ n, r = .ok (n, true) → st.close.complete = true) := by
+  unfold relayEof
+  by_cases hcond : (chunked && !st.eofChunked.2.isEmpty) = true
+  · rw [if_pos hcond]
+    have hc1 : chunked = true := by simp at hcond; exact hcond.1
+    refine Sat.bind (sat_sendB ch sc sni _) (fun _ es1 h1 => ?_) (fun e es1 h1 => ?_)
+    · subst h1
+      exact Sat.pure ⟨by simpa using sends_one ch _, by simp [txData, bytesOf_toList, hc1],
+        fun n h => by simp only [Except.ok.injEq, Prod.mk.injEq] at h; exact h.2⟩
+    · subst h1
+      exact ⟨sends_one ch _, by simp [txData, bytesOf_toList, hc1], fun n h => by cases h⟩
+  · rw [if_neg hcond]
+    have hz : (if chunked then st.eofChunked.2 else []) = [] := by
+      cases chunked
+      · rfl
+      · simp at hcond; simp [hcond]
+    exact Sat.pure ⟨sends_nil ch, by simp [txData, hz],
+      fun n h => by simp only [Except.ok.injEq, Prod.mk.injEq] at h; exact h.2⟩
+
+theorem rx_result_eof {rx : Rx} (h : rx.result = .ok (some none)) : rx = .eof := by
+  cases rx <;> simp_all [Rx.result]
+
+theorem rx_result_data {rx : Rx} {d : ByteArray} (h : rx.result = .ok (some (some d))) : rx = .data d := by
+  cases rx <;> simp_all [Rx.result]
+
+theorem rx_result_none {rx : Rx} (h : rx.result = .ok none) : rx = .timeout := by
+  cases rx <;> simp_all [Rx.result]
+
+theorem rx_result_err {rx : Rx} {e : IO.Error} (h : rx.result = .error e) : rx = .err := by
+  cases rx <;> simp_all [Rx.result]
+
+/-- **The relay sends exactly what `RelaySt.feed` decides** (re-chunked when `chunked`).
+Whatever happens (the upstream closes, times out, fails, or a write to the client fails), the
+bytes written to the client are `relayRunE` over the first piece and the data pieces read from
+the upstream, and the upstream's close if it was read; the relay reports a complete body only
+when that run ends `finished`. -/
 theorem sat_relayLoop (ch : Chan) (hc : ClientCh ch) (sc : Bytes) (sni : Option Bytes) (i : Nat)
-    (sc' : Bytes) (sni' : Option Bytes) :
-    ∀ fuel st piece acc, Sat (relayLoop (mLink (.up i) sc' sni') (mLink ch sc sni) fuel st piece acc)
+    (sc' : Bytes) (sni' : Option Bytes) (chunked : Bool) :
+    ∀ fuel st piece acc,
+      Sat (relayLoop (mLink (.up i) sc' sni') (mLink ch sc sni) chunked fuel st piece acc)
       (fun r es => UpEvs i ch es ∧
-        txData ch es = (RelaySt.run st (piece :: rxPieces (.up i) es)).2 ∧
-        ∀ n, r = .ok (n, true) → (RelaySt.run st (piece :: rxPieces (.up i) es)).1.complete = true) := by
+        txData ch es = (relayRunE chunked st (piece :: rxPieces (.up i) es) (eofIn (.up i) es)).2 ∧
+        ∀ n, r = .ok (n, true) →
+          (relayRunE chunked st (piece :: rxPieces (.up i) es) (eofIn (.up i) es)).1.complete = true) := by
   intro fuel
   induction fuel with
   | zero =>
@@ -366,89 +557,104 @@ theorem sat_relayLoop (ch : Chan) (hc : ClientCh ch) (sc : Bytes) (sni : Option 
     split
     · rename_i hw
       have hw' : st.waiting = false := by simpa using hw
-      exact Sat.pure ⟨upEvs_nil _ _, by simp [RelaySt.run, hw', txData, rxPieces],
+      exact Sat.pure ⟨upEvs_nil _ _, by simp [relayRunE_idle hw', txData, rxPieces, eofIn],
         fun n h => by
           simp only [Except.ok.injEq, Prod.mk.injEq] at h
-          simp [RelaySt.run, hw', rxPieces, h.2]⟩
+          simp [relayRunE_idle hw', rxPieces, eofIn, h.2]⟩
     · rename_i hw
       have hw' : st.waiting = true := by simpa using hw
-      refine Sat.bind (sat_sendRelayOut ch sc sni piece _) (fun n es1 h1 => ?_)
+      refine Sat.bind (sat_sendPiece ch sc sni chunked st piece) (fun n es1 h1 => ?_)
         (fun e es1 h1 => ⟨upEvs_sends h1.1, ?_, fun _ h => by cases h⟩)
       · have hp := rxPieces_sends (i := i) hc h1.1
+        have he := eofIn_sends (ch := .up i) h1.1
         split
-        · rename_i hw2
-          refine Sat.pure ⟨by simpa using upEvs_sends h1.1, ?_, fun m h => ?_⟩
-          · simp [rxPieces_append, hp, relay_run_waiting hw', h1.2, RelaySt.run, rxPieces, hw']
-          · simp only [Except.ok.injEq, Prod.mk.injEq] at h
-            simp [rxPieces_append, hp, relay_run_waiting hw', RelaySt.run, rxPieces, hw', h.2]
         · exact Sat.pure ⟨by simpa using upEvs_sends h1.1,
-            by simp [rxPieces_append, hp, relay_run_waiting hw', h1.2, RelaySt.run, rxPieces, hw'],
-            fun m h => by simp at h⟩
-      · rw [rxPieces_sends hc h1.1, relay_run_waiting hw', h1.2]; simp [RelaySt.run, hw']
+            by simp [hp, he, relayRunE_one_end hw', h1.2],
+            fun m h => by
+              simp only [Except.ok.injEq, Prod.mk.injEq] at h
+              simp [hp, he, relayRunE_one_end hw', h.2]⟩
+        · exact Sat.pure ⟨by simpa using upEvs_sends h1.1,
+            by simp [hp, he, relayRunE_one_end hw', h1.2], fun m h => by simp at h⟩
+      · rw [rxPieces_sends hc h1.1, eofIn_sends h1.1, relayRunE_one_end hw', h1.2]
   | succ k ih =>
     intro st piece acc
     unfold relayLoop
     split
     · rename_i hw
       have hw' : st.waiting = false := by simpa using hw
-      exact Sat.pure ⟨upEvs_nil _ _, by simp [RelaySt.run, hw', txData, rxPieces],
+      exact Sat.pure ⟨upEvs_nil _ _, by simp [relayRunE_idle hw', txData, rxPieces, eofIn],
         fun n h => by
           simp only [Except.ok.injEq, Prod.mk.injEq] at h
-          simp [RelaySt.run, hw', rxPieces, h.2]⟩
+          simp [relayRunE_idle hw', rxPieces, eofIn, h.2]⟩
     · rename_i hw
       have hw' : st.waiting = true := by simpa using hw
-      refine Sat.bind (sat_sendRelayOut ch sc sni piece _) (fun n es1 h1 => ?_)
+      refine Sat.bind (sat_sendPiece ch sc sni chunked st piece) (fun n es1 h1 => ?_)
         (fun e es1 h1 => ⟨upEvs_sends h1.1, ?_, fun _ h => by cases h⟩)
       · have hp := rxPieces_sends (i := i) hc h1.1
+        have he := eofIn_sends (ch := .up i) h1.1
         split
+        · exact Sat.pure ⟨by simpa using upEvs_sends h1.1,
+            by simp [hp, he, relayRunE_one_end hw', h1.2],
+            fun m h => by
+              simp only [Except.ok.injEq, Prod.mk.injEq] at h
+              simp [hp, he, relayRunE_one_end hw', h.2]⟩
         · rename_i hw2
-          refine Sat.pure ⟨by simpa using upEvs_sends h1.1, ?_, fun m h => ?_⟩
-          · simp [rxPieces_append, hp, relay_run_waiting hw', h1.2, RelaySt.run, rxPieces, hw']
-          · simp only [Except.ok.injEq, Prod.mk.injEq] at h
-            simp [rxPieces_append, hp, relay_run_waiting hw', RelaySt.run, rxPieces, hw', h.2]
-        · refine Sat.bind (sat_recv (.up i) sc' sni' _) (fun x es2 h2 => ?_) (fun e es2 h2 => ?_)
+          have hw2' : (st.feed piece).1.waiting = true := by simpa using hw2
+          refine Sat.bind (sat_recv (.up i) sc' sni' _) (fun x es2 h2 => ?_) (fun e es2 h2 => ?_)
           · obtain ⟨rx, rfl, hrx⟩ := h2
+            have hU2 : UpEvs i ch [.recv (.up i) rx] := fun e he => .inl ⟨rx, by simpa using he⟩
             split
             · rename_i d
-              have hrxd : rx = .data d := by cases rx <;> simp_all [Rx.result]
-              subst hrxd
+              cases rx_result_data hrx.symm
               refine Sat.mono (ih _ d _) (fun r es3 h3 => ⟨?_, ?_, fun m hm => ?_⟩)
-              · exact upEvs_append.mpr ⟨upEvs_sends h1.1,
-                  upEvs_append.mpr ⟨fun e he => .inl ⟨_, by simpa using he⟩, h3.1⟩⟩
-              · simp only [txData_append, rxPieces_append, hp, h1.2, List.nil_append,
-                  relay_run_waiting hw']
-                simp [txData, rxPieces, h3.2.1]
+              · exact upEvs_append.mpr ⟨upEvs_sends h1.1, upEvs_append.mpr ⟨hU2, h3.1⟩⟩
+              · simp only [txData_append, rxPieces_append, eofIn_append, hp, he, h1.2,
+                  List.nil_append, Bool.false_or, relayRunE_cons hw']
+                simp [txData, rxPieces, eofIn, h3.2.1]
               · have := h3.2.2 m hm
-                simp only [rxPieces_append, hp, List.nil_append, relay_run_waiting hw']
-                simpa [rxPieces] using this
-            · exact Sat.pure ⟨upEvs_append.mpr ⟨upEvs_sends h1.1,
-                  by simpa using upEvs_reads (ch := ch) (reads_one (.up i) rx)⟩,
-                by
-                  have hrp : rxPieces (.up i) [.recv (.up i) rx] = [] := by
-                    cases rx <;> simp_all [rxPieces, Rx.result]
-                  simp [txData_append, rxPieces_append, hp, hrp, h1.2, relay_run_waiting hw',
-                    RelaySt.run, txData, hw'],
-                fun m h => by cases h⟩
+                simp only [rxPieces_append, eofIn_append, hp, he, List.nil_append, Bool.false_or,
+                  relayRunE_cons hw']
+                simpa [rxPieces, eofIn] using this
+            · cases rx_result_eof hrx.symm
+              have hrp : rxPieces (.up i) [.recv (.up i) .eof] = [] := by simp [rxPieces]
+              have hre : eofIn (.up i) [.recv (.up i) .eof] = true := by simp [eofIn]
+              refine Sat.mono (sat_relayEof ch sc sni chunked _ _) (fun r es3 h3 => ?_)
+              have hp3 := rxPieces_sends (i := i) hc h3.1
+              have he3 := eofIn_sends (ch := .up i) h3.1
+              refine ⟨upEvs_append.mpr ⟨upEvs_sends h1.1, upEvs_append.mpr ⟨hU2, upEvs_sends h3.1⟩⟩,
+                ?_, fun m h => ?_⟩
+              · simp only [txData_append, rxPieces_append, eofIn_append, hp, he, hrp, hre, hp3, he3,
+                  h1.2, h3.2.1, List.nil_append, List.append_nil, Bool.false_or, Bool.true_or,
+                  Bool.or_false, relayRunE_one_eof hw']
+                simp [txData]
+              · simp only [rxPieces_append, eofIn_append, hp, he, hrp, hre, hp3, he3, List.nil_append,
+                  List.append_nil, Bool.false_or, Bool.true_or, Bool.or_false, relayRunE_one_eof hw']
+                exact h3.2.2 m h
+            · cases rx_result_none hrx.symm
+              refine Sat.pure ⟨upEvs_append.mpr ⟨upEvs_sends h1.1, hU2⟩, ?_, fun m h => by simp at h⟩
+              simp [txData_append, rxPieces_append, eofIn_append, hp, he, h1.2, relayRunE_one_end hw',
+                txData, rxPieces, eofIn]
           · obtain ⟨rx, rfl, hrx⟩ := h2
-            have hrp : rxPieces (.up i) [.recv (.up i) rx] = [] := by
-              cases rx <;> simp_all [rxPieces, Rx.result]
-            exact ⟨upEvs_append.mpr ⟨upEvs_sends h1.1, fun e he => .inl ⟨rx, by simpa using he⟩⟩,
-              by simp [txData_append, rxPieces_append, hp, hrp, h1.2, relay_run_waiting hw',
-                RelaySt.run, txData, hw'],
-              fun _ h => by cases h⟩
-      · rw [rxPieces_sends hc h1.1, relay_run_waiting hw', h1.2]; simp [RelaySt.run, hw']
+            cases rx_result_err hrx.symm
+            refine ⟨upEvs_append.mpr ⟨upEvs_sends h1.1, fun e he => .inl ⟨.err, by simpa using he⟩⟩,
+              ?_, fun _ h => by cases h⟩
+            simp [txData_append, rxPieces_append, eofIn_append, hp, he, h1.2, relayRunE_one_end hw',
+              txData, rxPieces, eofIn]
+      · rw [rxPieces_sends hc h1.1, eofIn_sends h1.1, relayRunE_one_end hw', h1.2]
 
 theorem sat_relayBody (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes)
     (sni : Option Bytes) (i : Nat) (sc' : Bytes) (sni' : Option Bytes) (mode : RelayMode)
-    (rest : ByteArray) :
-    Sat (relayBody cx (mLink (.up i) sc' sni') (mLink ch sc sni) mode rest)
+    (rest : ByteArray) (chunked : Bool) :
+    Sat (relayBody cx (mLink (.up i) sc' sni') (mLink ch sc sni) mode rest chunked)
       (fun r es => UpEvs i ch es ∧
-        txData ch es = (RelaySt.run (RelaySt.start mode) (rest :: rxPieces (.up i) es)).2 ∧
+        txData ch es = (relayRunE chunked (RelaySt.start mode) (rest :: rxPieces (.up i) es)
+          (eofIn (.up i) es)).2 ∧
         (∀ n, r = .ok (n, true) →
-          (RelaySt.run (RelaySt.start mode) (rest :: rxPieces (.up i) es)).1.complete = true) ∧
+          (relayRunE chunked (RelaySt.start mode) (rest :: rxPieces (.up i) es)
+            (eofIn (.up i) es)).1.complete = true) ∧
         ∀ x, r ≠ .error x) := by
   unfold relayBody
-  exact Sat.tryCatch (sat_relayLoop ch hc sc sni i sc' sni' _ _ _ _)
+  exact Sat.tryCatch (sat_relayLoop ch hc sc sni i sc' sni' chunked _ _ _ _)
     (fun a es h => ⟨h.1, h.2.1, h.2.2, fun x hx => by cases hx⟩)
     (fun e es h => Sat.pure ⟨by simpa using h.1, by simpa using h.2.1, fun n hn => by simp at hn,
       fun x hx => by cases hx⟩)
@@ -507,8 +713,11 @@ theorem answered_prefix {ch : Chan} {minor : Nat} {canKeep : Bool} {keepOK : Boo
 the upstream connection is closed last; in between only upstream reads and client writes. The
 client gets the upstream's interim heads, then either nginx's 502/504 page (the upstream failed
 before a final head), or one head built by `clientFields` from a final `upstreamVerdict` of the
-bytes read, followed by exactly what `RelaySt.run` gives for the bytes after that head (unless
-writing the head failed). -/
+bytes read (`relayFields`: `Transfer-Encoding: chunked` when the body is re-chunked for the
+client, `chunkOut`), followed by exactly what `relayRunE` gives for the bytes after that head, the
+pieces read and the upstream's close if it was read (unless writing the head failed). The client
+connection is kept only if that relay ended complete and the head said where the body ends
+(`Content-Length`, no body, or chunked). -/
 def ProxyOnTrace (ch : Chan) (i : Nat) (reqB : ByteArray) (head : Bool)
     (adds : List (Bytes × Bytes)) (minor : Nat) (canKeep : Bool) (r : Except IO.Error Out)
     (es : List Ev) : Prop :=
@@ -519,11 +728,16 @@ def ProxyOnTrace (ch : Chan) (i : Nat) (reqB : ByteArray) (head : Bool)
      ∃ A B hd pre sep rest code hs fr base keep,
         upstreamVerdict hd = .final code hs fr ∧
         rxData (.up i) A = pre ++ hd ++ sep ++ rest.data.toList ∧
-        E = A ++ .send ch (bytesOf (renderHead code (clientFields base code hs fr adds keep))) :: B ∧
+        E = A ++ .send ch (bytesOf (renderHead code
+          (relayFields base code hs fr adds keep (chunkOut minor head fr)))) :: B ∧
         ((B = [.close (.up i)] ∧ ∀ o, r ≠ .ok o) ∨
          ∃ B', B = B' ++ [.close (.up i)] ∧ UpEvs i ch B' ∧
-           txData ch B' = (RelaySt.run (RelaySt.start (relayMode head fr))
-             (rest :: rxPieces (.up i) B')).2))
+           txData ch B' = (relayRunE (chunkOut minor head fr) (RelaySt.start (relayMode head fr))
+             (rest :: rxPieces (.up i) B') (eofIn (.up i) B')).2 ∧
+           ∀ o, r = .ok o → o.keep = true →
+             (relayRunE (chunkOut minor head fr) (RelaySt.start (relayMode head fr))
+               (rest :: rxPieces (.up i) B') (eofIn (.up i) B')).1.complete = true ∧
+             (fr.delimited || chunkOut minor head fr) = true))
 
 theorem upstreamErrorCode_cases (e : UpFailure) : upstreamErrorCode e = 502 ∨ upstreamErrorCode e = 504 := by
   cases e <;> simp [upstreamErrorCode]
@@ -571,27 +785,26 @@ theorem sat_proxyOn (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes)
       (fun base es2 h2 => ?_) (fun e es2 h2 => by obtain ⟨_, t, ht⟩ := h2; cases ht)
     obtain ⟨rfl, t, ht⟩ := h2
     cases ht
-    have hk0 := keepAfter_canKeep (ka := cx.http.keepaliveTimeout) (req := req) (code := code)
-      (c := fr.delimited)
+    generalize hco : chunkOut req.minor (req.method == b!"HEAD") fr = co
     have hh : HeadOk (cx.http.keepaliveTimeout != 0 && req.keepAlive)
-        (clientFields (baseHeaders cx.http.serverTokens (httpDate t)) code hs fr adds
-          (keepAfter cx.http.keepaliveTimeout req code fr.delimited))
-        (keepAfter cx.http.keepaliveTimeout req code fr.delimited) :=
-      ⟨⟨t, by simp [clientFields, baseHeaders]⟩,
-        ⟨serverName cx.http.serverTokens, by simp [clientFields, baseHeaders]⟩,
-        by simp [clientFields], keepAfter_canKeep⟩
-    have hkeep : ∀ c : Bool, (fr.delimited && c) = true → fr.delimited = true := by
-      intro c h; simp at h; exact h.1
+        (relayFields (baseHeaders cx.http.serverTokens (httpDate t)) code hs fr adds
+          (keepAfter cx.http.keepaliveTimeout req code (fr.delimited || co)) co)
+        (keepAfter cx.http.keepaliveTimeout req code (fr.delimited || co)) :=
+      ⟨⟨t, by simp [relayFields, clientFields, baseHeaders]⟩,
+        ⟨serverName cx.http.serverTokens, by simp [relayFields, clientFields, baseHeaders]⟩,
+        by simp [relayFields, clientFields], keepAfter_canKeep⟩
+    have hkeep : ∀ c : Bool, ((fr.delimited || co) && c) = true → (fr.delimited || co) = true := by
+      intro c h; simp only [Bool.and_eq_true] at h; exact h.1
     refine Sat.bind (sat_sendHeadOrClose ch sc sni i _) (fun _ es3 h3 => ?_) (fun e es3 h3 => ?_)
     · obtain ⟨-, rfl⟩ := h3.resolve_right (fun h => h.2 () rfl)
-      refine Sat.bind (sat_relayBody cx ch hc sc sni i b!"http" none _ rest) (fun rr es4 h4 => ?_)
+      refine Sat.bind (sat_relayBody cx ch hc sc sni i b!"http" none _ rest co) (fun rr es4 h4 => ?_)
         (fun e es4 h4 => absurd rfl (h4.2.2.2 e))
-      obtain ⟨hu4, htx4, -, -⟩ := h4
+      obtain ⟨hu4, htx4, hcm4, -⟩ := h4
       refine Sat.bind (sat_closeConn (.up i) b!"http" none) (fun _ es5 h5 => ?_)
         (fun e es5 h5 => by cases h5.2)
       obtain ⟨rfl, -⟩ := h5
-      refine Sat.pure ⟨E1 ++ ([.send ch (bytesOf (renderHead code (clientFields (baseHeaders cx.http.serverTokens (httpDate t)) code hs fr
-          adds (keepAfter cx.http.keepaliveTimeout req code fr.delimited))))] ++ (es4 ++ [.close (.up i)])), by simp, ?_, ?_, ?_⟩
+      refine Sat.pure ⟨E1 ++ ([.send ch (bytesOf (renderHead code (relayFields (baseHeaders cx.http.serverTokens (httpDate t)) code hs fr
+          adds (keepAfter cx.http.keepaliveTimeout req code (fr.delimited || co)) co)))] ++ (es4 ++ [.close (.up i)])), by simp, ?_, ?_, ?_⟩
       · refine ⟨noIn_append.mpr ⟨hn1, noIn_append.mpr ⟨sends_noIn (sends_one ch _),
           noIn_append.mpr ⟨upEvs_noIn hc hu4, noIn_up_close hc i⟩⟩⟩, txData ch E1, hi1,
           .inr ⟨code, _, txData ch es4, _, ?_, hh, fun o ho hk => ?_⟩⟩
@@ -601,18 +814,24 @@ theorem sat_proxyOn (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes)
       · refine ⟨upOnly E1 ++ upOnly es4, ?_, reads_append.mpr ⟨hR1, upOnly_reads_of_upEvs hc hu4⟩⟩
         rw [upOnly_append, upOnly_append, upOnly_append, upOnly_sends hc (sends_one ch _)]
         simp [upOnly, Ev.isUp]
-      · exact .inr ⟨E1, es4 ++ [.close (.up i)], hd, pre, sep, rest, code, hs, fr, baseHeaders cx.http.serverTokens (httpDate t),
-          keepAfter cx.http.keepaliveTimeout req code fr.delimited, hvd, hrx,
-          by simp, .inr ⟨es4, rfl, hu4, htx4⟩⟩
+      · refine .inr ⟨E1, es4 ++ [.close (.up i)], hd, pre, sep, rest, code, hs, fr, baseHeaders cx.http.serverTokens (httpDate t),
+          keepAfter cx.http.keepaliveTimeout req code (fr.delimited || co), hvd, hrx,
+          by simp [hco], .inr ⟨es4, rfl, hu4, by rw [hco]; exact htx4, fun o ho hk => ?_⟩⟩
+        cases ho
+        obtain ⟨-, -, -, hc4⟩ := (keepAfter_spec _ _ _ _).1.mp hk
+        simp only [Bool.and_eq_true] at hc4
+        have hrr : rr = (rr.1, true) := by rw [← hc4.2]
+        rw [hco]
+        exact ⟨hcm4 rr.1 (congrArg _ hrr), hc4.1⟩
     · rcases h3 with ⟨h, -⟩ | ⟨rfl, -⟩
       · cases h
-      refine ⟨E1 ++ [.send ch (bytesOf (renderHead code (clientFields (baseHeaders cx.http.serverTokens (httpDate t)) code hs fr
-          adds (keepAfter cx.http.keepaliveTimeout req code fr.delimited)))), .close (.up i)], by simp, ?_, ?_, ?_⟩
+      refine ⟨E1 ++ [.send ch (bytesOf (renderHead code (relayFields (baseHeaders cx.http.serverTokens (httpDate t)) code hs fr
+          adds (keepAfter cx.http.keepaliveTimeout req code (fr.delimited || co)) co))), .close (.up i)], by simp, ?_, ?_, ?_⟩
       · refine ⟨noIn_append.mpr ⟨hn1, ?_⟩, txData ch E1, hi1,
           .inr ⟨code, _, [], _, ?_, hh, fun o ho => by cases ho⟩⟩
-        · have : [Ev.send ch (bytesOf (renderHead code (clientFields
+        · have : [Ev.send ch (bytesOf (renderHead code (relayFields
               (baseHeaders cx.http.serverTokens (httpDate t)) code hs fr adds
-              (keepAfter cx.http.keepaliveTimeout req code fr.delimited)))), Ev.close (.up i)] =
+              (keepAfter cx.http.keepaliveTimeout req code (fr.delimited || co)) co))), Ev.close (.up i)] =
               [.send ch _] ++ [.close (.up i)] := rfl
           rw [this]
           exact noIn_append.mpr ⟨sends_noIn (sends_one ch _), noIn_up_close hc i⟩
@@ -624,8 +843,8 @@ theorem sat_proxyOn (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes)
         | up j => exact absurd rfl (hc j)
         | _ => simp [Ev.isUp]
       · exact .inr ⟨E1, [.close (.up i)], hd, pre, sep, rest, code, hs, fr, baseHeaders cx.http.serverTokens (httpDate t),
-          keepAfter cx.http.keepaliveTimeout req code fr.delimited, hvd, hrx,
-          by simp, .inl ⟨rfl, fun o h => by cases h⟩⟩
+          keepAfter cx.http.keepaliveTimeout req code (fr.delimited || co), hvd, hrx,
+          by simp [hco], .inl ⟨rfl, fun o h => by cases h⟩⟩
 
 /-- What a proxied request does, for the plan `proxyPlan` chose: the client gets an `Answered`
 response; upstream there is nothing (508, 400, `OPTIONS`), or for a forwarded request one

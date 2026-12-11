@@ -34,13 +34,13 @@ sentence itself was formalised and checked against an independent model of the R
 | | RFC 9110 | RFC 9112 | Both |
 |---|---:|---:|---:|
 | MUST-level statements (MUST, MUST NOT) | 204 | 85 | 289 |
-| not applicable | 81 | 29 | 110 |
-| applicable | 123 | 56 | 179 |
-| proved | 94 | 48 | 142 |
-| implemented, not proved | 26 | 5 | 31 |
-| not implemented (incl. partial) | 3 | 3 | 6 |
-| proved, of applicable | 76% | 86% | 79% |
-| proved or implemented, of applicable | 98% | 95% | 97% |
+| not applicable | 77 | 29 | 106 |
+| applicable | 127 | 56 | 183 |
+| proved | 100 | 50 | 150 |
+| implemented, not proved | 24 | 5 | 29 |
+| not implemented (incl. partial) | 3 | 1 | 4 |
+| proved, of applicable | 79% | 89% | 82% |
+| proved or implemented, of applicable | 98% | 98% | 98% |
 | SHOULD / SHOULD NOT (not classified) | 123 | 29 | 152 |
 
 ## Not implemented
@@ -50,8 +50,6 @@ sentence itself was formalised and checked against an independent model of the R
 | RFC 9110 | 7.6.3 | A proxy **MUST** send an appropriate Via header field, as described below, in each message that it forwards. | feat (docs/gaps.md): partial: applies to the reverse proxy under this file's rule for proxy statements; every forwarded request carries Via (next row, R35), but forwarded responses get no Via (clientFields adds none; nginx sends none either) |
 | RFC 9110 | 7.7 | A proxy **MUST NOT** change the host name if the target URI contains a fully qualified domain name. | feat (docs/gaps.md): by design: applies to the reverse proxy under this file's rule for proxy statements; the upstream request's Host is the proxy_pass host (or a proxy_set_header Host value), not the client's host name (as nginx) |
 | RFC 9110 | 7.7 | A proxy **MUST NOT** modify the "absolute-path" and "query" parts of the received target URI when forwarding it to the next inbound server except as ... | feat (docs/gaps.md): by design: applies to the reverse proxy under this file's rule for proxy statements; the path is decoded once, normalised and re-encoded strictly (R17), and the location prefix is replaced by a proxy_pass URI part, so the forwarded absolute-path can differ from the received one (nginx forwards the raw path) |
-| RFC 9112 | 2.3 | ... process HTTP messages (i.e., all intermediaries other than those acting as tunnels) **MUST** send their own HTTP-version in forwarded messages, unless it is purposefully downgraded ... | feat (docs/gaps.md): by design: responses are sent as HTTP/1.1, but requests to the upstream say HTTP/1.0 (as nginx's default proxy_http_version 1.0) |
-| RFC 9112 | 8 | ... message, which can occur when a connection is closed prematurely or when decoding a supposedly chunked transfer coding fails, **MUST** record the message as incomplete. | feat (docs/gaps.md): partial: applies to the proxy as the upstream's client; a Content-Length upstream body cut short leaves the client short of the length the head announced (the client can tell); a chunked upstream body that is cut short or malformed is relayed close-delimited, so the client cannot tell that it is incomplete |
 | RFC 9112 | 9.3 | A proxy server **MUST NOT** maintain a persistent connection with an HTTP/1.0 client (see Appendix C.2.2 for information and discussion of the problems with the ... | feat (docs/gaps.md): by design (as nginx): applies to the reverse proxy under this file's rule for proxy statements; an HTTP/1.0 client that sends Connection: keep-alive keeps its connection; the hazard of Appendix C.2.2 (an HTTP/1.0 proxy forwarding Keep-Alive) cannot come from leannginx, which never forwards Connection or the fields it names (R31) |
 
 ## RFC 9110 (HTTP Semantics): applicable statements
@@ -97,10 +95,10 @@ sentence itself was formalised and checked against an independent model of the R
 | 5.6.1.2 | In other words, a recipient **MUST** accept lists that satisfy the following syntax: | proved | R40b (list_elements_read, keepAlive_ignores_empty, acceptsGzip_ignores_empty) | a list is split at every comma and each element trimmed of OWS; empty elements are ignored (Connection, Accept-Encoding) |
 | 5.6.3 | A sender **MUST NOT** generate BWS in messages. | proved | R40c (renderField_shape, authChallenge_quoted) | field names are tchars directly followed by ':'; the only generated auth-param (realm=) has no whitespace around '='; add_header values are the operator's text |
 | 5.6.3 | A recipient **MUST** parse for such bad whitespace and remove it before interpreting the protocol element. | proved | R34 (chunkFeed_sound, chunkFeed_complete; extOk) | applies to chunk extensions (chunk-ext = *( BWS ";" BWS name [ BWS "=" BWS value ] )): the strict decoder accepts BWS where the grammar has it and then ignores the extension, so BWS never reaches an interpretation; the other BWS elements (auth-param, transfer-parameter) are not interpreted |
-| 5.6.7 | A recipient that parses a timestamp value in an HTTP field **MUST** accept all three HTTP-date formats. | implemented | R37 (Response.parseHttpDate; parseHttpDate_httpDate, vector_http_date_formats) | feat (docs/gaps.md "Old date formats and unusual entity tags"): IMF-fixdate, rfc850-date and asctime-date are parsed; the round trip is proved for IMF-fixdate (R37), the two old formats on vectors |
+| 5.6.7 | A recipient that parses a timestamp value in an HTTP field **MUST** accept all three HTTP-date formats. | proved | R49 (vector_date_formats); R37 (parseHttpDate_httpDate) | IMF-fixdate, rfc850-date and asctime are parsed (parseHttpDate tries all three); the RFC example is read to the same instant in all three forms (kernel-checked vectors); the modern form is proved to read back for every date the server writes |
 | 5.6.7 | When a sender generates a field that contains one or more timestamps defined as HTTP-date, the sender **MUST** generate those timestamps in the IMF-fixdate format. | proved | R47 (SpecRfc2.httpDate_imf); Response.httpDate | every date written (httpDate, 1970-9999) matches the IMF-fixdate grammar written out from the RFC (ImfFixdate) |
 | 5.6.7 | A sender **MUST NOT** generate additional whitespace in an HTTP-date beyond that specifically included as SP in the grammar. | proved | R47 (SpecRfc2.httpDate_imf) | ImfFixdate fixes every space: exactly one SP between the parts, none elsewhere |
-| 5.6.7 | ... of a timestamp value in rfc850-date format, which uses a two-digit year, **MUST** interpret a timestamp that appears to be more than 50 years in ... | implemented | Response.rfc850Year; R37 (rfc850Year_range, vector_http_date_formats) | feat (docs/gaps.md "Old date formats and unusual entity tags"): two-digit years read as 1970-2069, not relative to the clock |
+| 5.6.7 | ... of a timestamp value in rfc850-date format, which uses a two-digit year, **MUST** interpret a timestamp that appears to be more than 50 years in ... | proved | R49 (rfc850Year_bounds) | two-digit years map to 1970-2069, never more than 50 years after any clock from 2019 to 2069; the clock itself is trusted |
 
 ### 6. Message Abstraction
 
@@ -141,6 +139,7 @@ sentence itself was formalised and checked against an independent model of the R
 
 | § | Statement | Status | Evidence | Note |
 |---|---|---|---|---|
+| 8.3.3 | The message body is itself a protocol element; a sender **MUST** generate only CRLF to represent line breaks between body parts. | proved | R50 (multipartAnswer_spec) | multipart/byteranges bodies use CRLF only: every delimiter line is CRLF -- boundary CRLF and the close delimiter CRLF -- boundary -- CRLF |
 | 8.4 | ... have been applied to a representation, the sender that applied the encodings **MUST** generate a Content-Encoding header field that lists the content codings in the ... | proved | SpecServe.gzipHeaders_spec, SpecServe.filePlan_gzip | every gzip answer carries Content-Encoding: gzip |
 | 8.6 | ... field in a response to a HEAD request (Section 9.3.2); a server **MUST NOT** send Content-Length in such a response unless its field value equals ... | proved | R40c (filePlan_head); SpecCond.rangeFor_head; R19 (simpleWire) | file answers to a HEAD carry exactly the GET head, a Range included (206 with the part's Content-Length, or 416), for every request; in-memory answers (R19) |
 | 8.6 | ... (Not Modified) response to a conditional GET request (Section 15.4.5); a server **MUST NOT** send Content-Length in such a response unless its field value equals ... | proved | R40c (filePlan_304_no_length); R19; R31 | no Content-Length on 304: file answers (given no add_header Content-Length, which R28 refuses), in-memory (R19) and proxied (R31) |
@@ -228,7 +227,7 @@ sentence itself was formalised and checked against an independent model of the R
 |---|---|---|---|---|
 | 14.1.2 | Since there is no predefined limit to the length of content, recipients **MUST** anticipate potentially large decimal numerals and prevent parsing errors due to integer ... | proved | SpecCore.parseNat_some_iff, SpecCore.resolveRange_first_last_spec | range positions are read exactly from at most 18 digits; longer ones are ignored (full file) |
 | 14.2 | A server **MUST** ignore a Range header field received with a request method that is unrecognized or for which range handling is not defined. | proved | R38 (rangeFor_get, fileAnswer_not_get) | only GET uses Range; HEAD and others get the full answer |
-| 14.2 | An origin server **MUST** ignore a Range header field that contains a range unit it does not understand. | proved | R47 (SpecRfc2.resolveRange_other_unit) | a Range value that does not start with bytes= gives the whole file |
+| 14.2 | An origin server **MUST** ignore a Range header field that contains a range unit it does not understand. | proved | R47 (SpecRfc2.resolveRange_other_unit); R50 (vector_range_nginx, resolveRange_first_last_spec) | the range unit is what precedes the first =, compared without regard to case (§14.1); any other unit, or no =, gives the whole file (resolveRange_other_unit, for every value); bytes= in any case is read (vector Bytes=0-1) |
 | 14.4 | A server **MUST** ignore a Content-Range header field received in a request with a method for which Content-Range support is not defined. | implemented | (no code reads Content-Range in requests) | request Content-Range is ignored (forwarded to the upstream unevaluated) |
 
 ### 15. Status Codes
@@ -243,7 +242,10 @@ sentence itself was formalised and checked against an independent model of the R
 | 15.3.7 | A server that generates a 206 response **MUST** generate the following header fields, in addition to those required in the subsections below, if the field ... | implemented | Response.rangeResponse; Main.baseHeadersIO; Serve.addFor | 206 carries ETag (fileResponse_content_headers), Date (R43 HeadOk.date) and the same add_header fields as 200; not stated as one theorem over the 200 that would have been sent |
 | 15.3.7 | Otherwise, a sender **MUST** generate all of the representation header fields that would have been sent in a 200 (OK) response to the same request. | proved | SpecCore.fileResponse_content_headers | every 206 carries Content-Type, Last-Modified and ETag, the representation fields a 200 carries |
 | 15.3.7.1 | ... a single part is being transferred, the server generating the 206 response **MUST** generate a Content-Range header field, describing what range of the selected representation ... | proved | R20 | every 206 carries Content-Range bytes a-b/size and exactly that range |
-| 15.3.7.2 | A server **MUST NOT** generate a multipart response to a request for a single range, since a client that does not request multiple parts might ... | proved | R20 | every 206 is a single part |
+| 15.3.7.2 | If multiple parts are being transferred, the server generating the 206 response **MUST** generate "multipart/byteranges" content, as defined in Section 14.6, and a Content-Type header ... | proved | R50 (multipartAnswer_spec); R20 (fileResponse_multi) | several satisfiable ranges are a 206 whose head says Content-Type: multipart/byteranges; boundary=... and whose body is the multipart content (each part with its own Content-Type and Content-Range) |
+| 15.3.7.2 | To avoid confusion with single-part responses, a server **MUST NOT** generate a Content-Range header field in the HTTP header section of a multiple part response ... | proved | R50 (multipartAnswer_spec); R20 (fileResponse_multi) | the head fields of a multipart answer are the rangeResponse multi fields (Last-Modified, ETag) and multipartAnswer's Content-Type and Content-Length: no Content-Range |
+| 15.3.7.2 | ... header area of each body part in the multipart content, the server **MUST** generate a Content-Range header field corresponding to the range being enclosed in ... | proved | R50 (multipartAnswer_spec) | each encapsulated part carries Content-Type and Content-Range: bytes a-b/size of its range |
+| 15.3.7.2 | A server **MUST NOT** generate a multipart response to a request for a single range, since a client that does not request multiple parts might ... | proved | R20 (fileResponse_multi); R50 (resolveRange_parts_spec) | a multipart answer has at least two parts; a single satisfiable range is a single-part 206 |
 | 15.4.5 | The server generating a 304 response **MUST** generate any of the following header fields that would have been sent in a 200 (OK) response to ... | proved | R37 (filePlan_304, fileTag_fileVary) | a 304 carries the ETag (W/ when the 200 would be gzipped), Last-Modified, Vary and add_header of the 200; Date is added by the shell |
 | 15.5.2 | The server generating a 401 response **MUST** send a WWW-Authenticate header field (Section 11.6.1) containing at least one challenge applicable to the target resource. | implemented | Auth.errorExtraHeaders, Serve.hopOf; SpecServe.errorExtraHeaders_401; R32 | feat (docs/gaps.md "Rules the configuration can break"): as for 11.6.1 |
 | 15.5.6 | The origin server **MUST** generate an Allow header field in a 405 response containing a list of the target resource's currently supported methods. | proved | R32 (serveRequest_405_allow); R26 | Allow: GET, HEAD on every 405 |
@@ -260,7 +262,7 @@ sentence itself was formalised and checked against an independent model of the R
 | 2.2 | A recipient of such a bare CR **MUST** consider that element to be invalid or replace each bare CR with SP before processing the element ... | proved | R1; R2 | a bare CR in a field value, the method, the target or the version makes the request invalid (refused); upstream heads use the same parseFields |
 | 2.2 | A sender **MUST NOT** send whitespace between the start-line and the first header field. | proved | R40c (renderHead_no_ws_after_start); R40d (proxyHead_host_first) | the byte after the status line is never SP/HTAB; upstream requests continue with Host |
 | 2.2 | ... recipient that receives whitespace between the start-line and the first header field **MUST** either reject the message as invalid or consume each whitespace-preceded line without ... | proved | R1 | a first field line starting with whitespace has no token name, so the request is refused |
-| 2.3 | ... process HTTP messages (i.e., all intermediaries other than those acting as tunnels) **MUST** send their own HTTP-version in forwarded messages, unless it is purposefully downgraded ... | not implemented | Proxy.upstreamLine | feat (docs/gaps.md): by design: responses are sent as HTTP/1.1, but requests to the upstream say HTTP/1.0 (as nginx's default proxy_http_version 1.0) |
+| 2.3 | ... process HTTP messages (i.e., all intermediaries other than those acting as tunnels) **MUST** send their own HTTP-version in forwarded messages, unless it is purposefully downgraded ... | proved | R40d, R48 (upstreamHead_request_line) | the upstream request line says HTTP/1.1, the proxy's own version |
 
 ### 3. Request Line
 
@@ -326,7 +328,7 @@ sentence itself was formalised and checked against an independent model of the R
 
 | § | Statement | Status | Evidence | Note |
 |---|---|---|---|---|
-| 8 | ... message, which can occur when a connection is closed prematurely or when decoding a supposedly chunked transfer coding fails, **MUST** record the message as incomplete. | not implemented | Proxy.RelaySt (finished/broken/toClose); Main.relayLoop | feat (docs/gaps.md): partial: applies to the proxy as the upstream's client; a Content-Length upstream body cut short leaves the client short of the length the head announced (the client can tell); a chunked upstream body that is cut short or malformed is relayed close-delimited, so the client cannot tell that it is incomplete |
+| 8 | ... message, which can occur when a connection is closed prematurely or when decoding a supposedly chunked transfer coding fails, **MUST** record the message as incomplete. | proved | R48 (relay_lastChunk_complete, vector_relay_close); R45 (sat_proxyOn: relayRunE); R42c | a counted or chunked upstream body that ends early leaves the relay broken (RelaySt.close): an HTTP/1.1 client gets no last chunk, a Content-Length one fewer bytes than announced, and the connection is not kept (R45: keep only if the relay ended complete); R45 proves the shell sends exactly relayRunE of the pieces read and the close |
 
 ### 9. Connection Management
 

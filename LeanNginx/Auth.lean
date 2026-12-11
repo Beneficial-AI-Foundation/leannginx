@@ -184,35 +184,53 @@ def fileRounds (users : List (Bytes × Bytes)) : Nat :=
 /-- The salt of the padding runs: 16 bytes, as long as the longest salt `parseCrypt5` accepts. -/
 def dummySalt : Bytes := b!"lnginx.dummysalt"
 
-/-- The SHA-256-crypt runs the check makes for user name `u`, as (salt, rounds, expected
-encoding): for a user with a usable hash of `n` rounds, that hash and a padding run of
-`fileRounds users - n` rounds; for an unknown user or an unusable hash, one padding run of
-`fileRounds users` rounds. A padding run has no expected encoding and never matches. -/
-def authRuns (users : List (Bytes × Bytes)) (u : Bytes) : List (Bytes × Nat × Option Bytes) :=
+/-- SHA-256-crypt continued by `extra` rounds: the hash after `rounds` rounds (`sha256CryptRaw`,
+`cryptPadded_fst`) and the state after `extra` more rounds of the same kind (same password and
+salt sequences). The padding costs what `extra` more rounds of this run cost, without a second
+setup (the setup hashes the password `pw.length` times, the costly part for a long password). -/
+def cryptPadded (pw salt : ByteArray) (rounds extra : Nat) : ByteArray × ByteArray :=
+  let b := sha (pw ++ salt ++ pw)
+  let a := sha (pw ++ salt ++ cycleTo b pw.size ++ bitParts b pw 64 pw.size)
+  let p := cycleTo (sha (repeatB pw pw.size)) pw.size
+  let s := cycleTo (sha (repeatB salt (16 + (a.get! 0).toNat))) salt.size
+  let r := (List.range rounds).foldl (cryptRound p s) a
+  (r, (List.range extra).foldl (cryptRound p s) r)
+
+theorem cryptPadded_fst (pw salt : ByteArray) (rounds extra : Nat) :
+    (cryptPadded pw salt rounds extra).1 = sha256CryptRaw pw salt rounds := rfl
+
+/-- The one SHA-256-crypt run the check makes for user name `u`, as (salt, rounds, expected
+encoding, padding rounds): for a user with a usable hash of `n` rounds, that hash's run and
+`fileRounds users - n` padding rounds; for an unknown user or an unusable hash, a run with the
+padding salt of `fileRounds users` rounds and no padding. A run without an expected encoding never
+matches. Either way: one setup and `fileRounds users` rounds (`authRun_rounds`). -/
+def authRun (users : List (Bytes × Bytes)) (u : Bytes) : Bytes × Nat × Option Bytes × Nat :=
   match users.find? (·.1 == u) with
   | some e =>
     match parseCrypt5 e.2 with
-    | some (n, salt, enc) => [(salt, n, some enc), (dummySalt, fileRounds users - n, none)]
-    | none => [(dummySalt, fileRounds users, none)]
-  | none => [(dummySalt, fileRounds users, none)]
+    | some (n, salt, enc) => (salt, n, some enc, fileRounds users - n)
+    | none => (dummySalt, fileRounds users, none, 0)
+  | none => (dummySalt, fileRounds users, none, 0)
 
-/-- One run: hash `pw` with the run's salt and rounds. It matches when the encoding is the
-expected one; a padding run never matches (an encoding is never empty, `cryptEncode256_length`),
-but its hash is computed all the same. -/
-def runMatches (pw : Bytes) (r : Bytes × Nat × Option Bytes) : Bool :=
-  let enc := cryptEncode256 (sha256CryptRaw (toBA pw) (toBA r.1) r.2.1)
-  match r.2.2 with
-  | some e => enc == e
-  | none => enc.isEmpty
+/-- The run: hash `pw` with the run's salt and rounds, then its padding rounds. It matches when
+the encoding is the expected one; a run without one never matches (an encoding is never empty,
+`cryptEncode256_length`). The padding's encoding is computed first (`padDone`, always true), so the
+padding rounds are hashed whatever the answer. -/
+def runMatches (pw : Bytes) (r : Bytes × Nat × Option Bytes × Nat) : Bool :=
+  let hp := cryptPadded (toBA pw) (toBA r.1) r.2.1 r.2.2.2
+  let padDone := !(cryptEncode256 hp.2).isEmpty
+  let enc := cryptEncode256 hp.1
+  match r.2.2.1 with
+  | some e => padDone && enc == e
+  | none => padDone && enc.isEmpty
 
 /-- `basicOk` as it runs: a password longer than `maxPasswordLen` is refused before any hashing,
-for every user name; otherwise every run of `authRuns` is computed (`List.map` is strict) and the
-answer is yes when one matches. The number of SHA-256-crypt rounds hashed is `fileRounds users`
-for every user name, known or not, and whether its hash is usable or not (`authRuns_rounds`), so
-the rounds do not tell which users exist.
-What this does **not** give (time is not modelled; only the rounds are):
-* A round's cost also depends on the salt's length (the padding salt has the maximum, 16 bytes)
-  and on the password's length (the same password in every run).
+for every user name; otherwise the one run of `authRun` is computed. For every user name, known
+or not, with a usable hash or not, that is one SHA-256-crypt setup and `fileRounds users` rounds
+(`authRun_rounds`), so the work does not tell which users exist.
+What this does **not** give (time is not modelled; only the runs and rounds are):
+* A round's cost also depends on the salt's length (the padding salt has 16 bytes, the length
+  `openssl passwd -5` and `mkpasswd` use; a stored hash with a shorter salt is cheaper per round).
 * SHA-256 and the comparison of the encoded hash (`==` on lists) are not constant time.
 * Every check costs the file's largest rounds: a user stored with `rounds=500000` makes every
   request to that location cost 500,000 rounds. -/
@@ -220,15 +238,21 @@ def basicOkTimed (users : List (Bytes × Bytes)) (authz : Option Bytes) : Bool :
   match authz.bind basicCreds with
   | some (u, p) =>
     if maxPasswordLen < p.length then false
-    else ((authRuns users u).map (runMatches p)).any id
+    else runMatches p (authRun users u)
   | none => false
 
-theorem runMatches_pad (pw salt : Bytes) (n : Nat) : runMatches pw (salt, n, none) = false := by
-  unfold runMatches
-  simp only
-  cases h : cryptEncode256 (sha256CryptRaw (toBA pw) (toBA salt) n) with
-  | nil => have := cryptEncode256_length (sha256CryptRaw (toBA pw) (toBA salt) n); rw [h] at this; cases this
+theorem cryptEncode256_isEmpty (c : ByteArray) : (cryptEncode256 c).isEmpty = false := by
+  cases h : cryptEncode256 c with
+  | nil => have := cryptEncode256_length c; rw [h] at this; cases this
   | cons _ _ => rfl
+
+theorem runMatches_pad (pw salt : Bytes) (n k : Nat) : runMatches pw (salt, n, none, k) = false := by
+  simp [runMatches, cryptEncode256_isEmpty]
+
+theorem runMatches_some (pw salt enc : Bytes) (n k : Nat) :
+    runMatches pw (salt, n, some enc, k) =
+      (cryptEncode256 (sha256CryptRaw (toBA pw) (toBA salt) n) == enc) := by
+  simp [runMatches, cryptEncode256_isEmpty, cryptPadded_fst]
 
 /-- The timed check decides exactly what `basicOk` decides; compiled code runs it. -/
 @[csimp] theorem basicOk_eq_timed : @basicOk = @basicOkTimed := by
@@ -242,20 +266,18 @@ theorem runMatches_pad (pw salt : Bytes) (n : Nat) : runMatches pw (salt, n, non
       | none => rfl
       | some e => simp [verifyCrypt, hl]
     · rw [if_neg hl]
-      unfold authRuns
+      unfold authRun
       cases users.find? (·.1 == u) with
       | none => simp [runMatches_pad]
       | some e =>
         cases hp : parseCrypt5 e.2 with
         | none =>
-          simp only [hp, List.map_cons, List.map_nil, runMatches_pad, List.any_cons, List.any_nil,
-            id, Bool.or_false, Option.any_some]
+          simp only [hp, runMatches_pad, Option.any_some]
           exact verifyCrypt_unparsed _ _ hp
         | some x =>
           obtain ⟨n, salt, enc⟩ := x
-          simp only [hp, List.map_cons, List.map_nil, runMatches_pad, List.any_cons, List.any_nil,
-            id, Bool.or_false, Option.any_some]
-          unfold verifyCrypt runMatches
+          simp only [hp, runMatches_some, Option.any_some]
+          unfold verifyCrypt
           simp [hl, hp]
   · rfl
 
