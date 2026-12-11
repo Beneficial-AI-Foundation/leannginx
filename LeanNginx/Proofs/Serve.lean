@@ -146,7 +146,7 @@ theorem route_static (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np
     (route h sv req v np).run o =
       match o (base ++ joinSegs segs) with
       | some (.file size mtime) => .file (base ++ joinSegs segs) size mtime
-      | some .dir => .redirect 301 (withQuery (percentEncode (np.uri ++ [47])) req.query)
+      | some .dir => .redirect 301 (dirRedirect np req.query)
       | none => .error 404 := by
   have hm' : (req.method == b!"GET" || req.method == b!"HEAD") = true := by
     rcases hm with hm | hm <;> simp [hm]

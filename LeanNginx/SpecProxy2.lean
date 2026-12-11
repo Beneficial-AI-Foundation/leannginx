@@ -666,6 +666,8 @@ theorem elabServer_no_self_proxy (d : Directive) (sv : Server) (h : elabServer d
   obtain ⟨sv0, _, h⟩ := h
   rw [ebind_ok] at h
   obtain ⟨_, hc, h⟩ := h
+  rw [ebind_ok] at h
+  obtain ⟨_, _, h⟩ := h
   rw [epure_ok] at h
   subst h
   unfold checkSelfProxy at hc

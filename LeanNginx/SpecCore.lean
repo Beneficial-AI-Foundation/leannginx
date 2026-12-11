@@ -217,15 +217,15 @@ theorem route_redirect_origin (h : HttpConf) (sv : Server) (req : Request) (v : 
     (hr : (route h sv req v np).run o = .redirect c loc) :
     let l := (selectLocation sv.locations np.uri).getD defaultLocation
     (∃ t, (sv.ret = some (c, some t) ∨ (sv.ret = none ∧ l.ret = some (c, some t))) ∧
-      redirectCodes.contains c = true ∧ loc = expand v t) ∨
+      redirectCodes.contains c = true ∧ loc = redirectTarget v t) ∨
     (sv.ret = none ∧ l.ret = none ∧ c = 301 ∧
-      loc = withQuery (percentEncode (np.uri ++ [47])) req.query) := by
+      loc = dirRedirect np req.query) := by
   intro l
   let P : Action → Prop := fun a => ∀ c loc, a = .redirect c loc →
     (∃ t, (sv.ret = some (c, some t) ∨ (sv.ret = none ∧ l.ret = some (c, some t))) ∧
-      redirectCodes.contains c = true ∧ loc = expand v t) ∨
+      redirectCodes.contains c = true ∧ loc = redirectTarget v t) ∨
     (sv.ret = none ∧ l.ret = none ∧ c = 301 ∧
-      loc = withQuery (percentEncode (np.uri ++ [47])) req.query)
+      loc = dirRedirect np req.query)
   have hends : (route h sv req v np).Ends P := by
     apply route_ends P
     · intro r hs c loc ha
@@ -348,13 +348,13 @@ theorem expand_from (v : Vars) (t : Bytes) :
   expandAux_from v _ t
 
 /-- **What `return` answers.** `return 444` closes the connection; `return code text` is a
-redirect to the expanded text for 301/302/303/307/308 and a response with the expanded text as
+redirect to `redirectTarget` of the text (expanded, made safe) for 301/302/303/307/308 and a response with the expanded text as
 body otherwise; `return code` alone answers with that status (and its error page). -/
 theorem retAction_spec (v : Vars) (c : Nat) (t : Option Bytes) :
     retAction v (c, t) =
       if c = 444 then .close else
       match t with
-      | some t => if redirectCodes.contains c then .redirect c (expand v t) else .text c (expand v t)
+      | some t => if redirectCodes.contains c then .redirect c (redirectTarget v t) else .text c (expand v t)
       | none => .error c := by
   by_cases hc : c = 444
   · subst hc; simp [retAction]

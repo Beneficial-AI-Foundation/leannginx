@@ -361,7 +361,7 @@ theorem serveStatic_ends (P : Action → Prop) (l : Location) (eff : Settings) (
     (q : Option Bytes)
     (hfile : ∀ p s m, P (.file p s m)) (hint : ∀ np q, P (.internal np q))
     (hauto : ∀ p, P (.autoindex p)) (herr : ∀ c, 400 ≤ c → c ≤ 599 → P (.error c))
-    (hred : P (.redirect 301 (withQuery (percentEncode (np.uri ++ [47])) q))) :
+    (hred : P (.redirect 301 (dirRedirect np q))) :
     (serveStatic l eff np q).Ends P := by
   unfold serveStatic
   split
@@ -386,7 +386,7 @@ theorem route_ends (P : Action → Prop) (h : HttpConf) (sv : Server) (req : Req
     (hfile : ∀ p s m, P (.file p s m)) (hint : ∀ np q, P (.internal np q))
     (hauto : ∀ p, P (.autoindex p)) (herr : ∀ c, 400 ≤ c → c ≤ 599 → P (.error c))
     (hred : sv.ret = none → ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none →
-      P (.redirect 301 (withQuery (percentEncode (np.uri ++ [47])) req.query))) :
+      P (.redirect 301 (dirRedirect np req.query))) :
     (route h sv req v np).Ends P := by
   unfold route
   split
@@ -417,7 +417,7 @@ open LeanNginx
 
 theorem retAction_redirect (v : Vars) (r : Nat × Option Bytes) (c : Nat) (loc : Bytes)
     (h : retAction v r = .redirect c loc) :
-    ∃ t, r = (c, some t) ∧ redirectCodes.contains c = true ∧ loc = expand v t := by
+    ∃ t, r = (c, some t) ∧ redirectCodes.contains c = true ∧ loc = redirectTarget v t := by
   unfold retAction at h
   split at h
   · cases h

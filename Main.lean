@@ -769,6 +769,9 @@ def pickIdentity (env : Env) (port : Nat) (sni : Option String) : Option LeanTLS
 
 def serveConn (env : Env) (port : Nat) (ssl : Bool) (c : TCP.Socket.Client) : Async Unit :=
   withWatch env c fun w => do
+  -- only the servers of the local address the client connected to (`Config.atLocal`, R24)
+  let la ← try (clientOf <$> c.getSockName) catch _ => pure .unknown
+  let env := { env with cfg := env.cfg.atLocal la port }
   let sa ← try (some <$> c.getPeerName) catch _ => pure none
   let peer := (sa.map addrString).getD "-"
   -- the TCP peer: behind a load balancer this is the balancer (no `set_real_ip_from`)

@@ -28,6 +28,61 @@ def nameMatches (pat host : Bytes) : Bool :=
 def serversOn (servers : List Server) (port : Nat) : List Server :=
   servers.filter fun s => s.listens.any (·.port == port)
 
+/-! ### The connection's local address
+
+nginx first takes the servers of the address and port the connection was accepted on, and only
+then looks at `Host` ("How nginx processes a request"): a server with `listen 127.0.0.1:8080` is
+never a candidate for a connection to another address, and a connection to `127.0.0.1:8080` only
+sees the servers that name that address, if there are any. The shell reads the socket's local
+address (`getsockname`) and runs everything on `HttpConf.atLocal`. -/
+
+/-- An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`, what a dual-stack socket reports for an IPv4
+peer) as that IPv4 address; every other address as it is. -/
+def ClientAddr.unmapped : ClientAddr → ClientAddr
+  | .v6 a => if isV4Mapped a then .v4 (a % 2 ^ 32) else .v6 a
+  | c => c
+
+/-- The address a `listen` names: `none` for every address (a bare port, `*`, `0.0.0.0`, `[::]`),
+else the IPv4/IPv6 address it names (IPv4-mapped IPv6 as IPv4). Text that is neither is
+`some .unknown`, which no connection matches (`nginx -t` refuses it: `parseListen`). -/
+def listenAddr (l : Listen) : Option ClientAddr :=
+  match l.addr with
+  | none => none
+  | some s =>
+    match parseV4 (ofStr s) with
+    | some n => if n == 0 then none else some (.v4 n)
+    | none =>
+      match parseV6 (ofStr s) with
+      | some n => if n == 0 then none else some (ClientAddr.v6 n).unmapped
+      | none => some .unknown
+
+/-- `l` takes connections to local address `la` on `port` because it names that address. -/
+def Listen.onAddr (l : Listen) (la : ClientAddr) (port : Nat) : Bool :=
+  l.port == port && la.unmapped != .unknown && listenAddr l == some la.unmapped
+
+/-- `l` takes connections to every local address on `port`. -/
+def Listen.onAny (l : Listen) (port : Nat) : Bool := l.port == port && listenAddr l == none
+
+/-- `sv` with only its `listen`s that satisfy `p`, or nothing if it has none. -/
+def Server.keepListens (p : Listen → Bool) (sv : Server) : Option Server :=
+  if (sv.listens.filter p).isEmpty then none else some { sv with listens := sv.listens.filter p }
+
+/-- The servers a connection accepted on local address `la` and `port` can reach: those with a
+`listen` naming `la`, if any, else those listening on every address. Each keeps only those
+`listen`s, so a `default_server` written for another address does not count. -/
+def localServers (servers : List Server) (la : ClientAddr) (port : Nat) : List Server :=
+  let named := servers.filterMap (Server.keepListens (·.onAddr la port))
+  if named.isEmpty then servers.filterMap (Server.keepListens (·.onAny port)) else named
+
+/-- The `http` configuration as a connection to `la`:`port` sees it (`localServers`). -/
+def HttpConf.atLocal (h : HttpConf) (la : ClientAddr) (port : Nat) : HttpConf :=
+  { h with servers := localServers h.servers la port }
+
+/-- The configuration as a connection to `la`:`port` sees it; the shell serves each connection
+with this. -/
+def Config.atLocal (c : Config) (la : ClientAddr) (port : Nat) : Config :=
+  { c with http := c.http.atLocal la port }
+
 /-- How well a server's wildcard names (`*.dom`, `.dom`) match `h`: the length of the longest
 one that does, 0 if none. -/
 def wildScore (h : Bytes) (s : Server) : Nat :=
@@ -150,6 +205,65 @@ def expandAux (v : Vars) : Nat → Bytes → Bytes
 /-- Expand `$name` and `${name}`; unknown variables stay as written. -/
 def expand (v : Vars) (b : Bytes) : Bytes := expandAux v (b.length + 1) b
 
+/-! ## Redirect targets (`Location`)
+
+A browser reads a `Location` leniently (WHATWG URL): it drops tabs and newlines anywhere, trims
+spaces and controls at the ends, treats `\` like `/`, and reads `//host/…` (or `/\host/…`) as
+another host. `$request_uri` is the target as the client sent it, so `GET //evil.com/x` with
+`return 302 $request_uri;` would send the client to `evil.com`, and `https://$server_name…` in a
+server without a name would become `https:////evil.com/x`, which browsers also read as
+`evil.com`. `redirectTarget` builds every `Location` routing sends so that neither can happen. -/
+
+/-- Bytes a `Location` keeps: printable ASCII except space, and bytes from 128 up. -/
+def locByteOk (c : UInt8) : Bool := 32 < c && c != 127
+
+/-- `/` or `\` (browsers read both as a path separator). -/
+def isSlashB (c : UInt8) : Bool := c == 47 || c == 92
+
+/-- A byte that ends a URL's authority for a browser: `/`, `\`, `?`, `#`. -/
+def authEndB (c : UInt8) : Bool := c == 47 || c == 92 || c == 63 || c == 35
+
+/-- A byte of a URI scheme after its first letter (RFC 3986 §3.1). -/
+def schemeByte (c : UInt8) : Bool := isAlpha c || isDigit c || c == 43 || c == 45 || c == 46
+
+/-- `scheme:` at the start of `b` (a letter, then letters, digits, `+`, `-`, `.`): the scheme and
+what follows the colon. -/
+def splitScheme (b : Bytes) : Option (Bytes × Bytes) :=
+  if (b.head?.map isAlpha) == some true && (b.dropWhile schemeByte).head? == some 58 then
+    some (b.takeWhile schemeByte, (b.dropWhile schemeByte).drop 1)
+  else none
+
+/-- What follows `scheme:` names a host: `//` and then a byte that does not end the authority. -/
+def hasAuthority : Bytes → Bool
+  | x :: y :: a :: _ => x == 47 && y == 47 && !authEndB a
+  | _ => false
+
+/-- A configured redirect text that may produce an absolute URL: it starts with a written scheme
+(`https://…`) or with `$scheme:` (`${scheme}:`). A text that starts with a variable a client
+controls (`$request_uri`, `$args`, `$host`, …) never gives a scheme. -/
+def literalScheme (t : Bytes) : Bool :=
+  (splitScheme t).isSome || isPrefixB b!"$scheme:" t || isPrefixB b!"${scheme}:" t
+
+/-- The `Location` for the expanded text `e` (`abs`: the configured text may be absolute,
+`literalScheme`). Bytes a URL cannot carry are dropped (`locByteOk`). A value starting with `/` or
+`\` gets exactly one `/` (`//evil.com/x` becomes `/evil.com/x`: a path on this server). A value
+with a scheme is kept only when `abs` holds and a non-empty authority follows `scheme://`;
+otherwise it becomes the path after its slashes (`https:////evil.com/x` → `/evil.com/x`). Any
+other value (a relative path such as `next`) is kept. -/
+def redirectLocation (abs : Bool) (e : Bytes) : Bytes :=
+  match e.filter locByteOk with
+  | [] => []
+  | c :: rest =>
+    if isSlashB c then 47 :: rest.dropWhile isSlashB
+    else match splitScheme (c :: rest) with
+      | some (_, r) => if abs && hasAuthority r then c :: rest else 47 :: r.dropWhile isSlashB
+      | none => c :: rest
+
+/-- The `Location` of `return code text` (a redirect code): the text with the request's variables
+expanded (`expand`), made safe by `redirectLocation`. -/
+def redirectTarget (v : Vars) (t : Bytes) : Bytes :=
+  redirectLocation (literalScheme t) (expand v t)
+
 /-! ## Actions and stat programs -/
 
 /-- What `stat` reports about a path. -/
@@ -210,13 +324,19 @@ def redirectCodes : List Nat := [301, 302, 303, 307, 308]
 
 def retAction (v : Vars) : Nat × Option Bytes → Action
   | (444, _) => .close
-  | (c, some t) => if redirectCodes.contains c then .redirect c (expand v t) else .text c (expand v t)
+  | (c, some t) => if redirectCodes.contains c then .redirect c (redirectTarget v t) else .text c (expand v t)
   | (c, none) => .error c
 
 def withQuery (uri : Bytes) (q : Option Bytes) : Bytes :=
   match q with
   | some q => uri ++ [63] ++ q
   | none => uri
+
+/-- The `Location` of the redirect for a directory requested without its trailing slash: the
+path plus `/`, percent-encoded, plus the query, through `redirectLocation` (for every path that
+`normalizePath` gives and a query of target bytes this changes nothing: `dirRedirect_plain`). -/
+def dirRedirect (np : NPath) (q : Option Bytes) : Bytes :=
+  redirectLocation false (withQuery (percentEncode (np.uri ++ [47])) q)
 
 /-- Target of an internal redirect that is written as a URI (the `try_files` fallback, an
 `error_page`): the query is split off at the first `?` and the path is normalised as it stands.
@@ -251,7 +371,7 @@ def serveStatic (l : Location) (eff : Settings) (np : NPath) (query : Option Byt
     else
       .stat (base ++ joinSegs segs) fun
         | some (.file size mtime) => .done (.file (base ++ joinSegs segs) size mtime)
-        | some .dir => .done (.redirect 301 (withQuery (percentEncode (np.uri ++ [47])) query))
+        | some .dir => .done (.redirect 301 (dirRedirect np query))
         | none => .done (.error 404)
 
 /-- The status of a `try_files … =code` fallback: the code when it is an error status (400–599);

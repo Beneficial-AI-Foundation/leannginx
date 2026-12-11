@@ -569,7 +569,7 @@ theorem route_serves_root_file (h : HttpConf) (sv : Server) (req : Request) (v :
     (route h sv req v np).run o =
       match o (root ++ np.uri) with
       | some (.file size mtime) => .file (root ++ np.uri) size mtime
-      | some .dir => .redirect 301 (withQuery (percentEncode (np.uri ++ [47])) req.query)
+      | some .dir => .redirect 301 (dirRedirect np req.query)
       | none => .error 404 := by
   intro root
   have hs := route_static h sv req v np o l root np.segs hl hsv hret hpx htf hm hd
@@ -593,7 +593,7 @@ theorem route_serves_alias_file (h : HttpConf) (sv : Server) (req : Request) (v 
     (route h sv req v np).run o =
       match o file with
       | some (.file size mtime) => .file file size mtime
-      | some .dir => .redirect 301 (withQuery (percentEncode (np.uri ++ [47])) req.query)
+      | some .dir => .redirect 301 (dirRedirect np req.query)
       | none => .error 404 := by
   intro file
   have hsafe : ∀ s ∈ p ++ rest, Safe s := hsegs ▸ normalizePath_safe raw np hn
