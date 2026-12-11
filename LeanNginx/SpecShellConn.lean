@@ -672,4 +672,178 @@ theorem connTrace_end {cx : Shell.Ctx} {ch : Chan} {sc : Bytes} {sni : Option By
   | @last pend pend' E hE =>
     exact ⟨E, [], by simp, exchange_clean hE, .inl rfl⟩
 
+/-! ## File bytes: what is sent is the file's range -/
+
+theorem run_mRead (w : World) (d : ByteArray) (hd : S.files w.rfile = some d) (n : Nat) :
+    run (mRead S n) w =
+      (.ok (d.extract w.rpos (w.rpos + n)), { w with rpos := w.rpos + (d.extract w.rpos (w.rpos + n)).size }) := by
+  unfold mRead; rw [run_mk]; simp only [hd]
+
+theorem run_bind_of_ok {α β : Type} (x : M α) (f : α → M β) (w w' : World) (a : α)
+    (h : run x w = (.ok a, w')) : run (x >>= f) w = run (f a) w' := by
+  rw [run_bind, h]
+
+theorem run_mSend (ch : Chan) (b : ByteArray) (w : World) :
+    run (mSend ch b) w = (if w.wfail.headD false then .error (IO.userError "write failed") else .ok (),
+      { w with wfail := w.wfail.tail, tr := w.tr ++ [.send ch b] }) := by
+  unfold mSend; rw [run_mk]; rfl
+
+theorem run_skipFile (d : ByteArray) :
+    ∀ fuel left (w : World), S.files w.rfile = some d → w.rpos ≤ d.size → left < fuel →
+      run (skipFile ({ read := mRead S } : FileH M) fuel left) w =
+        (.ok (), { w with rpos := min (w.rpos + left) d.size })
+  | 0, left, w, _, _, hl => absurd hl (Nat.not_lt_zero _)
+  | n + 1, left, w, hd, hp, hl => by
+    unfold skipFile
+    by_cases h0 : left = 0
+    · rw [if_pos h0, run_pure]; subst h0
+      rw [Nat.add_zero, Nat.min_eq_left hp]
+    · rw [if_neg h0, run_bind]
+      dsimp only
+      rw [run_mRead S w d hd]
+      dsimp only
+      have hsz := @ByteArray.size_extract d w.rpos (w.rpos + min left 1048576)
+      generalize d.extract w.rpos (w.rpos + min left 1048576) = c at hsz ⊢
+      by_cases he : c.isEmpty = true
+      · rw [if_pos he, run_pure]
+        have : c.size = 0 := by simpa [ByteArray.isEmpty] using he
+        have hmin : min (w.rpos + left) d.size = w.rpos + 0 := by omega
+        rw [this, hmin]
+      · rw [if_neg he]
+        have hne : c.size ≠ 0 := by
+          intro h; exact he (by simp [ByteArray.isEmpty, h])
+        refine (run_skipFile d n (left - c.size) { w with rpos := w.rpos + c.size } hd
+          (show w.rpos + c.size ≤ d.size by omega) (by omega)).trans ?_
+        show (Except.ok (), { w with rpos := min (w.rpos + c.size + (left - c.size)) d.size }) =
+          (Except.ok (), { w with rpos := min (w.rpos + left) d.size })
+        rw [show w.rpos + c.size + (left - c.size) = w.rpos + left by omega]
+
+theorem txData_send (ch : Chan) (b : ByteArray) : txData ch [.send ch b] = b.data.toList := by
+  simp [txData]
+
+theorem run_sendPieces (ch : Chan) (sc : Bytes) (sni : Option Bytes) (d : ByteArray) :
+    ∀ fuel left (w : World), S.files w.rfile = some d → w.rpos ≤ d.size → left < fuel →
+      ∃ es, (run (sendPieces (mLink ch sc sni) ({ read := mRead S } : FileH M) fuel left) w).2.tr =
+          w.tr ++ es ∧ Sends ch es ∧
+        txData ch es <+: (d.data.toList.drop w.rpos).take left ∧
+        ∀ v, (run (sendPieces (mLink ch sc sni) ({ read := mRead S } : FileH M) fuel left) w).1 = .ok v →
+          txData ch es = (d.data.toList.drop w.rpos).take left ∧ v = left - min left (d.size - w.rpos)
+  | 0, left, w, _, _, hl => absurd hl (Nat.not_lt_zero _)
+  | n + 1, left, w, hd, hp, hl => by
+    unfold sendPieces
+    by_cases h0 : left = 0
+    · rw [if_pos h0, run_pure]; subst h0
+      exact ⟨[], by simp, sends_nil ch, by simp [txData], fun v hv => by cases hv; simp [txData]⟩
+    · rw [if_neg h0, run_bind]
+      dsimp only
+      rw [run_mRead S w d hd]
+      dsimp only
+      have hsz := @ByteArray.size_extract d w.rpos (w.rpos + min left 262144)
+      have hcl0 := ba_extract_toList d w.rpos (w.rpos + min left 262144)
+      generalize d.extract w.rpos (w.rpos + min left 262144) = c at hsz hcl0 ⊢
+      by_cases he : c.isEmpty = true
+      · rw [if_pos he, run_pure]
+        have h0' : c.size = 0 := by simpa [ByteArray.isEmpty] using he
+        have hge : d.size ≤ w.rpos := by omega
+        have hdrop : d.data.toList.drop w.rpos = [] := by
+          apply List.drop_eq_nil_of_le; simp; omega
+        exact ⟨[], by simp, sends_nil ch, by simp [txData, hdrop],
+          fun v hv => by cases hv; refine ⟨by simp [txData, hdrop], by omega⟩⟩
+      · rw [if_neg he]
+        have hne : c.size ≠ 0 := by
+          intro h; exact he (by simp [ByteArray.isEmpty, h])
+        have hcs : c.size ≤ left := by
+          rw [hsz]
+          have := Nat.min_le_left (w.rpos + min left 262144) d.size
+          have := Nat.min_le_left left 262144
+          omega
+        have hcs2 : w.rpos + c.size ≤ d.size := by
+          rw [hsz]; have := Nat.min_le_right (w.rpos + min left 262144) d.size; omega
+        have hle : ¬ c.size > left := by omega
+        rw [if_neg hle, run_bind, show (mLink ch sc sni).send c = mSend ch c from rfl, run_mSend]
+        have hcl : c.data.toList = (d.data.toList.drop w.rpos).take c.size := by
+          rw [hcl0, List.extract_eq_drop_take, List.take_eq_take_iff]
+          simp only [List.length_drop, Array.length_toList, ByteArray.size_data]
+          rw [hsz]
+          have := Nat.min_le_left (w.rpos + min left 262144) d.size
+          have := Nat.min_le_right (w.rpos + min left 262144) d.size
+          omega
+        by_cases hf : w.wfail.headD false = true
+        · simp only [hf, if_true]
+          refine ⟨[.send ch c], by simp, sends_one ch c, ?_, fun v hv => by cases hv⟩
+          rw [txData_send, hcl]
+          exact List.take_prefix_take_left (by omega)
+        · simp only [hf, if_false, Bool.false_eq_true]
+          obtain ⟨es, htr, hS, hpre, hok⟩ := run_sendPieces ch sc sni d n (left - c.size)
+            { w with rpos := w.rpos + c.size, wfail := w.wfail.tail, tr := w.tr ++ [.send ch c] }
+            hd hcs2 (by omega)
+          have hsplit : (d.data.toList.drop w.rpos).take left =
+              (d.data.toList.drop w.rpos).take c.size ++
+                (d.data.toList.drop (w.rpos + c.size)).take (left - c.size) := by
+            rw [← List.drop_drop, ← List.take_add]; congr 1; omega
+          refine ⟨.send ch c :: es, htr.trans (by simp), ?_, ?_, ?_⟩
+          · intro e he
+            rcases List.mem_cons.mp he with rfl | he
+            · exact ⟨c, rfl⟩
+            · exact hS e he
+          · rw [hsplit, show (Ev.send ch c :: es) = [.send ch c] ++ es from rfl, txData_append,
+              txData_send, hcl]
+            exact (List.prefix_append_right_inj _).mpr hpre
+          · intro v hv
+            obtain ⟨h1, h2⟩ := hok v hv
+            refine ⟨?_, ?_⟩
+            · rw [hsplit, show (Ev.send ch c :: es) = [.send ch c] ++ es from rfl, txData_append,
+                txData_send, hcl, h1]
+            · rw [h2]
+              show left - c.size - min (left - c.size) (d.size - (w.rpos + c.size)) =
+                left - min left (d.size - w.rpos)
+              omega
+
+/-- **A file range is sent as it is in the file.** `sendFileRange` of an existing file `d`, from
+`off`, `len` bytes: everything it sends goes to the connection, is a prefix of the file's bytes
+`off … off+len` (cut at the file's end), and when it returns, it has sent exactly those bytes and
+returns their number. (The model's file is fixed for the whole connection: `Snap`.) -/
+theorem sendFileRange_bytes (ch : Chan) (sc : Bytes) (sni : Option Bytes) (path : String)
+    (off len : Nat) (d : ByteArray) (hd : S.files path = some d) (w : World) :
+    ∃ es, (run (sendFileRange (mops S) (mLink ch sc sni) path off len) w).2.tr = w.tr ++ es ∧
+      Sends ch es ∧ txData ch es <+: (d.data.toList.drop off).take len ∧
+      ∀ n, (run (sendFileRange (mops S) (mLink ch sc sni) path off len) w).1 = .ok n →
+        txData ch es = (d.data.toList.drop off).take len ∧ n = min len (d.size - off) := by
+  have hdrop : d.data.toList.drop (min off d.size) = d.data.toList.drop off := by
+    by_cases h : off ≤ d.size
+    · rw [Nat.min_eq_left h]
+    · rw [Nat.min_eq_right (by omega), List.drop_eq_nil_of_le (by simp),
+        List.drop_eq_nil_of_le (by simp; omega)]
+  have hOpen : run ((mops S).openFile path) w =
+      (.ok ({ read := mRead S } : FileH M), { w with rfile := path, rpos := 0 }) := by
+    show run (mOpen S path) w = _
+    unfold mOpen; rw [run_mk]; simp only [hd]
+  have hSkip := run_skipFile S d (off + 1) off { w with rfile := path, rpos := 0 } hd (by simp) (by omega)
+  obtain ⟨es, htr, hS, hpre, hok⟩ := run_sendPieces S ch sc sni d (len + 1) len
+    { ({ w with rfile := path, rpos := 0 } : World) with
+      rpos := min (({ w with rfile := path, rpos := 0 } : World).rpos + off) d.size } hd
+    (Nat.min_le_right _ _) (by omega)
+  unfold sendFileRange
+  rw [run_bind_of_ok _ _ _ _ _ hOpen]
+  rw [run_bind_of_ok _ _ _ _ _ hSkip, run_bind]
+  revert htr hok
+  generalize run (sendPieces (mLink ch sc sni) ({ read := mRead S } : FileH M) (len + 1) len)
+    { ({ w with rfile := path, rpos := 0 } : World) with
+      rpos := min (({ w with rfile := path, rpos := 0 } : World).rpos + off) d.size } = R
+  intro htr hok
+  simp only [Nat.zero_add] at hpre hok
+  rw [hdrop] at hpre hok
+  refine ⟨es, ?_, hS, hpre, ?_⟩
+  · rcases R with ⟨r, w'⟩
+    cases r <;> simpa [run_pure] using htr
+  · intro n hn
+    rcases R with ⟨r, w'⟩
+    cases r with
+    | error e => simp [run_pure] at hn
+    | ok v =>
+      simp only [run_pure, Except.ok.injEq] at hn
+      obtain ⟨h1, h2⟩ := hok v rfl
+      refine ⟨h1, ?_⟩
+      rw [← hn, h2]; omega
+
 end LeanNginx.Spec

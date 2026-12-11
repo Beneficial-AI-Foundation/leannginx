@@ -721,7 +721,7 @@ theorem tryFiles_uri_serves_request_file (h : HttpConf) (sv : Server) (req : Req
     (hitems : ∀ i ∈ items, i = b!"$uri" ∨ i = b!"$uri/")
     (path : Bytes) (size : Nat) (mtime : Int)
     (hr : (route h sv req v np).run o = .file path size mtime) :
-    path = dropTrailingSlash ((effective h sv l).root.getD defaultRoot) ++ np.uri := by
+    np.dir = false ∧ path = dropTrailingSlash ((effective h sv l).root.getD defaultRoot) ++ np.uri := by
   obtain ⟨d, _, hd⟩ := normalizePath_decoded raw np hn
   have hs := normalizeDecoded_safe d np hd
   have hroot := normalizeDecoded_root_dir d np hd
@@ -743,7 +743,7 @@ theorem tryFiles_uri_serves_request_file (h : HttpConf) (sv : Server) (req : Req
           exact tryFiles_uri_file l _ v req.query _ _ np hs hroot hv hal o last items hitems
             path size mtime hrun
   obtain ⟨hdir, hp⟩ := key _ rfl hr
-  rw [hp, normalizeDecoded_file_uri d np hd hdir]
+  exact ⟨hdir, by rw [hp, normalizeDecoded_file_uri d np hd hdir]⟩
 
 /-- **Internal redirects stay normalised.** For every configuration, request and file system: when
 routing a path of safe segments ends in an internal redirect (an index file was found, or
