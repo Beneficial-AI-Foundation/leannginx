@@ -42,9 +42,6 @@ def expandWith (look : Bytes → Option Bytes) : Nat → Bytes → Bytes
     | none => 36 :: expandWith look fuel rest
   | fuel + 1, c :: rest => c :: expandWith look fuel rest
 
-/-- The request field `$http_<name>` reads: `_` as `-`, lower case. -/
-def httpVarField (n : Bytes) : Bytes := lowerB (n.map fun c => if c == 95 then 45 else c)
-
 /-- nginx's `$proxy_add_x_forwarded_for`: the client's `X-Forwarded-For` values, then the client
 address. -/
 def addXForwardedFor (hs : List (Bytes × Bytes)) (addr : Bytes) : Bytes :=

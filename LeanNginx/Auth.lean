@@ -169,48 +169,66 @@ def basicOk (users : List (Bytes × Bytes)) (authz : Option Bytes) : Bool :=
     | none => false
   | none => false
 
-/-- A stored hash no password matches: SHA-256-crypt output is 43 characters, this one is 1.
-`basicOkTimed` checks a password against it when the user name is unknown. -/
-def dummyCrypt : Bytes := b!"$5$lnginx.dummy$*"
-
-theorem verifyCrypt_dummy (pw : Bytes) : verifyCrypt dummyCrypt pw = false := by
-  unfold verifyCrypt
-  split
-  · rfl
-  · have hp : parseCrypt5 dummyCrypt = some (5000, b!"lnginx.dummy", b!"*") := by decide +kernel
-    rw [hp]
-    simp only
-    apply beq_false_of_ne
-    intro h
-    have := congrArg List.length h
-    rw [cryptEncode256_length] at this
-    simp at this
-
 /-- `verifyCrypt` refuses every password for a stored hash it cannot parse. -/
 theorem verifyCrypt_unparsed (h pw : Bytes) (hp : parseCrypt5 h = none) : verifyCrypt h pw = false := by
   unfold verifyCrypt; split
   · rfl
   · rw [hp]
 
-/-- `basicOk` as it runs, hashing the password even when the answer is already known to be no:
-against `dummyCrypt` (5,000 rounds) when no user has the name sent, or when that user's stored
-hash is not a SHA-256-crypt hash this server accepts. So a wrong password takes about as long for
-an unknown name as for a known one.
+/-- The largest `rounds` of the user file's SHA-256-crypt hashes, and at least 1000 (the smallest
+`parseCrypt5` accepts). Every check against this file hashes exactly this many rounds
+(`authRuns_rounds`). -/
+def fileRounds (users : List (Bytes × Bytes)) : Nat :=
+  (users.filterMap fun e => (parseCrypt5 e.2).map (·.1)).foldl max 1000
 
-What this does **not** give (timing is not modelled, so none of this is proved):
-* A user whose hash has `rounds=N` with `N ≠ 5000` costs `N` rounds instead of 5,000, so the
-  answer time tells that such a user exists. Use the default rounds (`openssl passwd -5`).
-* The work grows with the password length (up to `maxPasswordLen`), as in nginx; a password
-  longer than that is refused at once for every name.
-* SHA-256 and the comparison of the encoded hash (`==` on lists) are not constant time; only
-  the user-name lookup is hidden. -/
+/-- The salt of the padding runs: 16 bytes, as long as the longest salt `parseCrypt5` accepts. -/
+def dummySalt : Bytes := b!"lnginx.dummysalt"
+
+/-- The SHA-256-crypt runs the check makes for user name `u`, as (salt, rounds, expected
+encoding): for a user with a usable hash of `n` rounds, that hash and a padding run of
+`fileRounds users - n` rounds; for an unknown user or an unusable hash, one padding run of
+`fileRounds users` rounds. A padding run has no expected encoding and never matches. -/
+def authRuns (users : List (Bytes × Bytes)) (u : Bytes) : List (Bytes × Nat × Option Bytes) :=
+  match users.find? (·.1 == u) with
+  | some e =>
+    match parseCrypt5 e.2 with
+    | some (n, salt, enc) => [(salt, n, some enc), (dummySalt, fileRounds users - n, none)]
+    | none => [(dummySalt, fileRounds users, none)]
+  | none => [(dummySalt, fileRounds users, none)]
+
+/-- One run: hash `pw` with the run's salt and rounds. It matches when the encoding is the
+expected one; a padding run never matches (an encoding is never empty, `cryptEncode256_length`),
+but its hash is computed all the same. -/
+def runMatches (pw : Bytes) (r : Bytes × Nat × Option Bytes) : Bool :=
+  let enc := cryptEncode256 (sha256CryptRaw (toBA pw) (toBA r.1) r.2.1)
+  match r.2.2 with
+  | some e => enc == e
+  | none => enc.isEmpty
+
+/-- `basicOk` as it runs: a password longer than `maxPasswordLen` is refused before any hashing,
+for every user name; otherwise every run of `authRuns` is computed (`List.map` is strict) and the
+answer is yes when one matches. The number of SHA-256-crypt rounds hashed is `fileRounds users`
+for every user name, known or not, and whether its hash is usable or not (`authRuns_rounds`), so
+the rounds do not tell which users exist.
+What this does **not** give (time is not modelled; only the rounds are):
+* A round's cost also depends on the salt's length (the padding salt has the maximum, 16 bytes)
+  and on the password's length (the same password in every run).
+* SHA-256 and the comparison of the encoded hash (`==` on lists) are not constant time.
+* Every check costs the file's largest rounds: a user stored with `rounds=500000` makes every
+  request to that location cost 500,000 rounds. -/
 def basicOkTimed (users : List (Bytes × Bytes)) (authz : Option Bytes) : Bool :=
   match authz.bind basicCreds with
   | some (u, p) =>
-    match users.find? (·.1 == u) with
-    | some e => if (parseCrypt5 e.2).isSome then verifyCrypt e.2 p else verifyCrypt dummyCrypt p
-    | none => verifyCrypt dummyCrypt p
+    if maxPasswordLen < p.length then false
+    else ((authRuns users u).map (runMatches p)).any id
   | none => false
+
+theorem runMatches_pad (pw salt : Bytes) (n : Nat) : runMatches pw (salt, n, none) = false := by
+  unfold runMatches
+  simp only
+  cases h : cryptEncode256 (sha256CryptRaw (toBA pw) (toBA salt) n) with
+  | nil => have := cryptEncode256_length (sha256CryptRaw (toBA pw) (toBA salt) n); rw [h] at this; cases this
+  | cons _ _ => rfl
 
 /-- The timed check decides exactly what `basicOk` decides; compiled code runs it. -/
 @[csimp] theorem basicOk_eq_timed : @basicOk = @basicOkTimed := by
@@ -218,12 +236,27 @@ def basicOkTimed (users : List (Bytes × Bytes)) (authz : Option Bytes) : Bool :
   unfold basicOk basicOkTimed
   split
   · rename_i u p _
-    cases users.find? (·.1 == u) with
-    | none => simp [verifyCrypt_dummy]
-    | some e =>
-      cases hp : parseCrypt5 e.2 with
-      | none => simp [verifyCrypt_dummy, verifyCrypt_unparsed _ _ hp]
-      | some _ => simp [hp]
+    by_cases hl : maxPasswordLen < p.length
+    · rw [if_pos hl]
+      cases users.find? (·.1 == u) with
+      | none => rfl
+      | some e => simp [verifyCrypt, hl]
+    · rw [if_neg hl]
+      unfold authRuns
+      cases users.find? (·.1 == u) with
+      | none => simp [runMatches_pad]
+      | some e =>
+        cases hp : parseCrypt5 e.2 with
+        | none =>
+          simp only [hp, List.map_cons, List.map_nil, runMatches_pad, List.any_cons, List.any_nil,
+            id, Bool.or_false, Option.any_some]
+          exact verifyCrypt_unparsed _ _ hp
+        | some x =>
+          obtain ⟨n, salt, enc⟩ := x
+          simp only [hp, List.map_cons, List.map_nil, runMatches_pad, List.any_cons, List.any_nil,
+            id, Bool.or_false, Option.any_some]
+          unfold verifyCrypt runMatches
+          simp [hl, hp]
   · rfl
 
 /-- The users of a user file whose stored hash this server will never accept (not `$5$`, or

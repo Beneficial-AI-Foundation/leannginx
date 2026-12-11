@@ -1019,7 +1019,7 @@ theorem pickIdentityBy_spec {α : Type} (ident : Server → Option α) (servers 
     | some j =>
       rw [hi] at hp
       cases hp
-      have hm := selectServer_port servers port _ sv hc
+      have hm := certServer_port servers port sni sv hc
       exact ⟨sv, List.mem_filter.mpr ⟨hm.1, hm.2⟩, hi⟩
     | none =>
       rw [hi] at hp

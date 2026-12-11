@@ -399,6 +399,191 @@ def securityRejected : List (Bytes × String) :=
   [(b!"user",
       "leannginx does not drop privileges, so running it as root to bind ports 80/443 would stay root. Run it as a non-root user instead.")]
 
+/-! ### Variables in arguments
+
+`return` texts and `try_files` entries are expanded with the request's variables (`Vars.lookup`
+in `Route.lean`: `routeVarKnown` names exactly the variables it knows, `lookup_isSome_iff`). Every
+other directive uses its arguments as written. `nginx -t` refuses a variable leannginx does not
+implement (`$1`, `$foo`, …) and any variable in a directive that is not expanded (`alias`,
+`root`, `index`, `error_page`, `add_header`, `proxy_pass`, …), instead of sending it as text
+(`argsError`, checked by `classify` for every directive). -/
+
+def isVarByte (c : UInt8) : Bool := isAlpha c || isDigit c || c == 95
+
+/-- The variable names a value refers to (`$name`, `${name}`), in order. -/
+def varRefs : Nat → Bytes → List Bytes
+  | 0, _ => []
+  | _, [] => []
+  | fuel + 1, 36 :: 123 :: rest =>
+    let n := rest.takeWhile isVarByte
+    n :: varRefs fuel (rest.drop n.length)
+  | fuel + 1, 36 :: rest =>
+    let n := rest.takeWhile isVarByte
+    (if n.isEmpty then [] else [n]) ++ varRefs fuel (rest.drop n.length)
+  | fuel + 1, _ :: rest => varRefs fuel rest
+
+/-- The variable names of all of a directive's arguments. -/
+def argRefs (args : List Bytes) : List Bytes := args.flatMap fun a => varRefs (a.length + 1) a
+
+/-- The variables routing expands by name. -/
+def routeVarNames : List Bytes :=
+  [b!"uri", b!"document_uri", b!"request_uri", b!"args", b!"query_string", b!"is_args", b!"host",
+   b!"server_name", b!"request_method", b!"remote_addr", b!"server_port", b!"scheme"]
+
+/-- The variable families routing expands: `$arg_NAME` (a query argument), `$http_NAME` (request
+fields), `$cookie_NAME` (a cookie). The name after the prefix must not be empty. -/
+def varPrefixes : List Bytes := [b!"arg_", b!"http_", b!"cookie_"]
+
+/-- A variable routing knows (`Vars.lookup` gives a value for it, for every request). -/
+def routeVarKnown (n : Bytes) : Bool :=
+  routeVarNames.contains n || varPrefixes.any fun p => isPrefixB p n && p.length < n.length
+
+/-- The request field `$http_<name>` reads: `_` as `-`, lower case. -/
+def httpVarField (n : Bytes) : Bytes := lowerB (n.map fun c => if c == 95 then 45 else c)
+
+/-- nginx's `$arg_NAME`: the value of the first `NAME=value` argument of the query (`&`-separated,
+the name compared case-insensitively, the value as sent, not decoded). -/
+def argValue (args name : Bytes) : Option Bytes :=
+  (splitOnByte 38 args).findSome? fun kv =>
+    match splitFirst 61 kv with
+    | (k, some val) => if lowerB k == lowerB name then some val else none
+    | _ => none
+
+/-- nginx's `$cookie_NAME`: the value of the first cookie `NAME=value` of the request's `Cookie`
+fields (`;`-separated, trimmed, the name compared case-insensitively). -/
+def cookieValue (hs : List (Bytes × Bytes)) (name : Bytes) : Option Bytes :=
+  ((headerVals hs b!"cookie").flatMap (splitOnByte 59)).findSome? fun kv =>
+    match splitFirst 61 (trimWS kv) with
+    | (k, some val) => if lowerB k == lowerB name then some val else none
+    | _ => none
+
+/-! ### Redirect texts with a host
+
+A `return` redirect text that writes `scheme://` (a scheme, or `$scheme`) names a host: the
+authority text after `//` (`authText`) is an optional leading variable (`$host`) and then the
+bytes before the first `/ \ ? #` or `$`. `Route.redirectTarget` keeps that authority apart from
+what follows, so a variable after it (`https://example.com$args`) can never change the host, and
+`nginx -t` refuses texts whose host would come from the request or be empty
+(`redirectTextError`). -/
+
+/-- Bytes a `Location` keeps: printable ASCII except space, and bytes from 128 up. -/
+def locByteOk (c : UInt8) : Bool := 32 < c && c != 127
+
+/-- A byte that ends a URL's authority for a browser: `/`, `\`, `?`, `#`. -/
+def authEndB (c : UInt8) : Bool := c == 47 || c == 92 || c == 63 || c == 35
+
+/-- A byte of a URI scheme after its first letter (RFC 3986 §3.1). -/
+def schemeByte (c : UInt8) : Bool := isAlpha c || isDigit c || c == 43 || c == 45 || c == 46
+
+/-- `scheme:` at the start of `b` (a letter, then letters, digits, `+`, `-`, `.`): the scheme and
+what follows the colon. -/
+def splitScheme (b : Bytes) : Option (Bytes × Bytes) :=
+  if (b.head?.map isAlpha) == some true && (b.dropWhile schemeByte).head? == some 58 then
+    some (b.takeWhile schemeByte, (b.dropWhile schemeByte).drop 1)
+  else none
+
+/-- `scheme://` at the start of a redirect text: `some s` for a written scheme `s`, `none` for
+`$scheme://` or `${scheme}://`; and what follows the `//`. -/
+def schemePrefix (t : Bytes) : Option (Option Bytes × Bytes) :=
+  if isPrefixB b!"$scheme://" t then some (none, t.drop 10)
+  else if isPrefixB b!"${scheme}://" t then some (none, t.drop 12)
+  else match splitScheme t with
+    | some (s, 47 :: 47 :: rest) => some (some s, rest)
+    | _ => none
+
+/-- A variable reference at the start of `b` (`$name` with a non-empty name, or `${name}`), and
+the rest. -/
+def leadingVar (b : Bytes) : Bytes × Bytes :=
+  match b with
+  | 36 :: 123 :: rest =>
+    let n := rest.takeWhile isVarByte
+    match rest.drop n.length with
+    | 125 :: r => (36 :: 123 :: (n ++ [125]), r)
+    | _ => ([], b)
+  | 36 :: rest =>
+    let n := rest.takeWhile isVarByte
+    if n.isEmpty then ([], b) else (36 :: n, rest.drop n.length)
+  | _ => ([], b)
+
+/-- A byte of the written part of an authority: not `/ \ ? #` and not `$`. -/
+def authLitByte (c : UInt8) : Bool := !authEndB c && c != 36
+
+/-- The authority text at the start of what follows `scheme://`: a leading variable reference, if
+any, then the bytes up to the first `/ \ ? #` or `$`; and the rest. -/
+def authText (b : Bytes) : Bytes × Bytes :=
+  ((leadingVar b).1 ++ (leadingVar b).2.takeWhile authLitByte, (leadingVar b).2.dropWhile authLitByte)
+
+/-- Host variables an authority may consist of: `$host` and `$server_name` (`${…}` too). -/
+def hostVarRefs : List Bytes := [b!"$host", b!"${host}", b!"$server_name", b!"${server_name}"]
+
+/-- Variables that may follow the authority directly: they always start a path. -/
+def pathVarRefs : List Bytes :=
+  [b!"$request_uri", b!"${request_uri}", b!"$uri", b!"${uri}", b!"$document_uri", b!"${document_uri}"]
+
+/-- `nginx -t`'s check of a redirect text that writes `scheme://`: the authority is a host
+variable (`$host`, `$server_name`) or written out, and then non-empty, without `@` (no userinfo,
+RFC 9110 §4.2.4) and not starting with `:` (an empty host, §4.2.1); a variable right after it
+must be one that starts a path (`$request_uri`, `$uri`). -/
+def redirectTextError (t : Bytes) : Option String :=
+  match schemePrefix t with
+  | none => none
+  | some (_, rest) =>
+    let v := (leadingVar rest).1
+    let lit := (leadingVar rest).2.takeWhile authLitByte
+    let r := (authText rest).2
+    if !v.isEmpty && !hostVarRefs.contains v then
+      some s!"the host of redirect \"{toStr t}\" comes from \"{toStr v}\": only $host and $server_name may stand for the host"
+    else if v.isEmpty && (lit.isEmpty || lit.head? == some 58) then
+      some s!"redirect \"{toStr t}\" has an empty host (RFC 9110 §4.2.1)"
+    else if !lit.all locByteOk then
+      some s!"redirect \"{toStr t}\" has a space or a control byte in its host"
+    else if lit.contains 64 then
+      some s!"redirect \"{toStr t}\" carries userinfo (\"@\"), which RFC 9110 §4.2.4 forbids in a generated URI"
+    else if r.head? == some 36 && !pathVarRefs.any (isPrefixB · r) then
+      some s!"in redirect \"{toStr t}\" a variable follows the host directly and could change it: put \"/\" before it (only $request_uri and $uri may follow the host)"
+    else none
+
+/-- The redirect text of a `return` directive's arguments, if it has one: `return code URL` with
+a redirect code, or `return URL`. -/
+def returnRedirectText (args : List Bytes) : Option Bytes :=
+  match args with
+  | [a] => if (parseNat? a).isNone then some a else none
+  | [c, t] => match parseNat? c with
+    | some n => if [301, 302, 303, 307, 308].contains n then some t else none
+    | none => none
+  | _ => none
+
+/-- Directives whose arguments are expanded with the request's variables. -/
+def expandingDirectives : List Bytes := [b!"return", b!"try_files"]
+
+/-- Directives whose arguments are used as written: a variable there would be sent or used as
+text, so `nginx -t` refuses it. -/
+def literalDirectives : List Bytes :=
+  [b!"root", b!"alias", b!"index", b!"error_page", b!"add_header", b!"proxy_pass", b!"auth_basic",
+   b!"auth_basic_user_file", b!"ssl_certificate", b!"ssl_certificate_key", b!"default_type"]
+
+/-- `nginx -t`'s checks of a directive's arguments, before anything else: variables only where
+they are expanded and only known ones (regex captures `$1`…`$9` are not implemented), no absolute
+`index` file (nginx's internal redirect to it is not implemented), and a safe host in a
+redirect (`redirectTextError`). -/
+def argsError (d : Directive) : Option String :=
+  if expandingDirectives.contains d.name then
+    match (argRefs d.args).find? (fun x => !routeVarKnown x) with
+    | some x =>
+      if !x.isEmpty && x.all isDigit then
+        some s!"regex capture \"${toStr x}\" in \"{toStr d.name}\" is not supported by leannginx"
+      else some s!"unknown \"{toStr x}\" variable in \"{toStr d.name}\" (or not supported by leannginx)"
+    | none =>
+      if d.name == b!"return" then (returnRedirectText d.args).bind redirectTextError else none
+  else if literalDirectives.contains d.name then
+    match (argRefs d.args).head? with
+    | some x => some s!"variables are not supported in \"{toStr d.name}\" (\"${toStr x}\" would be used as written)"
+    | none =>
+      if d.name == b!"index" && d.args.any (·.head? == some 47) then
+        some "an absolute \"index\" file (an internal redirect in nginx) is not supported by leannginx; use a relative name or try_files"
+      else none
+  else none
+
 /-- The block a directive appears in. -/
 inductive Ctx where
   | main | events | http | server | location
@@ -497,6 +682,9 @@ def classify (ctx : Ctx) (d : Directive) : Except String (Option Known) :=
   | some reason =>
     .error s!"directive \"{toStr d.name}\" is not supported and silently accepting it would disable a protection: {reason}"
   | none =>
+    match argsError d with
+    | some e => .error e
+    | none =>
     match Known.ofName d.name with
     | some k => if k.ctxs.contains ctx then .ok (some k) else .error (misplaced k ctx)
     | none =>
@@ -578,27 +766,10 @@ def proxySetRefused : List Bytes :=
   [b!"content-length", b!"transfer-encoding", b!"connection", b!"upgrade", b!"keep-alive", b!"te",
    b!"trailer", b!"proxy-connection", b!"expect", b!"via", b!"max-forwards"]
 
-/-- Variables a `proxy_set_header` value may use: the routing variables (`Vars.lookup`), the
-proxy's own (`$proxy_host`, `$proxy_port`, `$proxy_add_x_forwarded_for`) and `$http_<name>`. -/
+/-- Variables a `proxy_set_header` value may use: the routing variables (`routeVarKnown`) and the
+proxy's own (`$proxy_host`, `$proxy_port`, `$proxy_add_x_forwarded_for`). -/
 def proxyVarKnown (n : Bytes) : Bool :=
-  [b!"uri", b!"document_uri", b!"request_uri", b!"args", b!"query_string", b!"is_args", b!"host",
-   b!"server_name", b!"request_method", b!"remote_addr", b!"server_port", b!"scheme",
-   b!"proxy_host", b!"proxy_port", b!"proxy_add_x_forwarded_for"].contains n ||
-  (isPrefixB b!"http_" n && n.length > 5)
-
-def isVarByte (c : UInt8) : Bool := isAlpha c || isDigit c || c == 95
-
-/-- The variable names a value refers to (`$name`, `${name}`), in order. -/
-def varRefs : Nat → Bytes → List Bytes
-  | 0, _ => []
-  | _, [] => []
-  | fuel + 1, 36 :: 123 :: rest =>
-    let n := rest.takeWhile isVarByte
-    n :: varRefs fuel (rest.drop n.length)
-  | fuel + 1, 36 :: rest =>
-    let n := rest.takeWhile isVarByte
-    (if n.isEmpty then [] else [n]) ++ varRefs fuel (rest.drop n.length)
-  | fuel + 1, _ :: rest => varRefs fuel rest
+  routeVarKnown n || [b!"proxy_host", b!"proxy_port", b!"proxy_add_x_forwarded_for"].contains n
 
 /-- The arguments of `proxy_set_header name value`: a token name that is not refused
 (`proxySetRefused`) and not already set in this block, a value of legal field bytes whose
@@ -1047,10 +1218,21 @@ def shadowWarnings (h : HttpConf) : List String :=
   h.servers.flatMap fun sv => (regexShadows h sv).map fun (p, r) =>
     s!"regex location \"{toStr r.uri}\" can match URIs under location \"{toStr p.uri}\" and then answers them instead (a regex wins over a plain prefix, as in nginx), but it does not require the same auth_basic and allow/deny, so those URIs are served without that protection; write \"location ^~ {toStr p.uri}\" or give the regex location the same protection"
 
+/-- A `listen` whose address and port another `listen` also names, one with `ssl` and the other
+without. The server opens one socket per address and port, so such a pair would put the plain
+server behind TLS, with another server's certificate; `nginx -t` refuses it (nginx itself would
+also speak TLS to both). -/
+def sslConflict (servers : List Server) : Option Listen :=
+  let ls := servers.flatMap (·.listens)
+  ls.find? fun l => ls.any fun l' => l'.addr == l.addr && l'.port == l.port && l'.ssl != l.ssl
+
 /-- Elaborate the directive tree (after `include` expansion). Returns the config and warnings. -/
 def elabConfig (ds : List Directive) : Except String (Config × List String) := do
   let st ← foldBody mainStep {} ds
   if !st.http then throw "no \"http\" block in the configuration"
-  pure (st.cfg, configWarnings ds ++ shadowWarnings st.cfg.http)
+  match sslConflict st.cfg.http.servers with
+  | some l =>
+    throw s!"\"listen {l.addr.getD "*"}:{l.port}\" is used with \"ssl\" in one server and without it in another: leannginx opens one socket per address and port, so use \"ssl\" on all of them or on none"
+  | none => pure (st.cfg, configWarnings ds ++ shadowWarnings st.cfg.http)
 
 end LeanNginx

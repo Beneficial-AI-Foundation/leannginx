@@ -577,10 +577,12 @@ theorem route_serves_root_file (h : HttpConf) (sv : Server) (req : Request) (v :
   rw [← normalizePath_file_uri raw np hn hd] at hs
   exact hs
 
-/-- **The right file, with `alias`.** `location /img { alias /data/img/; }` (or
-`location /img/ …`): a GET or HEAD for `/img/x/y` looks at exactly `/data/img/x/y` and answers
-from it as above. Stated for every location prefix `/p₁/…/pₖ` (with or without the trailing
-slash) and every remainder `x/y/…` below it. -/
+/-- **The right file, with `alias`.** `location /img { alias /data/img/; }`, `location /img {
+alias /data/img; }` or `location /img/ { alias /data/img/; }`: a GET or HEAD for `/img/x/y` looks
+at exactly `/data/img/x/y` and answers from it as above. Stated for every location prefix
+`/p₁/…/pₖ` and every remainder `x/y/…` below it; with the prefix's trailing slash, for an alias
+with one (`location /img/ { alias /data/img; }` serves `/img/x` from `/data/imgx`, as nginx does,
+`route_serves_alias_glued`). -/
 theorem route_serves_alias_file (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
     (raw : Bytes) (np : NPath) (hn : normalizePath raw = some np) (o : Bytes → Option Kind)
     (l : Location) (hl : (selectLocation sv.locations np.uri).getD defaultLocation = l)
@@ -588,7 +590,7 @@ theorem route_serves_alias_file (h : HttpConf) (sv : Server) (req : Request) (v 
     (htf : l.tryFiles = none) (a : Bytes) (hal : l.alias = some a)
     (hm : req.method = b!"GET" ∨ req.method = b!"HEAD") (hd : np.dir = false)
     (p rest : List Bytes) (hsegs : np.segs = p ++ rest) (hne : rest ≠ [])
-    (hpre : l.uri = joinSegs p ∨ l.uri = joinSegs p ++ [47]) :
+    (hpre : l.uri = joinSegs p ∨ (l.uri = joinSegs p ++ [47] ∧ a.getLast? = some 47)) :
     let file := dropTrailingSlash a ++ joinSegs rest
     (route h sv req v np).run o =
       match o file with
@@ -598,9 +600,64 @@ theorem route_serves_alias_file (h : HttpConf) (sv : Server) (req : Request) (v 
   intro file
   have hsafe : ∀ s ∈ p ++ rest, Safe s := hsegs ▸ normalizePath_safe raw np hn
   have hu := normalizePath_file_uri raw np hn hd
-  refine route_static h sv req v np o l _ rest hl hsv hret hpx htf hm hd ?_
-  simp only [fsTarget, hal, hu, hsegs, alias_segs p rest l.uri hsafe hpre hne]
-  rfl
+  cases hsp : aliasSplit l a with
+  | none =>
+    refine route_static h sv req v np o l _ rest hl hsv hret hpx htf hm hd ?_
+    simp only [fsTarget, hal, hu, hsegs, hsp, alias_segs p rest l.uri hsafe (hpre.imp id (·.1)) hne]
+    rfl
+  | some pl =>
+    obtain ⟨parent, last⟩ := pl
+    obtain ⟨ha, hlast, hnl, _⟩ := aliasSplit_spec l a parent last hsp
+    have hpu : l.uri = joinSegs p := by
+      rcases hpre with h1 | ⟨_, h2⟩
+      · exact h1
+      · exact absurd h2 hnl
+    have hr : ∀ s ∈ rest, Safe s := fun s hs => hsafe s (List.mem_append_right _ hs)
+    have hns : ∀ r ∈ rest, ∀ c ∈ r, c ≠ 47 := fun r hr' => safe_no_slash r (hr r hr')
+    have hfile : file = parent ++ joinSegs (last :: rest) := by
+      show dropTrailingSlash a ++ joinSegs rest = _
+      rw [dropTrailingSlash_noslash a hnl, ha]
+      simp [joinSegs]
+    rw [hfile]
+    refine route_static h sv req v np o l parent (last :: rest) hl hsv hret hpx htf hm hd ?_
+    have hrem : np.uri.drop l.uri.length = joinSegs rest := by
+      rw [hu, hsegs, hpu]; simp [joinSegs]
+    have hsplit := splitOnByte_joinSegs rest [] (by simp) hns
+    rw [List.nil_append] at hsplit
+    have hlast' : segOk (last ++ []) = true := by rw [List.append_nil]; exact hlast
+    simp only [fsTarget, hal, hsp, hrem, hsplit, normSegs_safe_id rest [] hr, hlast', List.reverse_nil,
+      List.nil_append, List.append_nil, ite_true]
+    rw [if_pos (show segOk last = true from hlast)]
+
+/-- **`alias` continued by the URI, as in nginx.** In a prefix location whose alias has no
+trailing `/` (`location /img/ { alias /data/img; }`, or `location /img { alias /data/img; }` with
+`/imgx/y`), the file is the alias followed by the rest of the URI as written: the rest's first
+piece `piece` continues the alias's last name (`/img/x/y` → `/data/imgx/y`). The combined name
+must be a safe segment, so the path stays in the alias's directory (`baseOf`, R7). -/
+theorem fsTarget_alias_glued (l : Location) (eff : Settings) (np : NPath) (a parent last : Bytes)
+    (hal : l.alias = some a) (hsp : aliasSplit l a = some (parent, last))
+    (piece : Bytes) (more : List Bytes) (hrem : splitOnByte 47 (np.uri.drop l.uri.length) = piece :: more)
+    (segs : List Bytes) (hn : normSegs more [] = some segs) (hok : Safe (last ++ piece)) :
+    fsTarget l eff np = some (parent, (last ++ piece) :: segs) ∧
+      parent ++ joinSegs ((last ++ piece) :: segs) = a ++ piece ++ joinSegs segs := by
+  obtain ⟨ha, _, _, _⟩ := aliasSplit_spec l a parent last hsp
+  refine ⟨?_, by rw [ha]; simp [joinSegs]⟩
+  have hok' : segOk (last ++ piece) = true := hok
+  simp only [fsTarget, hal, hsp, hrem, hn, hok', ite_true]
+
+/-- The two nginx cases of the re-review, concretely: `location /img { alias /srv/img; }` serves
+`/imgx/a` from `/srv/imgx/a`, and `location /al/ { alias /srv/img; }` serves `/al/a` from
+`/srv/imga`; with the trailing slash on the alias nothing is glued. -/
+theorem vector_alias_glue :
+    let l1 : Location := { kind := .pre, uri := b!"/img", alias := some b!"/srv/img" }
+    let l2 : Location := { kind := .pre, uri := b!"/al/", alias := some b!"/srv/img" }
+    let l3 : Location := { kind := .pre, uri := b!"/al/", alias := some b!"/srv/img/" }
+    let np1 : NPath := { segs := [b!"imgx", b!"a"], dir := false }
+    let np2 : NPath := { segs := [b!"al", b!"a"], dir := false }
+    ((fsTarget l1 {} np1).map fun (b, s) => b ++ joinSegs s) = some b!"/srv/imgx/a" ∧
+    ((fsTarget l2 {} np2).map fun (b, s) => b ++ joinSegs s) = some b!"/srv/imga" ∧
+    ((fsTarget l3 {} np2).map fun (b, s) => b ++ joinSegs s) = some b!"/srv/img/a" := by
+  decide +kernel
 
 /-- **No directory listing unless it is switched on.** For every configuration, request and
 file system: if routing answers with a directory listing, then `autoindex on` is in effect for
@@ -931,9 +988,9 @@ theorem fileResponse_body_in_file (req : Request) (mime : Bytes) (size : Nat) (m
       (b!"Content-Length", decDigits len) ∈ (fileResponse req mime size mtime now tag).headers := by
   unfold fileResponse at *
   simp only at *
-  have hb := fileAnswer_part_bounds req size tag (lastModified mtime now)
+  have hb := fileAnswer_part_bounds req size tag (lastModified mtime now) now
   revert h hb
-  generalize fileAnswer req size tag (lastModified mtime now) = fa
+  generalize fileAnswer req size tag (lastModified mtime now) now = fa
   intro h hb
   cases fa with
   | notModified => simp at h
@@ -1090,9 +1147,9 @@ theorem selectServer_port (servers : List Server) (port : Nat) (host : Option By
     simp only [Option.orElse_eq_orElse, Option.orElse_eq_or, Option.or_eq_some_iff] at h
     rcases h with h | ⟨_, h | ⟨_, h⟩⟩
     · cases host with
-      | none => simp at h
+      | none => exact List.mem_of_find?_eq_some h
       | some hh =>
-        simp only [Option.bind_some, Option.orElse_eq_orElse, Option.orElse_eq_or,
+        simp only [Option.orElse_eq_orElse, Option.orElse_eq_or,
           Option.or_eq_some_iff] at h
         rcases h with h | ⟨_, h⟩
         · exact List.mem_of_find?_eq_some h

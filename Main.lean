@@ -929,7 +929,9 @@ def main (args : List String) : IO UInt32 := do
   let users := userTable userFiles
   -- directories that `root`/`alias` serve from and that sit on a case-insensitive file system
   let dirs := (cfg.http.s.root.toList ++ cfg.http.servers.flatMap fun sv =>
-    sv.s.root.toList ++ sv.locations.flatMap fun l => l.s.root.toList ++ l.alias.toList).map dropTrailingSlash
+    sv.s.root.toList ++ sv.locations.flatMap fun l => l.s.root.toList ++ l.alias.toList ++
+      -- an alias the URI may continue (`aliasSplit`) serves from its own directory too
+      (l.alias.bind fun a => (aliasSplit l a).map (·.1)).toList).map dropTrailingSlash
   let mut caseless := []
   for d in dirs.eraseDups do
     if ← caselessDir d then caseless := d :: caseless

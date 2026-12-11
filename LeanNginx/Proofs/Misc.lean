@@ -172,8 +172,8 @@ theorem rangeFor_bounds (req : Request) (size : Nat) (a b : Nat)
   · cases h
 
 /-- A 206 answer is the range `rangeFor` resolved. -/
-theorem fileAnswer_part (req : Request) (size : Nat) (tag : Bytes) (lm : Int) (a b : Nat)
-    (h : fileAnswer req size tag lm = .part a b) : rangeFor req size = .part a b := by
+theorem fileAnswer_part (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) (a b : Nat)
+    (h : fileAnswer req size tag lm now = .part a b) : rangeFor req size = .part a b := by
   unfold fileAnswer at h
   split at h
   · cases h
@@ -189,9 +189,9 @@ theorem fileAnswer_part (req : Request) (size : Nat) (tag : Bytes) (lm : Int) (a
         · cases h; exact hrr
       · cases h
 
-theorem fileAnswer_part_bounds (req : Request) (size : Nat) (tag : Bytes) (lm : Int) (a b : Nat)
-    (h : fileAnswer req size tag lm = .part a b) : a ≤ b ∧ b < size :=
-  rangeFor_bounds req size a b (fileAnswer_part req size tag lm a b h)
+theorem fileAnswer_part_bounds (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) (a b : Nat)
+    (h : fileAnswer req size tag lm now = .part a b) : a ≤ b ∧ b < size :=
+  rangeFor_bounds req size a b (fileAnswer_part req size tag lm now a b h)
 
 /-! ## Host bytes -/
 

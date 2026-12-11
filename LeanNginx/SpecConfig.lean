@@ -266,7 +266,7 @@ theorem securityNames_not_ignored :
 theorem classify_security (ctx : Ctx) (d : Directive)
     (hn : d.name ∈ securityNames ∨ d.name ∈ securityRejected.map Prod.fst) :
     ¬ Accepted ctx d := by
-  rintro ⟨hsec, hk⟩
+  rintro ⟨hsec, _, hk⟩
   rcases hn with hn | hn
   · obtain ⟨h1, h2, h3⟩ := securityNames_not_ignored _ hn
     rcases hk with ⟨k, hk, _⟩ | ⟨_, _, hl, _⟩

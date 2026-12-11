@@ -342,7 +342,7 @@ theorem regexShadows_sound (h : HttpConf) (sv : Server) (hno : regexShadows h sv
 /-- `nginx -t` prints every warning of `shadowWarnings` (after the directive warnings). -/
 theorem elabConfig_warnings (ds : List Directive) (cfg : Config) (w : List String)
     (h : elabConfig ds = .ok (cfg, w)) : w = configWarnings ds ++ shadowWarnings cfg.http := by
-  obtain ⟨st, _, _, rfl, hw⟩ := elabConfig_ok ds cfg w h
+  obtain ⟨st, _, _, rfl, hw, _⟩ := elabConfig_ok ds cfg w h
   exact hw
 
 /-- No shadow warning means no shadowing pair in any server. -/

@@ -154,6 +154,17 @@ def absoluteRest (t : Bytes) : Option Bytes :=
   else if isPrefixB b!"https://" (lowerB t) then some (t.drop 8)
   else none
 
+/-- The authority of an absolute-form target (after `scheme://`) and what follows it (RFC 3986
+§3.2: the authority ends at the first `/`, `?` or `#`; `#` is not a target byte). The second part
+is the rest after the authority's `/` (`none` when nothing follows); a query right after the
+authority (`http://h?q`) is kept, so the path is then `/` (RFC 9112 §3.2.2, RFC 3986 §6.2.3). -/
+def splitAuthority (rest : Bytes) : Bytes × Option Bytes :=
+  let a := rest.takeWhile (fun c => c != 47 && c != 63)
+  match rest.drop a.length with
+  | 47 :: x => (a, some x)
+  | [] => (a, none)
+  | x => (a, some x)
+
 /-- Origin-form `/p?q`, or absolute-form `http://host/p?q` or `https://host/p?q` (its host
 overrides `Host`). Whether an `https` target may be answered on this connection is decided later
 (`misdirected`). -/
@@ -165,7 +176,7 @@ def parseTarget (t : Bytes) : Except Nat (Option Bytes × Bytes × Option Bytes)
     | _ =>
       match absoluteRest t with
       | some rest =>
-        let (auth, path?) := splitFirst 47 rest
+        let (auth, path?) := splitAuthority rest
         let (p, q) := splitTarget (47 :: path?.getD [])
         if hostOk auth then .ok (some (hostName auth), p, q) else .error 400
       | none => .error 400

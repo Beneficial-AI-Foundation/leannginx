@@ -217,6 +217,62 @@ theorem vector_basicOk_first_entry :
       (some (b!"Basic " ++ b64Encode (b!"alice" ++ 58 :: drepperPassword))) = false := by
   decide +kernel
 
+/-! ## The same hashing work for every user name -/
+
+theorem foldl_max_ge_init (l : List Nat) (a : Nat) : a ≤ l.foldl max a := by
+  induction l generalizing a with
+  | nil => exact Nat.le_refl a
+  | cons x xs ih => exact Nat.le_trans (Nat.le_max_left a x) (ih (max a x))
+
+theorem foldl_max_ge_mem (l : List Nat) (a n : Nat) (h : n ∈ l) : n ≤ l.foldl max a := by
+  induction l generalizing a with
+  | nil => cases h
+  | cons x xs ih =>
+    rcases List.mem_cons.mp h with rfl | hm
+    · exact Nat.le_trans (Nat.le_max_right a n) (foldl_max_ge_init xs _)
+    · exact ih _ hm
+
+/-- **The rounds hashed do not depend on the user name.** Whatever user name a request sends
+(one with an entry, one without, one whose stored hash is unusable), the runs `basicOk` computes
+(`basicOkTimed`, its compiled form) hash exactly `fileRounds users` SHA-256-crypt rounds in
+total: the largest `rounds` of the file (at least 1000). So the number of rounds does not tell
+whether a user exists. Not covered: per-round cost (it depends on the salt and password lengths)
+and wall-clock time, which is not modelled. -/
+theorem authRuns_rounds (users : List (Bytes × Bytes)) (u : Bytes) :
+    ((authRuns users u).map (·.2.1)).sum = fileRounds users := by
+  unfold authRuns
+  split
+  · rename_i e he
+    split
+    · rename_i n salt enc hp
+      have hmem : e ∈ users := List.mem_of_find?_eq_some he
+      have hn : n ≤ fileRounds users := by
+        unfold fileRounds
+        apply foldl_max_ge_mem
+        exact List.mem_filterMap.mpr ⟨e, hmem, by simp [hp]⟩
+      simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero]
+      omega
+    · simp
+  · simp
+
+/-- **Every check costs between 1000 and the file's largest rounds**: no request makes the
+server hash more rounds than the most expensive entry of the file (and `parseCrypt5` caps an
+entry at 999,999,999, R16). -/
+theorem fileRounds_bounds (users : List (Bytes × Bytes)) :
+    1000 ≤ fileRounds users ∧
+    ∀ e ∈ users, ∀ n s c, parseCrypt5 e.2 = some (n, s, c) → n ≤ fileRounds users :=
+  ⟨foldl_max_ge_init _ _, fun e he n s c hp =>
+    foldl_max_ge_mem _ _ _ (List.mem_filterMap.mpr ⟨e, he, by simp [hp]⟩)⟩
+
+/-- **The compiled check refuses an over-long password before any hashing, and otherwise
+computes every run of `authRuns`.** -/
+theorem basicOkTimed_runs (users : List (Bytes × Bytes)) (authz : Option Bytes) (u p : Bytes)
+    (h : authz.bind basicCreds = some (u, p)) :
+    basicOkTimed users authz =
+      if maxPasswordLen < p.length then false
+      else ((authRuns users u).map (runMatches p)).any id := by
+  unfold basicOkTimed; rw [h]
+
 /-! ## Location regexes: anchors and alternation (nginx-tests: `http_location.t`) -/
 
 /-- **Anchors, as PCRE**: an alternative compiles to a regex that matches `pre ++ mid ++ post`

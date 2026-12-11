@@ -478,12 +478,14 @@ def condFinal (h : HttpConf) (req : Request) : Final → Final
 /-- The server whose certificate a TLS handshake sends: the one the SNI name `sni` (lower-cased)
 selects, or without SNI the port's default server, as `Main.pickIdentity` does. -/
 def certServer (servers : List Server) (port : Nat) (sni : Option Bytes) : Option Server :=
-  selectServer servers port (sni.map lowerB)
+  match sni with
+  | some s => selectServer servers port (some (lowerB s))
+  | none => defaultServer servers port
 
 /-- Is the request misdirected (RFC 9110 §7.4, §15.5.20)? On a TLS connection, when the server
 whose certificate was sent (`certServer`) is not the server the request's host selects; without
 TLS, when the target is written `https://…`. A request without a host (HTTP/1.0 without `Host`)
-is answered by the certificate's server's port default and never misdirected. -/
+is never misdirected. -/
 def misdirected (servers : List Server) (port : Nat) (tls : Bool) (sni : Option Bytes)
     (req : Request) : Bool :=
   if tls then
@@ -522,12 +524,13 @@ def clientOf : Std.Net.SocketAddress → ClientAddr
 /-- The request's variables for server `sv`, as the shell passes them to `answerRequest`:
 `$server_name` is `sv`'s primary name (from the configuration), `$request_uri` the request's
 `originTarget`, `$remote_addr` the peer's text and `client` the peer's address (`clientOf`), both
-from the socket; `$uri`, `$args` and the method are set per hop (`ServeCtx.vars`). -/
+from the socket; `$http_NAME` and `$cookie_NAME` read the request's fields; `$uri`, `$args` (and
+so `$arg_NAME`) and the method are set per hop (`ServeCtx.vars`). -/
 def requestVars (port : Nat) (peer : Bytes) (client : ClientAddr) (scheme : Bytes) (req : Request)
     (sv : Server) : Vars :=
   { uri := [], requestUri := req.originTarget, args := [], host := hostFor req sv,
     method := req.method, remoteAddr := peer, serverPort := decDigits port, scheme,
-    serverName := sv.primaryName, client }
+    serverName := sv.primaryName, client, headers := req.headers }
 
 /-- The `auth_basic_user_file` table: each file the shell could read, keyed by its path as written
 in the configuration, with its entries in file order (`parseUsers` of its bytes). -/

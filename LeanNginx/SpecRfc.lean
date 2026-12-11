@@ -152,9 +152,9 @@ theorem parseTarget_forms (t : Bytes) (th : Option Bytes) (p : Bytes) (q : Optio
     (t.head? = some 47 ∧ th = none) ∨
     (∃ n, ((n = 7 ∧ isPrefixB b!"http://" (lowerB t) = true) ∨
         (n = 8 ∧ isPrefixB b!"https://" (lowerB t) = true)) ∧
-      (splitFirst 47 (t.drop n)).1 ≠ [] ∧
-      hostOk (splitFirst 47 (t.drop n)).1 = true ∧
-      th = some (hostName (splitFirst 47 (t.drop n)).1)) := by
+      (splitAuthority (t.drop n)).1 ≠ [] ∧
+      hostOk (splitAuthority (t.drop n)).1 = true ∧
+      th = some (hostName (splitAuthority (t.drop n)).1)) := by
   unfold parseTarget at h
   split at h
   · cases h
@@ -166,7 +166,7 @@ theorem parseTarget_forms (t : Bytes) (th : Option Bytes) (p : Bytes) (q : Optio
   · split at h
     · rename_i rest hr
       obtain ⟨n, hn, rfl⟩ := absoluteRest_some t rest hr
-      rcases hs : splitFirst 47 (t.drop n) with ⟨auth, path?⟩
+      rcases hs : splitAuthority (t.drop n) with ⟨auth, path?⟩
       simp only [hs] at h
       split at h
       · rename_i hok
@@ -180,6 +180,33 @@ theorem parseTarget_forms (t : Bytes) (th : Option Bytes) (p : Bytes) (q : Optio
       · cases h
     · cases h
 
+/-- `parseHost` accepts only a well-shaped `Host` field. -/
+theorem parseHost_ok_vals (minor : Nat) (th : Option Bytes) (hs : List (Bytes × Bytes))
+    (host : Option Bytes) (h : parseHost minor th hs = .ok host) :
+    (headerVals hs b!"host").length ≤ 1 ∧ ∀ hv ∈ headerVals hs b!"host", hostOk hv = true := by
+  unfold parseHost at h
+  split at h
+  · rename_i he; rw [he]; simp
+  · rename_i hv he
+    rw [he]
+    split at h
+    · cases h
+    · rename_i hk
+      refine ⟨by simp, fun x hx => ?_⟩
+      simp at hx; subst hx; simpa using hk
+  · cases h
+
+/-- **A repeated or malformed `Host` is refused, for every request head** (RFC 9112 §3.2): every
+head the server accepts carries at most one `Host` field (exactly one with HTTP/1.1, R1), and its
+value is a well-shaped host (`hostOk`: non-empty, `[v6]` or a reg-name, optional numeric port, no
+`..`). So any head with two `Host` fields, or a `Host` value that is not one, is refused
+(`parseHost` answers it with 400). -/
+theorem parseRequest_host_field (head : Bytes) (r : Request) (h : parseRequest head = .ok r) :
+    (headerVals r.headers b!"host").length ≤ 1 ∧ ∀ hv ∈ headerVals r.headers b!"host", hostOk hv = true := by
+  unfold parseRequest at h
+  repeat' (first | split at h | (simp at h; done) | cases h)
+  exact parseHost_ok_vals _ _ _ _ (by assumption)
+
 /-- **What an accepted request's target is** (RFC 9110 §4.2.1, §4.2.2, §7.1; RFC 9112 §3.2.2).
 For every accepted request: its target starts with `/`, or it is an `http://` or `https://` URI
 with a non-empty, well-shaped authority that is the request's host. (Whether an `https://` target
@@ -188,9 +215,9 @@ theorem parseRequest_target_forms (head : Bytes) (r : Request) (h : parseRequest
     r.target.head? = some 47 ∨
       (∃ n, ((n = 7 ∧ isPrefixB b!"http://" (lowerB r.target) = true) ∨
           (n = 8 ∧ isPrefixB b!"https://" (lowerB r.target) = true)) ∧
-        (splitFirst 47 (r.target.drop n)).1 ≠ [] ∧
-        hostOk (splitFirst 47 (r.target.drop n)).1 = true ∧
-        r.host = some (hostName (splitFirst 47 (r.target.drop n)).1)) := by
+        (splitAuthority (r.target.drop n)).1 ≠ [] ∧
+        hostOk (splitAuthority (r.target.drop n)).1 = true ∧
+        r.host = some (hostName (splitAuthority (r.target.drop n)).1)) := by
   obtain ⟨_, _, _, thost, _, _, _, _, ht, _, _, _, _, hh, _⟩ := parseRequest_shape head r h
   rcases parseTarget_forms _ _ _ _ ht with ⟨h1, _⟩ | ⟨n, h1, h2, h3, h4⟩
   · exact Or.inl h1
@@ -928,13 +955,11 @@ theorem acceptsGzip_ignores_empty (pre post : List (Bytes × Bytes)) (n : Bytes)
 /-! ## RFC 9110 §8.6: `Content-Length` on HEAD and 304 -/
 
 /-- **A file answer to HEAD has the head a GET would get** (RFC 9110 §8.6, §9.3.2). For every
-request without a `Range` field, file, location and time, the plan for the request with method
-HEAD has the same status and the same fields (so the same `Content-Length`) as with method GET,
-and no body. (With a `Range` field a GET may get a 206 or 416 while a HEAD gets the head of the
-whole file: range handling is defined for GET only, RFC 9110 §14.2.) -/
+request (with or without a `Range` field), file, location and time, the plan for the request with
+method HEAD has the same status and the same fields (so the same `Content-Length`: a 206's is the
+part's) as with method GET, and no body. -/
 theorem filePlan_head (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat)
-    (mtime now : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes)))
-    (hr : header? req.headers b!"range" = none) :
+    (mtime now : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) :
     filePlan types { req with method := b!"HEAD" } path size mtime now eff err =
       match filePlan types { req with method := b!"GET" } path size mtime now eff err with
       | .plain st hs _ => .plain st hs none
@@ -946,13 +971,12 @@ theorem filePlan_head (types : List (Bytes × Bytes)) (req : Request) (path : By
     have hf : ∀ mime tag, fileResponse { req with method := b!"HEAD" } mime size mtime now tag =
         fileResponse { req with method := b!"GET" } mime size mtime now tag := by
       intro mime tag
-      have h1 : rangeFor { req with method := b!"HEAD" } size = .full := by
+      have h1 : rangeFor { req with method := b!"HEAD" } size =
+          rangeFor { req with method := b!"GET" } size := by
         simp [rangeFor]
-      have h2 : rangeFor { req with method := b!"GET" } size = .full := by
-        simp [rangeFor, hr]
       have h3 : ∀ t l, preconditions b!"HEAD" req.headers t l = preconditions b!"GET" req.headers t l := by
         intro t l; simp [preconditions]
-      simp only [fileResponse, fileAnswer, h1, h2, h3]
+      simp only [fileResponse, fileAnswer, h1, h3]
     have hg : gzipApplies eff { req with method := b!"HEAD" } = gzipApplies eff { req with method := b!"GET" } := rfl
     simp only [hf, hg]
     split <;> simp
@@ -970,7 +994,7 @@ theorem filePlan_304_no_length (types : List (Bytes × Bytes)) (req : Request) (
   have hs304 := hst.symm
   rw [fileResponse_status] at hs304
   generalize hfa : fileAnswer req size (fileTag (gzipApplies eff req mime size) size mtime)
-    (lastModified mtime now) = fa at hs304
+    (lastModified mtime now) now = fa at hs304
   cases fa <;> simp at hs304
   have hfr : fileResponse req mime size mtime now (fileTag (gzipApplies eff req mime size) size mtime) =
       { status := 304, body := none,

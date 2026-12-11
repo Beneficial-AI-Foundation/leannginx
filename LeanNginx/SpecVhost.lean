@@ -328,13 +328,13 @@ theorem splitScheme_sub (b s r : Bytes) (h : splitScheme b = some (s, r)) : ∀ 
   · cases h
 
 theorem hasAuthority_iff (r : Bytes) (h : hasAuthority r = true) :
-    ∃ a rest, r = 47 :: 47 :: a :: rest ∧ authEndB a = false := by
+    ∃ a rest, r = 47 :: 47 :: a :: rest ∧ authEndB a = false ∧ a ≠ 58 ∧ a ≠ 64 := by
   match r, h with
   | x :: y :: a :: rest, h =>
     simp only [hasAuthority, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_eq_eq_not,
-      Bool.not_true] at h
-    obtain ⟨⟨rfl, rfl⟩, ha⟩ := h
-    exact ⟨a, rest, rfl, ha⟩
+      Bool.not_true, bne_iff_ne, ne_eq] at h
+    obtain ⟨⟨⟨⟨rfl, rfl⟩, ha⟩, h58⟩, h64⟩ := h
+    exact ⟨a, rest, rfl, ha, h58, h64⟩
 
 /-- **Every `Location` routing builds has a safe shape.** For every flag and every expanded text,
 `redirectLocation` keeps only bytes a URL keeps, and gives a path with exactly one leading `/`
@@ -384,19 +384,29 @@ theorem redirectLocation_shape (abs : Bool) (e : Bytes) :
         by_cases ha : (abs && hasAuthority r) = true
         · rw [if_pos ha]
           simp only [Bool.and_eq_true] at ha
-          obtain ⟨a, rest', hr, haa⟩ := hasAuthority_iff r ha.2
+          obtain ⟨a, rest', hr, haa, _, _⟩ := hasAuthority_iff r ha.2
           exact ⟨⟨hok, Or.inr (Or.inl ⟨s, a, rest', hr ▸ hs, haa⟩)⟩, fun _ _ _ => ⟨ha.1, rfl⟩⟩
         · rw [if_neg ha]
           obtain ⟨h1, h2⟩ := hslash r (fun x hx => hok x (splitScheme_sub _ s r hs x hx))
           exact ⟨h1, fun s r h => absurd h (h2 s r)⟩
 
+/-- `redirectTarget` is `redirectLocation` of something (with `abs` only for a text that writes
+`scheme://`). -/
+theorem redirectTarget_form (v : Vars) (t : Bytes) :
+    ∃ abs e, redirectTarget v t = redirectLocation abs e ∧ (abs = true → (schemePrefix t).isSome = true) := by
+  unfold redirectTarget
+  split
+  · rename_i h; exact ⟨_, _, rfl, fun _ => by rw [h]; rfl⟩
+  · exact ⟨_, _, rfl, fun h => by cases h⟩
+
 /-- `redirectTarget`: the shape of `redirectLocation`, and a scheme only when the configured text
-starts with one (or with `$scheme:`), the `Location` then being the expanded text itself. -/
+writes `scheme://` (or `$scheme://`). -/
 theorem redirectTarget_shape (v : Vars) (t : Bytes) :
     LocShape (redirectTarget v t) ∧
-    (∀ s r, splitScheme (redirectTarget v t) = some (s, r) →
-      literalScheme t = true ∧ redirectTarget v t = (expand v t).filter locByteOk) :=
-  redirectLocation_shape _ _
+    (∀ s r, splitScheme (redirectTarget v t) = some (s, r) → (schemePrefix t).isSome = true) := by
+  obtain ⟨abs, e, he, ha⟩ := redirectTarget_form v t
+  rw [he]
+  exact ⟨(redirectLocation_shape abs e).1, fun s r h => ha ((redirectLocation_shape abs e).2 s r h).1⟩
 
 theorem schemeByte_ok (c : UInt8) (h : schemeByte c = true) : c ≠ 36 ∧ locByteOk c = true ∧
     isSlashB c = false ∧ c ≠ 58 :=
@@ -445,25 +455,341 @@ theorem splitScheme_lit (c : UInt8) (s z : Bytes) (hc : isAlpha c = true)
   rw [h1, h2]
   simp [hc]
 
-/-- **A host written in the configuration is the `Location`'s host.** If the `return` text is
-`scheme://host…` with the scheme and the host written out (no `$`; the host non-empty, without
-`/ \ ? #` and without bytes a URL drops), and what follows expands to something that starts a
-path, query or fragment (as `$request_uri` and `$uri` always do) or to nothing, the `Location` is
-`scheme://host` followed by that: its host is the configured one, whatever the request. -/
-theorem redirectTarget_literal_host (v : Vars) (c : UInt8) (s a r : Bytes)
+theorem authEnd_locOk (c : UInt8) (h : authEndB c = true) : locByteOk c = true ∧ isSlashB c = false ∨
+    locByteOk c = true ∧ isSlashB c = true :=
+  u8_forall_rfc (P := fun c => authEndB c = true → locByteOk c = true ∧ isSlashB c = false ∨
+    locByteOk c = true ∧ isSlashB c = true) (by decide +kernel) c h
+
+theorem authEnd_lit (c : UInt8) (h : authEndB c = true) : locByteOk c = true ∧ c ≠ 58 ∧ c ≠ 64 :=
+  u8_forall_rfc (P := fun c => authEndB c = true → locByteOk c = true ∧ c ≠ 58 ∧ c ≠ 64)
+    (by decide +kernel) c h
+
+theorem hexUpper_authOk (c : UInt8) :
+    authBad (hexUpper (c.toNat / 16)) = false ∧ authBad (hexUpper (c.toNat % 16)) = false ∧
+    locByteOk (hexUpper (c.toNat / 16)) = true ∧ locByteOk (hexUpper (c.toNat % 16)) = true ∧
+    hexUpper (c.toNat / 16) ≠ 58 ∧ hexUpper (c.toNat % 16) ≠ 58 :=
+  u8_forall_rfc (P := fun c => authBad (hexUpper (c.toNat / 16)) = false ∧
+    authBad (hexUpper (c.toNat % 16)) = false ∧ locByteOk (hexUpper (c.toNat / 16)) = true ∧
+    locByteOk (hexUpper (c.toNat % 16)) = true ∧ hexUpper (c.toNat / 16) ≠ 58 ∧
+    hexUpper (c.toNat % 16) ≠ 58) (by decide +kernel) c
+
+/-- **No `authBad` byte survives `authEncode`**: a value put into a redirect's authority can
+neither end it (`/ \ ? #`) nor start userinfo (`@`). -/
+theorem authEncode_ok (b : Bytes) : ∀ x ∈ authEncode b, authBad x = false := by
+  intro x hx
+  unfold authEncode at hx
+  obtain ⟨c, _, hc⟩ := List.mem_flatMap.mp hx
+  have hh := hexUpper_authOk c
+  split at hc
+  · simp only [List.mem_cons, List.not_mem_nil, or_false] at hc
+    rcases hc with rfl | rfl | rfl
+    · decide
+    · exact hh.1
+    · exact hh.2.1
+  · rename_i hb
+    simp only [List.mem_singleton] at hc
+    subst hc
+    simpa using hb
+
+theorem authEncode_id (b : Bytes) (h : ∀ x ∈ b, authBad x = false) : authEncode b = b := by
+  induction b with
+  | nil => rfl
+  | cons c b ih =>
+    have hc := h c List.mem_cons_self
+    have := ih (fun x hx => h x (List.mem_cons_of_mem _ hx))
+    simp only [authEncode, List.flatMap_cons, hc] at this ⊢
+    simp [this]
+
+/-- What `pathStart` gives, with unusable bytes dropped, is empty or starts with `/ \ ? #`. -/
+theorem pathStart_filter_head (e : Bytes) :
+    ∀ x, ((pathStart e).filter locByteOk).head? = some x → authEndB x = true := by
+  intro x hx
+  unfold pathStart at hx
+  cases e with
+  | nil => simp at hx
+  | cons c rest =>
+    dsimp only at hx
+    split at hx
+    · rename_i hc
+      rw [List.filter_cons_of_pos (authEnd_lit c hc).1] at hx
+      simp only [List.head?_cons, Option.some.injEq] at hx
+      subst hx; exact hc
+    · rw [List.filter_cons_of_pos (by decide)] at hx
+      simp only [List.head?_cons, Option.some.injEq] at hx
+      subst hx; decide
+
+/-- If `redirectLocation true e` has a scheme, it is `e` with unusable bytes dropped, and what
+follows the scheme passes `hasAuthority`. -/
+theorem redirectLocation_scheme (e s r : Bytes) (h : splitScheme (redirectLocation true e) = some (s, r)) :
+    splitScheme (e.filter locByteOk) = some (s, r) ∧ hasAuthority r = true := by
+  unfold redirectLocation at h
+  generalize e.filter locByteOk = f at h ⊢
+  rcases f with _ | ⟨c, rest⟩
+  · simp [splitScheme] at h
+  · dsimp only at h
+    by_cases hc : isSlashB c = true
+    · rw [if_pos hc, splitScheme_none_of _ (by intro c hc; simp at hc; subst hc; decide)] at h
+      cases h
+    · rw [if_neg hc] at h
+      cases hs : splitScheme (c :: rest) with
+      | none => rw [hs] at h; dsimp only at h; rw [hs] at h; cases h
+      | some p =>
+        obtain ⟨s', r'⟩ := p
+        rw [hs] at h
+        dsimp only at h
+        by_cases ha : (true && hasAuthority r') = true
+        · rw [if_pos ha, hs] at h
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          exact ⟨rfl, by simpa using ha⟩
+        · rw [if_neg ha, splitScheme_none_of _ (by intro c hc; simp at hc; subst hc; decide)] at h
+          cases h
+
+theorem schemePrefix_some (t s rest : Bytes) (h : schemePrefix t = some (some s, rest)) :
+    splitScheme t = some (s, 47 :: 47 :: rest) := by
+  unfold schemePrefix at h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · rename_i s' rest' hs
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact hs
+  · cases h
+
+theorem mem_takeWhile_p (p : UInt8 → Bool) : ∀ (l : Bytes) x, x ∈ l.takeWhile p → p x = true
+  | [], x, h => by simp at h
+  | y :: ys, x, h => by
+    rw [List.takeWhile_cons] at h
+    by_cases hy : p y = true
+    · rw [if_pos hy] at h
+      rcases List.mem_cons.mp h with rfl | h
+      · exact hy
+      · exact mem_takeWhile_p p ys x h
+    · rw [if_neg hy] at h; simp at h
+
+theorem takeWhile_scheme_cons (c : UInt8) (b : Bytes) (hc : isAlpha c = true) :
+    ∃ s0, (c :: b).takeWhile schemeByte = c :: s0 ∧ ∀ x ∈ c :: s0, schemeByte x = true := by
+  have hsc : schemeByte c = true := by simp [schemeByte, hc]
+  refine ⟨b.takeWhile schemeByte, by simp [List.takeWhile_cons, hsc], ?_⟩
+  intro x hx
+  rw [← show (c :: b).takeWhile schemeByte = c :: b.takeWhile schemeByte by
+    simp [List.takeWhile_cons, hsc]] at hx
+  exact mem_takeWhile_p _ _ x hx
+
+/-- A scheme `splitScheme` finds is a letter followed by scheme bytes, and the text is the scheme,
+`:` and the rest. -/
+theorem splitScheme_parts (t s r : Bytes) (h : splitScheme t = some (s, r)) :
+    ∃ c s0, s = c :: s0 ∧ isAlpha c = true ∧ (∀ x ∈ c :: s0, schemeByte x = true) ∧
+      t = c :: s0 ++ 58 :: r := by
+  obtain ⟨c, b, rfl, hc⟩ := splitScheme_alpha t s r h
+  obtain ⟨s0, hs0, hall⟩ := takeWhile_scheme_cons c b hc
+  unfold splitScheme at h
+  split at h
+  · rename_i hcond
+    simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    refine ⟨c, s0, hs0, hc, hall, ?_⟩
+    simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+    have hd := hcond.2
+    have htd : (c :: b).takeWhile schemeByte ++ (c :: b).dropWhile schemeByte = c :: b :=
+      List.takeWhile_append_dropWhile
+    cases hdw : (c :: b).dropWhile schemeByte with
+    | nil => rw [hdw] at hd; cases hd
+    | cons y ys =>
+      rw [hdw] at hd
+      simp only [List.head?_cons, Option.some.injEq] at hd
+      subst hd
+      rw [hdw, hs0] at htd
+      simp only [List.drop_succ_cons, List.drop_zero]
+      rw [← htd]
+  · cases h
+
+/-- **The `Location` of a redirect never carries userinfo, and its host is never empty.** For
+every request and every configured text: if the `Location` is an absolute URL (`scheme:` …),
+what follows the scheme is `//`, then a non-empty authority that does not start with `:` and has
+no `@` and no `/ \ ? #`, then nothing or a path, query or fragment. (RFC 9110 §4.2.1, §4.2.2:
+no empty host; §4.2.4: no userinfo.) -/
+theorem redirectTarget_authority (v : Vars) (t s r : Bytes)
+    (h : splitScheme (redirectTarget v t) = some (s, r)) :
+    ∃ a rest, r = 47 :: 47 :: (a ++ rest) ∧ a ≠ [] ∧ a.head? ≠ some 58 ∧
+      (∀ x ∈ a, authBad x = false) ∧ (∀ x, rest.head? = some x → authEndB x = true) := by
+  unfold redirectTarget at h
+  split at h
+  · rename_i sch rest0 hp
+    obtain ⟨hs, ha⟩ := redirectLocation_scheme _ s r h
+    -- the scheme part is a letter followed by scheme bytes
+    obtain ⟨c, s0, hP, hc, hall⟩ : ∃ c s0, sch.getD (schemeOf v) = c :: s0 ∧ isAlpha c = true ∧
+        ∀ x ∈ c :: s0, schemeByte x = true := by
+      cases sch with
+      | none =>
+        simp only [Option.getD_none]
+        unfold schemeOf
+        split
+        · exact ⟨_, _, rfl, by decide, by decide⟩
+        · exact ⟨_, _, rfl, by decide, by decide⟩
+      | some s1 =>
+        obtain ⟨c, s0, rfl, hc, hall, _⟩ :=
+          splitScheme_parts t s1 _ (schemePrefix_some t s1 rest0 hp)
+        exact ⟨c, s0, rfl, hc, hall⟩
+    rw [hP] at hs
+    have hPok : ∀ x ∈ c :: s0, locByteOk x = true := fun x hx => (schemeByte_ok x (hall x hx)).2.1
+    generalize hA : authEncode (expand v (authText rest0).1) = A at hs
+    generalize hR : pathStart (expand v (authText rest0).2) = R at hs
+    have hAok : ∀ x ∈ A.filter locByteOk, authBad x = false := by
+      intro x hx
+      have hm := (List.mem_filter.mp hx).1
+      rw [← hA] at hm
+      exact authEncode_ok _ x hm
+    have hRh : ∀ x, (R.filter locByteOk).head? = some x → authEndB x = true := by
+      rw [← hR]; exact pathStart_filter_head _
+    have h3 : (b!"://" : Bytes).filter locByteOk = b!"://" := by decide
+    have hf : (c :: s0 ++ b!"://" ++ A ++ R).filter locByteOk =
+        c :: s0 ++ 58 :: (b!"//" ++ A.filter locByteOk ++ R.filter locByteOk) := by
+      rw [List.filter_append, List.filter_append, List.filter_append, List.filter_eq_self.mpr hPok, h3]
+      simp
+    rw [hf, splitScheme_lit c s0 _ hc hall] at hs
+    simp only [Option.some.injEq, Prod.mk.injEq] at hs
+    obtain ⟨rfl, rfl⟩ := hs
+    refine ⟨A.filter locByteOk, R.filter locByteOk, by simp, ?_, ?_, hAok, hRh⟩
+    · intro he
+      rw [he] at ha
+      cases hr : R.filter locByteOk with
+      | nil => rw [hr] at ha; simp [hasAuthority] at ha
+      | cons y ys =>
+        have := hRh y (by rw [hr]; rfl)
+        rw [hr] at ha
+        simp [hasAuthority, this] at ha
+    · intro he
+      cases hA' : A.filter locByteOk with
+      | nil => rw [hA'] at he; cases he
+      | cons y ys =>
+        rw [hA'] at he ha
+        simp only [List.head?_cons, Option.some.injEq] at he
+        subst he
+        simp [hasAuthority] at ha
+  · exact absurd ((redirectLocation_shape false _).2 s r h).1 (by decide)
+
+/-- A written scheme followed by `://`: `schemePrefix` finds it. -/
+theorem schemePrefix_written (c : UInt8) (s z : Bytes) (hc : isAlpha c = true)
+    (hs : ∀ x ∈ c :: s, schemeByte x = true) :
+    schemePrefix (c :: s ++ 58 :: 47 :: 47 :: z) = some (some (c :: s), z) := by
+  have hd36 : (36 : UInt8) ≠ c := fun e => (schemeByte_ok c (hs c List.mem_cons_self)).1 e.symm
+  have h1 : isPrefixB b!"$scheme://" (c :: s ++ 58 :: 47 :: 47 :: z) = false := by
+    show List.isPrefixOf (36 :: _) (c :: _) = false
+    simp [List.isPrefixOf, hd36]
+  have h2 : isPrefixB b!"${scheme}://" (c :: s ++ 58 :: 47 :: 47 :: z) = false := by
+    show List.isPrefixOf (36 :: _) (c :: _) = false
+    simp [List.isPrefixOf, hd36]
+  unfold schemePrefix
+  rw [if_neg (by rw [h1]; decide), if_neg (by rw [h2]; decide), splitScheme_lit c s _ hc hs]
+  rfl
+
+theorem takeWhile_append_stop (p : UInt8 → Bool) (a r : Bytes) (ha : ∀ x ∈ a, p x = true)
+    (hr : ∀ x, r.head? = some x → p x = false) :
+    (a ++ r).takeWhile p = a ∧ (a ++ r).dropWhile p = r := by
+  induction a with
+  | nil =>
+    cases r with
+    | nil => simp
+    | cons y ys => have := hr y rfl; simp [List.takeWhile_cons, List.dropWhile_cons, this]
+  | cons x a ih =>
+    have hx := ha x List.mem_cons_self
+    obtain ⟨h1, h2⟩ := ih (fun y hy => ha y (List.mem_cons_of_mem _ hy))
+    simp [List.takeWhile_cons, List.dropWhile_cons, hx, h1, h2]
+
+theorem leadingVar_plain (b : Bytes) (h : ∀ x, b.head? = some x → x ≠ 36) : leadingVar b = ([], b) := by
+  unfold leadingVar
+  split
+  · exact absurd rfl (h 36 rfl)
+  · exact absurd rfl (h 36 rfl)
+  · rfl
+
+theorem takeWhile_drop_self (p : UInt8 → Bool) (l : Bytes) :
+    l.takeWhile p ++ l.drop (l.takeWhile p).length = l := by
+  induction l with
+  | nil => rfl
+  | cons x xs ih =>
+    by_cases hx : p x = true
+    · simp [List.takeWhile_cons, hx, ih]
+    · simp [List.takeWhile_cons, hx]
+
+theorem leadingVar_append (b : Bytes) : (leadingVar b).1 ++ (leadingVar b).2 = b := by
+  unfold leadingVar
+  split
+  · rename_i rest
+    dsimp only
+    split
+    · rename_i r hr
+      have := takeWhile_drop_self isVarByte rest
+      rw [hr] at this
+      simp only [List.cons_append, List.append_assoc, List.singleton_append, List.nil_append]
+      rw [this]
+    · simp
+  · rename_i rest _
+    dsimp only
+    split
+    · simp
+    · simp only [List.cons_append]
+      rw [takeWhile_drop_self]
+  · simp
+
+theorem leadingVar_empty (b : Bytes) (h : (leadingVar b).1 = []) : (leadingVar b).2 = b := by
+  have := leadingVar_append b
+  rw [h] at this
+  simpa using this
+
+/-- **A host written in the configuration is the `Location`'s host, for every request.** If the
+`return` text is `scheme://host` followed by anything `r` that does not continue the written
+host (it is empty or starts with `/ \ ? #` or a variable: always so when `host` is the whole
+written authority), with the scheme and the host written out (no `$`; the host non-empty, not
+starting with `:`, without `/ \ ? # @` and without bytes a URL drops), the `Location` is
+`scheme://host` followed by nothing or a path, query or fragment, whatever `r` expands to: a
+variable right after the host (`https://example.com$args` with `?a` = `@evil.com/x`) cannot change
+the host (it gets a `/` in front: `https://example.com/@evil.com/x`). -/
+theorem redirectTarget_written_host (v : Vars) (c : UInt8) (s a r : Bytes)
     (hc : isAlpha c = true) (hs : ∀ x ∈ c :: s, schemeByte x = true)
-    (ha : a ≠ []) (hac : ∀ x ∈ a, authEndB x = false ∧ locByteOk x = true ∧ x ≠ 36)
-    (hr : ∀ x, ((expand v r).filter locByteOk).head? = some x → authEndB x = true) :
+    (ha : a ≠ []) (ha58 : a.head? ≠ some 58)
+    (hac : ∀ x ∈ a, authBad x = false ∧ locByteOk x = true ∧ x ≠ 36)
+    (hr : ∀ x, r.head? = some x → authEndB x = true ∨ x = 36) :
     ∃ rest, redirectTarget v (c :: s ++ b!"://" ++ a ++ r) = c :: s ++ b!"://" ++ a ++ rest ∧
       ∀ x, rest.head? = some x → authEndB x = true := by
-  have hp : 36 ∉ c :: s ++ b!"://" ++ a := by
-    intro hm
-    simp only [List.mem_append] at hm
-    rcases hm with (hm | hm) | hm
-    · exact (schemeByte_ok 36 (hs 36 hm)).1 rfl
-    · revert hm; decide
-    · exact (hac 36 hm).2.2 rfl
-  have hpok : ∀ x ∈ c :: s ++ b!"://" ++ a, locByteOk x = true := by
+  obtain ⟨a0, a', rfl⟩ := List.exists_cons_of_ne_nil ha
+  have hd36 : c ≠ 36 := (schemeByte_ok c (hs c List.mem_cons_self)).1
+  have hsp : schemePrefix (c :: s ++ b!"://" ++ (a0 :: a') ++ r) = some (some (c :: s), a0 :: a' ++ r) := by
+    rw [show c :: s ++ b!"://" ++ (a0 :: a') ++ r = c :: s ++ 58 :: 47 :: 47 :: (a0 :: a' ++ r) by simp]
+    exact schemePrefix_written c s _ hc hs
+  have hlit : ∀ x ∈ a0 :: a', authLitByte x = true := by
+    intro x hx
+    have := hac x hx
+    simp only [authLitByte, Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true, bne_iff_ne, ne_eq]
+    refine ⟨?_, this.2.2⟩
+    have h1 := this.1
+    simp only [authBad, Bool.or_eq_false_iff] at h1
+    exact h1.1
+  have hrl : ∀ x, r.head? = some x → authLitByte x = false := by
+    intro x hx
+    rcases hr x hx with h | h
+    · simp [authLitByte, h]
+    · subst h; decide
+  have hlv : leadingVar (a0 :: a' ++ r) = ([], a0 :: a' ++ r) :=
+    leadingVar_plain _ (by intro x hx; simp at hx; subst hx; exact (hac a0 List.mem_cons_self).2.2)
+  obtain ⟨ht1, ht2⟩ := takeWhile_append_stop authLitByte (a0 :: a') r hlit hrl
+  have hat : authText (a0 :: a' ++ r) = (a0 :: a', r) := by
+    unfold authText; rw [hlv]; simp only [List.nil_append]; rw [ht1, ht2]
+  have h36 : 36 ∉ a0 :: a' := fun hm => (hac 36 hm).2.2 rfl
+  unfold redirectTarget
+  rw [hsp]
+  dsimp only
+  rw [hat]
+  dsimp only
+  rw [expand_plain v _ h36, authEncode_id _ (fun x hx => (hac x hx).1)]
+  generalize hR : pathStart (expand v r) = R
+  have hRh : ∀ x, (R.filter locByteOk).head? = some x → authEndB x = true := by
+    rw [← hR]; exact pathStart_filter_head _
+  have hpok : ∀ x ∈ c :: s ++ b!"://" ++ (a0 :: a'), locByteOk x = true := by
     intro x hm
     simp only [List.mem_append] at hm
     rcases hm with (hm | hm) | hm
@@ -471,36 +797,84 @@ theorem redirectTarget_literal_host (v : Vars) (c : UInt8) (s a r : Bytes)
     · simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
       rcases hm with rfl | rfl | rfl <;> rfl
     · exact (hac x hm).2.1
-  refine ⟨(expand v r).filter locByteOk, ?_, hr⟩
-  obtain ⟨a0, a', rfl⟩ := List.exists_cons_of_ne_nil ha
-  have hlit : literalScheme (c :: s ++ b!"://" ++ (a0 :: a') ++ r) = true := by
-    have : c :: s ++ b!"://" ++ (a0 :: a') ++ r = c :: s ++ 58 :: (b!"//" ++ (a0 :: a') ++ r) := by
-      simp
-    rw [this]
-    unfold literalScheme
-    rw [splitScheme_lit c s _ hc hs]
-    rfl
-  unfold redirectTarget
-  rw [hlit, show c :: s ++ b!"://" ++ (a0 :: a') ++ r = (c :: s ++ b!"://" ++ (a0 :: a')) ++ r by
-    simp, expand_append_plain v _ r hp]
-  have hfil : ((c :: s ++ b!"://" ++ (a0 :: a')) ++ expand v r).filter locByteOk =
-      c :: (s ++ 58 :: (b!"//" ++ (a0 :: a') ++ (expand v r).filter locByteOk)) := by
+  refine ⟨R.filter locByteOk, ?_, hRh⟩
+  have hfil : (c :: s ++ b!"://" ++ (a0 :: a') ++ R).filter locByteOk =
+      c :: (s ++ 58 :: (b!"//" ++ (a0 :: a') ++ R.filter locByteOk)) := by
     rw [List.filter_append, List.filter_eq_self.mpr hpok]
     simp
+  have hO : (some (c :: s)).getD (schemeOf v) = c :: s := rfl
+  rw [hO]
   unfold redirectLocation
   rw [hfil]
   dsimp only
   have hcs : isSlashB c = false := (schemeByte_ok c (hs c List.mem_cons_self)).2.2.1
   rw [if_neg (by simp [hcs])]
-  rw [show c :: (s ++ 58 :: (b!"//" ++ (a0 :: a') ++ (expand v r).filter locByteOk)) =
-      c :: s ++ 58 :: (b!"//" ++ (a0 :: a') ++ (expand v r).filter locByteOk) by simp,
+  rw [show c :: (s ++ 58 :: (b!"//" ++ (a0 :: a') ++ R.filter locByteOk)) =
+      c :: s ++ 58 :: (b!"//" ++ (a0 :: a') ++ R.filter locByteOk) by simp,
     splitScheme_lit c s _ hc hs]
   dsimp only
-  have ha0 := (hac a0 List.mem_cons_self).1
-  have hau : hasAuthority (b!"//" ++ (a0 :: a') ++ (expand v r).filter locByteOk) = true := by
-    simp [hasAuthority, ha0]
+  have ha0 := hac a0 List.mem_cons_self
+  have ha0' : authEndB a0 = false ∧ a0 ≠ 64 := by
+    have h1 := ha0.1; simp only [authBad, Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at h1
+    exact ⟨h1.1, h1.2⟩
+  have ha58' : a0 ≠ 58 := fun e => ha58 (by simp [e])
+  have hau : hasAuthority (b!"//" ++ (a0 :: a') ++ R.filter locByteOk) = true := by
+    simp [hasAuthority, ha0'.1, ha0'.2, ha58']
   rw [if_pos (by simp at hau ⊢; exact hau)]
   simp
+
+/-- **`nginx -t` and the written host, together.** For a redirect text `nginx -t` accepts
+(`redirectTextError` gives nothing) that writes `scheme://` with a written scheme and no variable
+standing for the host, the `Location` for every request is `scheme://`, then exactly the
+authority the text writes (`authText`), then nothing or a path, query or fragment. -/
+theorem redirectTarget_accepted_host (v : Vars) (t s rest : Bytes) (he : redirectTextError t = none)
+    (hp : schemePrefix t = some (some s, rest)) (hv : (leadingVar rest).1 = []) :
+    ∃ loc, redirectTarget v t = s ++ b!"://" ++ (authText rest).1 ++ loc ∧
+      ∀ x, loc.head? = some x → authEndB x = true := by
+  obtain ⟨c, s0, rfl, hc, hall, ht⟩ := splitScheme_parts t s _ (schemePrefix_some t s rest hp)
+  have hlv := leadingVar_empty rest hv
+  have hat : authText rest = (rest.takeWhile authLitByte, rest.dropWhile authLitByte) := by
+    unfold authText; rw [hv, hlv]; rfl
+  unfold redirectTextError at he
+  rw [hp] at he
+  dsimp only at he
+  rw [hv, hlv] at he
+  simp only [List.isEmpty_nil, Bool.not_true, Bool.false_and, Bool.false_eq_true, if_false,
+    Bool.true_and] at he
+  generalize hA : rest.takeWhile authLitByte = A at he
+  split at he
+  · cases he
+  rename_i hne
+  split at he
+  · cases he
+  rename_i hok
+  split at he
+  · cases he
+  rename_i h64
+  have hA_ne : A ≠ [] := by intro e; apply hne; simp [e]
+  have hA58 : A.head? ≠ some 58 := by intro e; apply hne; simp [e]
+  have hall' : ∀ x ∈ A, locByteOk x = true := by simpa [List.all_eq_true] using hok
+  have hAok : ∀ x ∈ A, authBad x = false ∧ locByteOk x = true ∧ x ≠ 36 := by
+    intro x hx
+    have hl : authLitByte x = true := mem_takeWhile_p authLitByte rest x (hA ▸ hx)
+    have hx64 : x ≠ 64 := fun e => h64 (by subst e; simpa using hx)
+    simp only [authLitByte, Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true, bne_iff_ne,
+      ne_eq] at hl
+    refine ⟨by simp [authBad, hl.1, hx64], hall' x hx, hl.2⟩
+  have hr : ∀ x, (rest.dropWhile authLitByte).head? = some x → authEndB x = true ∨ x = 36 := by
+    intro x hx
+    have := dropWhile_head_not authLitByte rest x hx
+    simp only [authLitByte, Bool.and_eq_false_iff, Bool.not_eq_eq_eq_not, Bool.not_false,
+      bne_eq_false_iff_eq] at this
+    exact this
+  have htw : (authText rest).1 = A := by rw [hat]; exact hA
+  have hsplit : rest = A ++ rest.dropWhile authLitByte := by
+    rw [← hA]; exact List.takeWhile_append_dropWhile.symm
+  generalize hR : rest.dropWhile authLitByte = R at hsplit hr
+  obtain ⟨loc, hloc, hh⟩ := redirectTarget_written_host v c s0 A R hc hall hA_ne hA58 hAok hr
+  refine ⟨loc, ?_, hh⟩
+  have ht' : t = c :: s0 ++ b!"://" ++ A ++ R := by rw [ht, hsplit]; simp
+  rw [htw, ht', hloc]
 
 theorem percentEncode_locOk (b : Bytes) : ∀ c ∈ percentEncode b, locByteOk c = true := by
   intro c hc
@@ -568,7 +942,10 @@ theorem dirRedirect_plain (np : NPath) (q : Option Bytes) (s : Bytes) (rest : Li
 `GET //evil.com/`, `GET /\evil.com/` and `GET /<TAB>/evil.com/` sends a path on this server;
 `return 301 https://$server_name$request_uri;` in a server without a name gives no host (and
 `nginx -t` refuses it: `elabConfig_redirect_host`); with a name it keeps that name as the host. A
-text that starts with a client's value (`$args`) never gives an absolute URL. -/
+text that starts with a client's value (`$args`) never gives an absolute URL. The re-review's
+`return 302 https://example.com$args;` with `?@evil.com/x` (or `?.evil.com/x`) keeps the host
+`example.com`; a `$host` with `@` cannot make userinfo; written userinfo is encoded (and refused by
+`nginx -t`); an empty host (`http://:80/x`) gives a path. -/
 theorem vector_open_redirect :
     redirectTarget { (default : Vars) with requestUri := b!"//evil.com/" } b!"$request_uri" =
       b!"/evil.com/" ∧
@@ -584,7 +961,14 @@ theorem vector_open_redirect :
       b!"/evil.com/" ∧
     redirectTarget { (default : Vars) with scheme := b!"https", host := b!"a.example", requestUri := b!"/x" }
       b!"$scheme://$host$request_uri" = b!"https://a.example/x" ∧
-    redirectTarget default b!"/new/path?x=1" = b!"/new/path?x=1" := by
+    redirectTarget default b!"/new/path?x=1" = b!"/new/path?x=1" ∧
+    redirectTarget { (default : Vars) with args := b!"@evil.com/x" } b!"https://example.com$args" =
+      b!"https://example.com/@evil.com/x" ∧
+    redirectTarget { (default : Vars) with args := b!".evil.com/x" } b!"https://example.com$args" =
+      b!"https://example.com/.evil.com/x" ∧
+    redirectTarget { (default : Vars) with host := b!"a@b" } b!"https://$host/x" = b!"https://a%40b/x" ∧
+    redirectTarget default b!"https://u:p@h/" = b!"https://u:p%40h/" ∧
+    redirectTarget default b!"http://:80/x" = b!"/:80/x" := by
   decide +kernel
 
 /-! ### Every `Location` the server sends -/
@@ -654,7 +1038,8 @@ theorem hop_redirect (c : ServeCtx) (o : Bytes → Option Kind) (np : NPath) (q 
   · rw [h1] at hr; simp [Step.run] at hr
   · rw [hrt] at hr
     rcases route_redirect_origin _ _ _ _ _ o code loc hr with ⟨t, _, _, hl⟩ | ⟨_, _, _, hl⟩
-    · exact ⟨_, _, hl⟩
+    · obtain ⟨abs, e, he, _⟩ := redirectTarget_form (c.vars np q m) t
+      exact ⟨abs, e, hl.trans he⟩
     · exact ⟨_, _, hl⟩
 
 theorem locs_simple {P : Bytes × Bytes → Prop} {code : Nat} {ct body : Bytes}
@@ -901,6 +1286,152 @@ theorem elabConfig_redirect_host (ds : List Directive) (cfg : Config) (w : List 
   have := elabServer_redirect_host sd sv0 hsv0 t
   rw [hsveq] at ht ⊢
   exact this ht
+
+/-! ## 4b. Variables: `nginx -t` lets through only what routing expands -/
+
+/-- **Routing knows exactly the variables `routeVarKnown` names**, for every request: `Vars.lookup`
+gives a value for `n` (whatever the request) exactly when `routeVarKnown n`. The values land in a
+`return` body, a `Location` (made safe by `redirectTarget`, R33, for every `Vars`), or a
+`try_files` path (normalised into safe segments, R7, for every `Vars`), so every implemented
+variable, `$arg_NAME`, `$http_NAME` and `$cookie_NAME` included, is sanitised where it lands by
+the theorems that quantify over all `Vars`. -/
+theorem lookup_isSome_iff (v : Vars) (n : Bytes) : (v.lookup n).isSome = routeVarKnown n := by
+  by_cases hk : routeVarNames.contains n = true
+  · simp only [routeVarNames, List.contains_cons, List.contains_nil, Bool.or_false,
+      Bool.or_eq_true, beq_iff_eq] at hk
+    rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+      (simp [Vars.lookup] <;> decide)
+  · simp only [routeVarNames, List.contains_cons, List.contains_nil, Bool.or_false,
+      Bool.or_eq_true, beq_iff_eq, not_or] at hk
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩ := hk
+    unfold Vars.lookup routeVarKnown
+    simp [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, routeVarNames, varPrefixes]
+    by_cases p1 : isPrefixB b!"arg_" n = true ∧ 4 < n.length
+    · rw [if_pos p1]; simp [p1.1, p1.2]
+    rw [if_neg p1]
+    have q1 : (isPrefixB b!"arg_" n && decide (4 < n.length)) = false := by
+      cases hp : isPrefixB b!"arg_" n <;> simp_all
+    by_cases p2 : isPrefixB b!"http_" n = true ∧ 5 < n.length
+    · rw [if_pos p2]; simp [p2.1, p2.2]
+    rw [if_neg p2]
+    have q2 : (isPrefixB b!"http_" n && decide (5 < n.length)) = false := by
+      cases hp : isPrefixB b!"http_" n <;> simp_all
+    by_cases p3 : isPrefixB b!"cookie_" n = true ∧ 7 < n.length
+    · rw [if_pos p3]; simp [p3.1, p3.2]
+    rw [if_neg p3]
+    have q3 : (isPrefixB b!"cookie_" n && decide (7 < n.length)) = false := by
+      cases hp : isPrefixB b!"cookie_" n <;> simp_all
+    rw [q1, q2, q3]; rfl
+
+/-- **A directive's arguments as `nginx -t` accepts them** (`argsError` gives nothing): in an
+expanding directive (`return`, `try_files`) every variable is one routing knows (so none is sent
+as text), and a `return` redirect's text passes `redirectTextError`. -/
+theorem argsError_expanding (d : Directive) (h : argsError d = none)
+    (hd : expandingDirectives.contains d.name = true) :
+    (∀ x ∈ argRefs d.args, routeVarKnown x = true) ∧
+    (d.name = b!"return" → ∀ t, returnRedirectText d.args = some t → redirectTextError t = none) := by
+  unfold argsError at h
+  rw [if_pos hd] at h
+  split at h
+  · split at h <;> simp at h
+  · rename_i hf
+    refine ⟨fun x hx => ?_, fun hn t ht => ?_⟩
+    · rw [List.find?_eq_none] at hf
+      simpa using hf x hx
+    · rw [if_pos (by simp [hn]), ht] at h
+      simpa using h
+
+/-- **No variable in a directive that is not expanded**, and no absolute `index` file: for the
+directives whose arguments are used as written (`alias`, `root`, `index`, `error_page`,
+`add_header`, `proxy_pass`, …), an accepted directive refers to no variable at all. -/
+theorem argsError_literal (d : Directive) (h : argsError d = none)
+    (hd : literalDirectives.contains d.name = true) :
+    argRefs d.args = [] ∧ (d.name = b!"index" → ∀ a ∈ d.args, a.head? ≠ some 47) := by
+  have hdis : ∀ n, literalDirectives.contains n = true → expandingDirectives.contains n = false := by
+    intro n hn
+    simp only [literalDirectives, List.contains_cons, List.contains_nil, Bool.or_false,
+      Bool.or_eq_true, beq_iff_eq] at hn
+    rcases hn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+  have hne := hdis d.name hd
+  unfold argsError at h
+  rw [if_neg (by rw [hne]; decide), if_pos hd] at h
+  split at h
+  · simp at h
+  · rename_i hh
+    refine ⟨List.head?_eq_none_iff.mp hh, fun hn a ha hs => ?_⟩
+    rw [if_pos (by simp only [hn, beq_self_eq_true, Bool.true_and, List.any_eq_true]; exact ⟨a, ha, by simp [hs]⟩)] at h
+    simp at h
+
+/-- **Accepted directives pass `argsError`** (part of `Accepted`, which `nginx -t` checks for every
+directive of every block, R28). -/
+theorem accepted_args (ctx : Ctx) (d : Directive) (h : Accepted ctx d) : argsError d = none := h.2.1
+
+/-- **The re-review's unknown variables are refused**: `return 200 "cap=$1"`, `return 200 "[$foo]"`,
+`alias /srv/$host/`, `error_page 404 /e/$uri`, `proxy_pass http://h/$uri`, `index /index.html`
+and the redirects `https://example.com@evil.com/`, `https://$args/`, `http://:80/` are refused;
+`$arg_a`, `$http_user_agent`, `$cookie_c` and `https://$host$request_uri` are accepted. -/
+theorem vector_args_refused :
+    (argsError (.mk b!"return" [b!"200", b!"cap=$1"] none)).isSome = true ∧
+    (argsError (.mk b!"return" [b!"200", b!"[$foo]"] none)).isSome = true ∧
+    (argsError (.mk b!"alias" [b!"/srv/$host/"] none)).isSome = true ∧
+    (argsError (.mk b!"error_page" [b!"404", b!"/e/$uri"] none)).isSome = true ∧
+    (argsError (.mk b!"proxy_pass" [b!"http://h/$uri"] none)).isSome = true ∧
+    (argsError (.mk b!"index" [b!"/index.html"] none)).isSome = true ∧
+    (argsError (.mk b!"return" [b!"302", b!"https://example.com@evil.com/"] none)).isSome = true ∧
+    (argsError (.mk b!"return" [b!"302", b!"https://$args/"] none)).isSome = true ∧
+    (argsError (.mk b!"return" [b!"302", b!"http://:80/"] none)).isSome = true ∧
+    (argsError (.mk b!"return" [b!"302", b!"https://example.com$args"] none)).isSome = true ∧
+    argsError (.mk b!"return" [b!"200", b!"[$arg_a] [$http_user_agent] [$cookie_c]"] none) = none ∧
+    argsError (.mk b!"return" [b!"301", b!"https://$host$request_uri"] none) = none ∧
+    argsError (.mk b!"try_files" [b!"/q/$args.html", b!"/index.html"] none) = none := by
+  decide +kernel
+
+/-- **`$arg_NAME`, `$http_NAME`, `$cookie_NAME` read the request**, as nginx does. -/
+theorem vector_request_vars :
+    ({ (default : Vars) with args := b!"x=1&A=2&a=3" }).lookup b!"arg_a" = some b!"2" ∧
+    ({ (default : Vars) with headers := [(b!"user-agent", b!"UA1")] }).lookup b!"http_user_agent" =
+      some b!"UA1" ∧
+    ({ (default : Vars) with headers := [(b!"cookie", b!"x=1; c=v; c=w")] }).lookup b!"cookie_c" =
+      some b!"v" ∧
+    ({ (default : Vars) with args := b!"b=1" }).lookup b!"arg_a" = some [] ∧
+    (default : Vars).lookup b!"1" = none ∧ (default : Vars).lookup b!"foo" = none := by
+  decide +kernel
+
+/-! ## 4c. `ssl` is per address and port -/
+
+/-- **One address and port, one protocol** (re-review: a plain server sharing a port with an `ssl`
+one was served over TLS with the other's certificate). In a configuration `nginx -t` accepts,
+any two `listen`s (of any servers) with the same address and port agree on `ssl`. So the shell's
+one socket per address and port (`ssl` if any of its `listen`s says so) speaks TLS exactly to the
+servers that asked for it, and every server on a TLS socket has an `ssl` listen (and so a
+certificate, which the shell requires at startup). -/
+theorem elabConfig_ssl_consistent (ds : List Directive) (cfg : Config) (w : List String)
+    (h : elabConfig ds = .ok (cfg, w)) :
+    ∀ s ∈ cfg.http.servers, ∀ s' ∈ cfg.http.servers, ∀ l ∈ s.listens, ∀ l' ∈ s'.listens,
+      l.addr = l'.addr → l.port = l'.port → l.ssl = l'.ssl := by
+  obtain ⟨st, _, _, rfl, _, hc⟩ := elabConfig_ok ds cfg w h
+  intro s hs s' hs' l hl l' hl' ha hp
+  unfold sslConflict at hc
+  rw [List.find?_eq_none] at hc
+  have hlm : l ∈ st.cfg.http.servers.flatMap (·.listens) := List.mem_flatMap.mpr ⟨s, hs, hl⟩
+  have hl'm : l' ∈ st.cfg.http.servers.flatMap (·.listens) := List.mem_flatMap.mpr ⟨s', hs', hl'⟩
+  have := hc l hlm
+  simp only [List.any_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, not_exists,
+    not_and] at this
+  have key := this l' hl'm ⟨ha.symm, hp.symm⟩
+  cases hss : l.ssl <;> cases hss' : l'.ssl
+  · rfl
+  · rw [hss, hss'] at key; exact absurd (by decide) key
+  · rw [hss, hss'] at key; exact absurd (by decide) key
+  · rfl
+
+/-- The refusal, concretely: `listen 443 ssl` in one server and `listen 443` in another. -/
+theorem vector_ssl_conflict :
+    (sslConflict [{ listens := [{ addr := none, port := 443, default := false, ssl := true }] },
+      { listens := [{ addr := none, port := 443, default := false, ssl := false }] }]).isSome = true ∧
+    sslConflict [{ listens := [{ addr := none, port := 443, default := false, ssl := true }] },
+      { listens := [{ addr := some "127.0.0.1", port := 443, default := false, ssl := false }] }] = none := by
+  decide +kernel
 
 /-! ## 5. Request line and response field names -/
 

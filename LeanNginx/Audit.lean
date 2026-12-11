@@ -334,6 +334,12 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.route_serves_alias_file' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.route_serves_alias_file
 
+/-- info: 'LeanNginx.Spec.fsTarget_alias_glued' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.fsTarget_alias_glued
+
+/-- info: 'LeanNginx.Spec.vector_alias_glue' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_alias_glue
+
 /-- info: 'LeanNginx.Spec.route_lists_only_if_enabled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.route_lists_only_if_enabled
 
@@ -823,6 +829,9 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.vector_autoindex_amp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_autoindex_amp
 
+/-- info: 'LeanNginx.Spec.selectServer_no_host' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.selectServer_no_host
+
 /-- info: 'LeanNginx.Spec.selectServer_fallback' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.selectServer_fallback
 
@@ -1074,6 +1083,21 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Spec.vector_basicOk_first_entry' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_basicOk_first_entry
+
+/-- info: 'LeanNginx.Spec.foldl_max_ge_init' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.foldl_max_ge_init
+
+/-- info: 'LeanNginx.Spec.foldl_max_ge_mem' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.foldl_max_ge_mem
+
+/-- info: 'LeanNginx.Spec.authRuns_rounds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.authRuns_rounds
+
+/-- info: 'LeanNginx.Spec.fileRounds_bounds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.fileRounds_bounds
+
+/-- info: 'LeanNginx.Spec.basicOkTimed_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.basicOkTimed_runs
 
 /-- info: 'LeanNginx.Spec.regex_anchors' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.regex_anchors
@@ -1438,6 +1462,12 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.parseTarget_forms' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseTarget_forms
 
+/-- info: 'LeanNginx.Spec.parseHost_ok_vals' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseHost_ok_vals
+
+/-- info: 'LeanNginx.Spec.parseRequest_host_field' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseRequest_host_field
+
 /-- info: 'LeanNginx.Spec.parseRequest_target_forms' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseRequest_target_forms
 
@@ -1708,11 +1738,17 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.rangeFor_get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.rangeFor_get
 
+/-- info: 'LeanNginx.Spec.rangeFor_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.rangeFor_head
+
 /-- info: 'LeanNginx.Spec.fileAnswer_not_get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.fileAnswer_not_get
 
 /-- info: 'LeanNginx.Spec.fileAnswer_part_requires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.fileAnswer_part_requires
+
+/-- info: 'LeanNginx.Spec.ifRangeHolds_date' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.ifRangeHolds_date
 
 /-- info: 'LeanNginx.Spec.fileResponse_lastModified' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.fileResponse_lastModified
@@ -1747,6 +1783,15 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.certServer_sni' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.certServer_sni
 
+/-- info: 'LeanNginx.Spec.certServer_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.certServer_none
+
+/-- info: 'LeanNginx.Spec.certServer_port' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.certServer_port
+
+/-- info: 'LeanNginx.Spec.vector_empty_server_name' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_empty_server_name
+
 /-- info: 'LeanNginx.Spec.answerRequest_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.answerRequest_plain
 
@@ -1773,6 +1818,9 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Spec.vector_https_absolute_form' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_https_absolute_form
+
+/-- info: 'LeanNginx.Spec.vector_absolute_empty_path' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_absolute_empty_path
 
 /-- info: 'LeanNginx.Spec.vector_new_reasons' does not depend on any axioms -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_new_reasons
@@ -2011,6 +2059,9 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.redirectLocation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.redirectLocation_shape
 
+/-- info: 'LeanNginx.Spec.redirectTarget_form' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.redirectTarget_form
+
 /-- info: 'LeanNginx.Spec.redirectTarget_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.redirectTarget_shape
 
@@ -2029,8 +2080,65 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.splitScheme_lit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.splitScheme_lit
 
-/-- info: 'LeanNginx.Spec.redirectTarget_literal_host' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.redirectTarget_literal_host
+/-- info: 'LeanNginx.Spec.authEnd_locOk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.authEnd_locOk
+
+/-- info: 'LeanNginx.Spec.authEnd_lit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.authEnd_lit
+
+/-- info: 'LeanNginx.Spec.hexUpper_authOk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.hexUpper_authOk
+
+/-- info: 'LeanNginx.Spec.authEncode_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.authEncode_ok
+
+/-- info: 'LeanNginx.Spec.authEncode_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.authEncode_id
+
+/-- info: 'LeanNginx.Spec.pathStart_filter_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.pathStart_filter_head
+
+/-- info: 'LeanNginx.Spec.redirectLocation_scheme' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.redirectLocation_scheme
+
+/-- info: 'LeanNginx.Spec.schemePrefix_some' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.schemePrefix_some
+
+/-- info: 'LeanNginx.Spec.mem_takeWhile_p' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.mem_takeWhile_p
+
+/-- info: 'LeanNginx.Spec.takeWhile_scheme_cons' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.takeWhile_scheme_cons
+
+/-- info: 'LeanNginx.Spec.splitScheme_parts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.splitScheme_parts
+
+/-- info: 'LeanNginx.Spec.redirectTarget_authority' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.redirectTarget_authority
+
+/-- info: 'LeanNginx.Spec.schemePrefix_written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.schemePrefix_written
+
+/-- info: 'LeanNginx.Spec.takeWhile_append_stop' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.takeWhile_append_stop
+
+/-- info: 'LeanNginx.Spec.leadingVar_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.leadingVar_plain
+
+/-- info: 'LeanNginx.Spec.takeWhile_drop_self' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.takeWhile_drop_self
+
+/-- info: 'LeanNginx.Spec.leadingVar_append' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.leadingVar_append
+
+/-- info: 'LeanNginx.Spec.leadingVar_empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.leadingVar_empty
+
+/-- info: 'LeanNginx.Spec.redirectTarget_written_host' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.redirectTarget_written_host
+
+/-- info: 'LeanNginx.Spec.redirectTarget_accepted_host' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.redirectTarget_accepted_host
 
 /-- info: 'LeanNginx.Spec.percentEncode_locOk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.percentEncode_locOk
@@ -2097,6 +2205,30 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Spec.elabConfig_redirect_host' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.elabConfig_redirect_host
+
+/-- info: 'LeanNginx.Spec.lookup_isSome_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.lookup_isSome_iff
+
+/-- info: 'LeanNginx.Spec.argsError_expanding' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.argsError_expanding
+
+/-- info: 'LeanNginx.Spec.argsError_literal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.argsError_literal
+
+/-- info: 'LeanNginx.Spec.accepted_args' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.accepted_args
+
+/-- info: 'LeanNginx.Spec.vector_args_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_args_refused
+
+/-- info: 'LeanNginx.Spec.vector_request_vars' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_request_vars
+
+/-- info: 'LeanNginx.Spec.elabConfig_ssl_consistent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.elabConfig_ssl_consistent
+
+/-- info: 'LeanNginx.Spec.vector_ssl_conflict' does not depend on any axioms -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_ssl_conflict
 
 /-- info: 'LeanNginx.Spec.parseVersion_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseVersion_ok

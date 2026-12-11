@@ -50,10 +50,14 @@ Vocabulary used below (all defined in the code):
 `if-match`, `if-none-match`, `if-range`, `expect`: fields nginx refuses to see twice.
 `headLines`, `splitOnByte`, `parseVersion`, `parseTarget`, `parseField` – the head's lines, a split
 at every given byte, `HTTP/1.x`, origin or absolute form, and one `name: value` line.
+`splitAuthority rest` – the authority of an absolute-form target (up to the first `/` or `?`) and
+what follows it.
 `r.originTarget` – nginx's `$request_uri`: the target as sent, without scheme and authority.
 `Safe s` – a path segment that is non-empty, not `.`/`..`, without `/` and NUL.
 `Under base p` – `p` is `base` followed by `/seg₁/…/segₙ` with every segment `Safe`.
-`baseOf l eff` – the directory a location serves from: its `alias`, else its effective `root`.
+`baseOf l eff` – the directory a location serves from: its `alias`, else its effective `root`;
+for an `alias` without a trailing `/` in a prefix location (`aliasSplit`), the alias's own
+directory, since nginx lets the rest of the URI continue the alias's last name.
 `FileOf l eff np p` – `p` is the file that path `np` names inside location `l`.
 `prog.Confined P` – every path the routing/serving program `prog` `stat`s, serves or lists
 satisfies `P`, whatever the file system answers.
@@ -84,11 +88,11 @@ an HTTP-date in any of its three formats (IMF-fixdate, RFC 850, asctime). `lastM
 `weakEtag t` – its `W/` form; `fileTag gz size mtime` – the tag of a file's 200 (weak when
 compressed, `gz`); `fileVary gz vary` – its `Vary` field (only when compressed, with
 `gzip_vary`). `tagList v` – the comma-separated members of an entity-tag list field;
-`etagMatches v t`, `ifMatchHolds v t`, `ifRangeHolds ir t lm` – `If-None-Match` (weak
-comparison, `*`), `If-Match` (strong comparison, `*`), `If-Range` (strong comparison or exact
-date). `preconditions m hs tag lm` – what `If-Match`, `If-Unmodified-Since`, `If-None-Match`,
+`etagMatches v t`, `ifMatchHolds v t`, `ifRangeHolds ir t lm now` – `If-None-Match` (weak
+comparison, `*`), `If-Match` (strong comparison, `*`), `If-Range` (strong comparison, or the
+exact `Last-Modified` date when it is at least a second before the response's `Date` `now`). `preconditions m hs tag lm` – what `If-Match`, `If-Unmodified-Since`, `If-None-Match`,
 `If-Modified-Since` decide (`proceed`, `notModified`, `failed`). `rangeFor req size` – the range
-of a GET (`resolveRange`), `full` for every other method. `fileAnswer req size tag lm` – the
+of a GET or HEAD (`resolveRange`), `full` for every other method. `fileAnswer req size tag lm now` – the
 answer for a file (`whole`, `part a b`, `unsat`, `notModified`, `failed`); `rfcFileAnswer` – the
 same question answered by RFC 9110 §13.2.2's steps, written out one by one in `SpecCond.lean`.
 `condFinal h req f` – the preconditions of a `return` text or listing answered 200.
@@ -113,19 +117,27 @@ first name. `locByteOk c` – a byte a URL keeps (not a control byte, space or D
 `isSlashB c` – `/` or `\` (browsers read both as `/`); `authEndB c` – `/`, `\`, `?` or `#`, which
 end a URL's authority. `splitScheme b` – `b` as `scheme ":" rest` (RFC 3986 scheme), if it has
 one. `redirectLocation abs e` – the `Location` made from an expanded text `e`: bytes a URL drops
-removed, leading `/` and `\` collapsed into one `/`, and a scheme kept only when `abs` and an
-authority follows (else the value becomes a path on this server); `literalScheme t` – the
-configured text `t` starts with a scheme or with `$scheme:` (only then may the value be
-absolute); `redirectTarget v t` – a `return` text `t` expanded with `v`, through
-`redirectLocation (literalScheme t)`; `dirRedirect np q` – the directory redirect (path plus `/`,
-percent-encoded, plus the query) through `redirectLocation false`.
+removed, leading `/` and `\` collapsed into one `/`, and a scheme kept only when `abs` and a
+host follows (`hasAuthority`: not `/ \ ? #`, `:` or `@`; else the value becomes a path on this
+server); `schemePrefix t` – the text `t` as `scheme://` (written, or `$scheme://`) and the rest;
+`leadingVar b` – a variable reference at the start of `b`; `authText b` – the authority text at
+the start of `b` (a leading variable, then bytes up to `/ \ ? #` or `$`) and what follows;
+`authBad c` – `/ \ ? #` or `@`; `authEncode b` – `b` with `authBad` bytes percent-encoded;
+`pathStart e` – `e` with a `/` in front unless it is empty or starts with `/ \ ? #`;
+`schemeOf v` – `https` for `v.scheme = https`, else `http`; `redirectTarget v t` – a `return`
+text `t` expanded with `v` through `redirectLocation`: for a text with `schemePrefix`, scheme,
+`authEncode`d authority and `pathStart`ed rest put together, else the expanded text with
+`abs = false`; `redirectTextError t` – `nginx -t`'s objection to a redirect text, if any;
+`dirRedirect np q` – the directory redirect (path plus `/`, percent-encoded, plus the query)
+through `redirectLocation false`.
 
 *Configuration.* `httpDirs`, `serverDirs b`, `locDirs b` – the `http`, `server`, `location`
 directives of a block, in text order. `authOf b` – the `auth_basic` value written in block `b`
 (`none` if it has none). `Forall2 R xs ys` – equal lengths, `R` relates the elements position by
 position. `Accepted ctx d` – directive `d` may stand in a block of kind `ctx`: it is not refused
-for security and is either implemented and allowed there, or a listed no-effect knob without a
-block. `securityNames`, `securityRejected` – access-control and header-rewriting directives of
+for security, its arguments pass `argsError` (variables only where they are expanded and only
+known ones, no absolute `index`, a safe host in a redirect), and it is either implemented and
+allowed there, or a listed no-effect knob without a block. `securityNames`, `securityRejected` – access-control and header-rewriting directives of
 stock nginx that are not implemented (`satisfy`, `limit_except`, `if`, `rewrite`,
 `set_real_ip_from`, `proxy_hide_header`, `ssl_verify_client`, …). `framingHeaders` –
 `content-length`, `transfer-encoding`, `connection`. `locKey l` – the key under which nginx calls
@@ -214,11 +226,19 @@ What these requirements do **not** cover, so that nobody reads more into them th
    processes, reading the connection's local address from the accepted socket (`getsockname`;
    the servers it selects are `Config.atLocal`'s, R24), and taking the peer address from the
    accepted socket (R39: behind a load balancer that is the balancer, since
-   `set_real_ip_from`/`real_ip_header` are refused).
+   `set_real_ip_from`/`real_ip_header` are refused). Also decided there and trusted: making
+   relative `root`/`alias` paths absolute (`absolutize`), opening one listening socket per
+   address and port with `ssl` when any of its `listen`s says so (`uniq`; `nginx -t` makes the
+   `listen`s of one address and port agree on `ssl`, R38), loading the TLS certificates and
+   mapping them to servers (`idents`; startup fails when a server with an `ssl` listen has
+   none), the upstream's DNS lookup and address choice (IPv4 first), `include` and glob
+   expansion, and the `worker_connections` cap.
 2. **The file system is modelled as a function of path bytes.** Symlinks inside a served
    directory are followed; a file can change between the `stat` and the read. On a
    case-insensitive file system the shell enforces exact names below configured `root`/`alias`
-   directories only, not below the implicit default root `html`.
+   directories (and the directory of an alias the URI may continue, `aliasSplit`) only, not below
+   the implicit default root `html` (`statPath`, `exactNames`; which directories are
+   case-insensitive is a heuristic, `caselessDir`).
 3. **Header values from outside the pure layer:** only the `Date` value (the shell's clock) and
    the values of relayed upstream fields. A proxied response carries the upstream's fields except
    hop-by-hop, framing and hidden ones (R31); their values are only cleaned by `renderHead` (R18),
@@ -443,7 +463,11 @@ theorem R6_regex_exact :
 /-- **R7. No path traversal.** For every configuration, request and file-system state, every path
 the server serves or lists is the chosen location's directory (`alias`, else `root`) followed by
 safe segments. This includes nginx's own `alias` off-by-slash traversal
-(`location /img { alias /data/img/; }` with `GET /img../secret`).
+(`location /img { alias /data/img/; }` with `GET /img../secret`). For an alias without a trailing
+`/` in a prefix location, nginx lets the rest of the URI continue the alias's last name
+(`/imgx/a` → `/data/imgx/a`); there the directory is the alias's own directory (`baseOf`), and the
+first segment, which starts with the alias's name, is safe too (`/img..` gives the name `img..`,
+never `..`).
 Source: CWE-22; nginx `root`, `alias`. primary-spec -/
 theorem R7_no_traversal (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (raw : Bytes)
     (np : NPath) (hn : normalizePath raw = some np) (o : Bytes → Option Kind) :
@@ -481,8 +505,11 @@ theorem R9_root_serves_named_file (h : HttpConf) (sv : Server) (req : Request) (
   Spec.route_serves_root_file h sv req v raw np hn o l hl hsv hret hpx htf hal hm hd
 
 /-- **R10. With `alias`, the location prefix is replaced, and nothing else.** For
-`location /p/ { alias /dir/; }` (with or without the trailing slashes), a GET or HEAD for
-`/p/x/y` looks at exactly `/dir/x/y`.
+`location /p/ { alias /dir/; }`, `location /p { alias /dir/; }` or `location /p { alias /dir; }`,
+a GET or HEAD for `/p/x/y` looks at exactly `/dir/x/y`. As in nginx, the path is the alias
+followed by the rest of the URI as written: with `location /p/ { alias /dir; }` the rest `x/y`
+continues the alias's last name (`/dirx/y`), stated in `Spec.fsTarget_alias_glued`; that file
+stays in the alias's directory (R7).
 Source: nginx documentation, `alias`. -/
 theorem R10_alias_replaces_prefix (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
     (raw : Bytes) (np : NPath) (hn : normalizePath raw = some np) (o : Bytes → Option Kind)
@@ -491,7 +518,7 @@ theorem R10_alias_replaces_prefix (h : HttpConf) (sv : Server) (req : Request) (
     (htf : l.tryFiles = none) (a : Bytes) (hal : l.alias = some a)
     (hm : req.method = b!"GET" ∨ req.method = b!"HEAD") (hd : np.dir = false)
     (p rest : List Bytes) (hsegs : np.segs = p ++ rest) (hne : rest ≠ [])
-    (hpre : l.uri = joinSegs p ∨ l.uri = joinSegs p ++ [47]) :
+    (hpre : l.uri = joinSegs p ∨ (l.uri = joinSegs p ++ [47] ∧ a.getLast? = some 47)) :
     let file := dropTrailingSlash a ++ joinSegs rest
     (route h sv req v np).run o =
       match o file with
@@ -616,8 +643,12 @@ most 16 bytes); a hash outside them, or one that does not parse, verifies no pas
 with `rounds=10` lets nobody in). `verifyCrypt` is the real SHA-256-crypt: Drepper's reference
 vector (`rounds=1000`) verifies, every block and round evaluated by the kernel. Passwords longer
 than `maxPasswordLen` (511) are refused before any hashing, and the largest buffer the hashing
-builds for an accepted password is under 256 KiB (no allocation-based denial of service); the
-hashing work is proportional to the stored rounds. Which entries the shell hands in for a
+builds for an accepted password is under 256 KiB (no allocation-based denial of service). The
+compiled check (`basicOkTimed`, equal to `basicOk` by `@[csimp]`) hashes the same number of
+SHA-256-crypt rounds for every user name, known, unknown or with an unusable hash: the runs
+`authRuns` makes add up to `fileRounds`, the file's largest `rounds` (at least 1000), so the
+rounds hashed do not tell which users exist. Wall-clock time is not modelled: a round's cost
+still depends on the salt and password lengths, and the comparison is not constant time. Which entries the shell hands in for a
 location is R42d: the entries `parseUsers` reads from the bytes of its `auth_basic_user_file`
 (read once at startup, looked up by path), or none when the file could not be read.
 Source: RFC 7617; nginx `auth_basic_user_file`; U. Drepper, "Unix crypt using SHA-256 and
@@ -634,11 +665,14 @@ theorem R16_basic_auth :
     (∀ h pw : Bytes, maxPasswordLen < pw.length → verifyCrypt h pw = false) ∧
     (∀ pw : Bytes, pw.length ≤ maxPasswordLen → (repeatB (toBA pw) (toBA pw).size).size ≤ 511 * 511) ∧
     (∀ a b : Bytes, parseUsers (a ++ 10 :: b) = parseUsers a ++ parseUsers b) ∧
-    (∀ l : Bytes, (10 : UInt8) ∉ l → (parseUsers l).length ≤ 1) :=
+    (∀ l : Bytes, (10 : UInt8) ∉ l → (parseUsers l).length ≤ 1) ∧
+    (∀ (users : List (Bytes × Bytes)) (u : Bytes),
+      ((authRuns users u).map (·.2.1)).sum = fileRounds users) :=
   ⟨Spec.basicOk_exact, Spec.parseCrypt5_glibc_bounds, Spec.verifyCrypt_refuses_unparsed,
     Spec.verifyCrypt_drepper_rounds1000,
     fun h pw hl => Spec.verifyCrypt_long_password h pw hl,
-    fun pw hl => Spec.cryptWork_bounded pw hl, Spec.parseUsers_append, Spec.parseUsers_line⟩
+    fun pw hl => Spec.cryptWork_bounded pw hl, Spec.parseUsers_append, Spec.parseUsers_line,
+    Spec.authRuns_rounds⟩
 
 /-! ## Reverse proxy (nginx `proxy_pass`) -/
 
@@ -736,8 +770,8 @@ resolution).
 R37 gives the whole order of evaluation, including when a 304 is sent.
 Source: RFC 9110 §8.8.3, §13.1.2, §13.1.3, §13.2.2. -/
 theorem R21_not_modified :
-    (∀ (req : Request) (size : Nat) (tag : Bytes) (lm : Int),
-      fileAnswer req size tag lm = .notModified →
+    (∀ (req : Request) (size : Nat) (tag : Bytes) (lm now : Int),
+      fileAnswer req size tag lm now = .notModified →
       (req.method = b!"GET" ∨ req.method = b!"HEAD") ∧
       ((∃ inm, header? req.headers b!"if-none-match" = some inm ∧ etagMatches inm tag = true) ∨
        (header? req.headers b!"if-none-match" = none ∧
@@ -801,8 +835,9 @@ host exactly, the chosen one does. A server chosen by wildcard has a `*.dom`/`.d
 matches the host (with the dot boundary: `*.example.com` does not match `evil-example.com`), and
 the longest matching wildcard wins. The order is nginx's and the choice is determined, not only
 valid: the first server that names the host exactly; else the first of the longest matching
-wildcards; else (no server names the host, or there is no host) the `default_server` on the port,
-else the first server on it. Trailing wildcards and regex names are refused by `nginx -t`.
+wildcards; else (no server names the host) the `default_server` on the port, else the first server
+on it. A request without a host goes to the first server with the empty name (`server_name ""`,
+or no `server_name`, nginx's default), else to the same fallback. Trailing wildcards and regex names are refused by `nginx -t`.
 Source: nginx documentation, `server_name`, "How nginx processes a request". primary-spec -/
 theorem R24_server_choice (servers : List Server) (port : Nat) :
     (∀ host s, selectServer servers port host = some s →
@@ -817,6 +852,7 @@ theorem R24_server_choice (servers : List Server) (port : Nat) :
     (∀ dom host, nameMatches (b!"*." ++ dom) host = true → ∃ p, host = p ++ (46 :: dom)) ∧
     (∀ host, (∀ h, host = some h →
         (∀ s ∈ serversOn servers port, h ∉ s.names) ∧ bestWildcard h (serversOn servers port) = none) →
+      (host = none → ∀ s ∈ serversOn servers port, s.hasEmptyName = false) →
       selectServer servers port host =
         ((serversOn servers port).find? (·.listens.any fun l => l.port == port && l.default) <|>
           (serversOn servers port).head?)) ∧
@@ -831,17 +867,22 @@ theorem R24_server_choice (servers : List Server) (port : Nat) :
     (∀ h s pre post, (∀ x ∈ serversOn servers port, h ∉ x.names) →
       serversOn servers port = pre ++ s :: post → 0 < wildScore h s →
       (∀ x ∈ pre, wildScore h x < wildScore h s) → (∀ x ∈ post, wildScore h x ≤ wildScore h s) →
-      selectServer servers port (some h) = some s) :=
+      selectServer servers port (some h) = some s) ∧
+    selectServer servers port none =
+      ((serversOn servers port).find? (·.hasEmptyName) <|>
+        (serversOn servers port).find? (·.listens.any fun l => l.port == port && l.default) <|>
+        (serversOn servers port).head?) :=
   ⟨fun host s h => Spec.selectServer_port servers port host s h,
     fun h s hs hn => Spec.selectServer_exact servers port h s hs hn,
     fun h s hb => Spec.selectServer_wildcard servers port h s hb,
     fun h s hb => Spec.bestWildcard_longest h _ s hb,
     fun dom host h => Spec.nameMatches_wildcard dom host h,
-    fun host hno => Spec.selectServer_fallback servers port host hno,
+    fun host hno hnone => Spec.selectServer_fallback servers port host hno hnone,
     fun la host s h => Spec.selectServer_local servers la port host s h,
     fun h hex => Spec.selectServer_exact_first servers port h hex,
     fun h s pre post hno hc hpos hpre hpost =>
-      Spec.selectServer_wildcard_first servers port h s pre post hno hc hpos hpre hpost⟩
+      Spec.selectServer_wildcard_first servers port h s pre post hno hc hpos hpre hpost,
+    Spec.selectServer_no_host servers port⟩
 
 /-- **R25. `$server_name` comes from the configuration, and `$request_uri` never names a host.**
 `$server_name` is the `serverName` the server sets from the chosen `server` block (its first
@@ -918,8 +959,13 @@ theorem R27_config_faithful :
 /-- **R28. Closed world: `nginx -t` refuses what the server would not enforce.** If `nginx -t`
 accepts a configuration, every directive in it (at main level, in `events`, `http`, every
 `server` and every `location`) is accepted where it stands: implemented and allowed there, or a
-listed no-effect knob (`worker_processes`, `sendfile`, …). No unknown or misplaced directive is
-skipped. The access-control and header-rewriting directives of stock nginx that are not
+listed no-effect knob (`worker_processes`, `sendfile`, and the timeout knobs, whose built-in 60 s
+limits apply instead, …). No unknown or misplaced directive is skipped. Its arguments pass
+`argsError` (part of `Accepted`): in `return` and `try_files` only variables routing knows
+(`Spec.lookup_isSome_iff`; regex captures `$1`… and unknown names are refused), in directives used
+as written (`alias`, `root`, `index`, `error_page`, `add_header`, `proxy_pass`, …) no variable at
+all, no absolute `index` file, and a `return` redirect only with a safe host (R33)
+(`Spec.argsError_expanding`, `Spec.argsError_literal`). The access-control and header-rewriting directives of stock nginx that are not
 implemented (`satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`, `set_real_ip_from`,
 `auth_request`, `proxy_hide_header`, …) are on no no-effect list, are refused in every
 block, and a configuration with one in any location is refused: an operator who writes
@@ -1152,11 +1198,17 @@ this server unless the configuration says otherwise.** Routing answers with a re
 its text, or for a directory requested without its trailing slash, redirected to the same path
 plus `/` (percent-encoded) with the request's own query (`dirRedirect`, which for every path
 `normalizePath` gives except `/` and a query of URL bytes is exactly that). Every such `Location`
-keeps only bytes a URL keeps and is a path with exactly one leading `/` (never `//` or `/\`,
-which a browser reads as another host), or `scheme://` with a non-empty host, or a relative path
-without a scheme; it is absolute only when the configured text starts with a scheme (or
-`$scheme:`), and then a host written out in the text is the `Location`'s host whatever the
-request. So `return 302 $request_uri;` answers `GET //evil.com/` with `/evil.com/`, and
+keeps only printable bytes (no space or control byte) and is a path with exactly one leading `/`
+(never `//` or `/\`, which a browser reads as another host), or `scheme://` followed by a
+non-empty host (its first byte not `:`), or a relative path without a scheme; it is absolute only
+when the configured text writes `scheme://` (or `$scheme://`). An absolute `Location` never
+carries userinfo (`@`) and its authority never ends early: whatever the request, the authority is
+the text's own (`authText`, a written host or `$host`/`$server_name`, with `@ / \ ? #` of a
+value percent-encoded) and what follows it starts a path, query or fragment (a variable right
+after the host gets a `/`: `https://example.com$args` with `?@evil.com/x` gives
+`https://example.com/@evil.com/x`). A host written out in the text is the `Location`'s host for
+every request, and `nginx -t` accepts a redirect text only if its host is `$host`,
+`$server_name` or written out non-empty, without `@` and without a space or control byte. So `return 302 $request_uri;` answers `GET //evil.com/` with `/evil.com/`, and
 `https://$server_name$request_uri` cannot become `https:////evil.com/x` (`nginx -t` refuses it
 in a server without a name). For every configuration, request, credential and file system, every
 `Location` field of an in-memory answer the shell sends (`answerRequest`) is such a value, or the
@@ -1189,13 +1241,24 @@ theorem R33_redirects :
           ∀ c, (redirectLocation abs e).head? = some c → isSlashB c = false)) ∧
       (∀ s r, splitScheme (redirectLocation abs e) = some (s, r) →
         abs = true ∧ redirectLocation abs e = e.filter locByteOk)) ∧
-    (∀ (v : Vars) (t : Bytes), redirectTarget v t = redirectLocation (literalScheme t) (expand v t)) ∧
+    (∀ (v : Vars) (t : Bytes), schemePrefix t = none →
+      redirectTarget v t = redirectLocation false (expand v t)) ∧
+    (∀ (v : Vars) (t : Bytes) (sch : Option Bytes) (rest : Bytes), schemePrefix t = some (sch, rest) →
+      redirectTarget v t = redirectLocation true (sch.getD (schemeOf v) ++ b!"://" ++
+        authEncode (expand v (authText rest).1) ++ pathStart (expand v (authText rest).2))) ∧
+    (∀ (v : Vars) (t s r : Bytes), splitScheme (redirectTarget v t) = some (s, r) →
+      ∃ a rest, r = 47 :: 47 :: (a ++ rest) ∧ a ≠ [] ∧ a.head? ≠ some 58 ∧
+        (∀ x ∈ a, authBad x = false) ∧ (∀ x, rest.head? = some x → authEndB x = true)) ∧
     (∀ (v : Vars) (c : UInt8) (s a r : Bytes), isAlpha c = true →
-      (∀ x ∈ c :: s, schemeByte x = true) → a ≠ [] →
-      (∀ x ∈ a, authEndB x = false ∧ locByteOk x = true ∧ x ≠ 36) →
-      (∀ x, ((expand v r).filter locByteOk).head? = some x → authEndB x = true) →
+      (∀ x ∈ c :: s, schemeByte x = true) → a ≠ [] → a.head? ≠ some 58 →
+      (∀ x ∈ a, authBad x = false ∧ locByteOk x = true ∧ x ≠ 36) →
+      (∀ x, r.head? = some x → authEndB x = true ∨ x = 36) →
       ∃ rest, redirectTarget v (c :: s ++ b!"://" ++ a ++ r) = c :: s ++ b!"://" ++ a ++ rest ∧
         ∀ x, rest.head? = some x → authEndB x = true) ∧
+    (∀ (v : Vars) (t s rest : Bytes), redirectTextError t = none →
+      schemePrefix t = some (some s, rest) → (leadingVar rest).1 = [] →
+      ∃ loc, redirectTarget v t = s ++ b!"://" ++ (authText rest).1 ++ loc ∧
+        ∀ x, loc.head? = some x → authEndB x = true) ∧
     (∀ (np : NPath) (q : Option Bytes) (s : Bytes) (rest : List Bytes),
       np.segs = s :: rest → s ≠ [] → 47 ∉ s → (∀ b, q = some b → ∀ c ∈ b, locByteOk c = true) →
       dirRedirect np q = withQuery (percentEncode (np.uri ++ [47])) q) ∧
@@ -1216,8 +1279,11 @@ theorem R33_redirects :
   ⟨fun h sv req v np o c loc hr => Spec.route_redirect_origin h sv req v np o c loc hr,
     Spec.hopOf_redirect_location,
     fun abs e => ⟨(Spec.redirectLocation_shape abs e).1.1, (Spec.redirectLocation_shape abs e).1.2,
-      (Spec.redirectLocation_shape abs e).2⟩, fun _ _ => rfl,
-    fun v c s a r hc hs ha hac hr => Spec.redirectTarget_literal_host v c s a r hc hs ha hac hr,
+      (Spec.redirectLocation_shape abs e).2⟩,
+    fun v t h => by unfold redirectTarget; rw [h],
+    fun v t sch rest h => by unfold redirectTarget; rw [h],
+    Spec.redirectTarget_authority, Spec.redirectTarget_written_host,
+    fun v t s rest he hp hv => Spec.redirectTarget_accepted_host v t s rest he hp hv,
     Spec.dirRedirect_plain, Spec.answerRequest_locations, Spec.cleanValue_location,
     Spec.elabConfig_redirect_host⟩
 
@@ -1490,9 +1556,9 @@ theorem R40a_request_targets :
       r.target.head? = some 47 ∨
         (∃ n, ((n = 7 ∧ isPrefixB b!"http://" (lowerB r.target) = true) ∨
             (n = 8 ∧ isPrefixB b!"https://" (lowerB r.target) = true)) ∧
-          (splitFirst 47 (r.target.drop n)).1 ≠ [] ∧
-          hostOk (splitFirst 47 (r.target.drop n)).1 = true ∧
-          r.host = some (hostName (splitFirst 47 (r.target.drop n)).1)) :=
+          (splitAuthority (r.target.drop n)).1 ≠ [] ∧
+          hostOk (splitAuthority (r.target.drop n)).1 = true ∧
+          r.host = some (hostName (splitAuthority (r.target.drop n)).1)) :=
   fun head r h => Spec.parseRequest_target_forms head r h
 
 /-- **R40b. Received fields are parsed as RFC 9110 says.** A request head is never processed
@@ -1541,8 +1607,9 @@ theorem R40b_received_fields :
 /-- **R40c. Generated heads follow the grammar.** Every response head starts with `HTTP/1.1`, a
 space, the code, a space (also with no reason phrase), the reason and CRLF; each field line is
 the name's `tchar`s, `:`, one space, the value and CRLF (no whitespace before the colon); the byte
-after the status line is never a space or tab. A HEAD request without `Range` for a file gets the
-status and fields a GET gets (the same `Content-Length`) and no body; a 304 for a file has no
+after the status line is never a space or tab. A HEAD request for a file gets the status and
+fields a GET gets (the same `Content-Length`, a range included: a 206 head for a satisfiable
+`Range`, as nginx sends) and no body; a 304 for a file has no
 `Content-Length` and no body. A file answer without `add_header` names no field twice. The list
 fields the server writes (`Allow`, `Vary`, `Connection`) have no empty elements. `Server` is the
 bare product name. The `Basic` challenge is `Basic realm="…"`: one parameter, no whitespace around
@@ -1550,9 +1617,8 @@ bare product name. The `Basic` challenge is `Basic realm="…"`: one parameter, 
 (quotes and control bytes removed); a backslash is sent as a quoted-pair (it used to escape the
 closing quote).
 Not covered: `add_header` (operator text, which may repeat a generated field, as in nginx), the
-field set of in-memory answers beyond R18/R19, a configured `return 401` (no challenge, as in
-nginx), and HEAD with a `Range` field: range handling is defined for GET only (RFC 9110 §14.2,
-R38), so such a HEAD gets the head of the whole file (200) where the GET may get 206 or 416.
+field set of in-memory answers beyond R18/R19, and a configured `return 401` (no challenge, as in
+nginx).
 Source: RFC 9110 §5.3, §5.6.1.1, §5.6.3, §6.2, §8.6, §10.1.5, §11.2, §11.5; RFC 9112 §2.2, §4. -/
 theorem R40c_generated_heads :
     (∀ code hs, renderHead code hs =
@@ -1562,7 +1628,7 @@ theorem R40c_generated_heads :
       ∀ c ∈ cleanName f.1, isTChar c = true ∧ isWS c = false) ∧
     (∀ code hs, ∀ c, ((renderHead code hs).drop (statusLine code).length).head? = some c →
       isWS c = false) ∧
-    (∀ types (req : Request) path size mtime now eff err, header? req.headers b!"range" = none →
+    (∀ types (req : Request) path size mtime now eff err,
       filePlan types { req with method := b!"HEAD" } path size mtime now eff err =
         match filePlan types { req with method := b!"GET" } path size mtime now eff err with
         | .plain st hs _ => .plain st hs none
@@ -1592,8 +1658,8 @@ theorem R40c_generated_heads :
       qsBody (realmQuoted realm) = true ∧
       qsUnescape (realmQuoted realm) = realm.filter (fun c => c != 34 && fieldByteOk c)) :=
   ⟨Spec.renderHead_status_line, Spec.renderField_shape, Spec.renderHead_no_ws_after_start,
-    fun types req path size mtime now eff err hr =>
-      Spec.filePlan_head types req path size mtime now eff err hr,
+    fun types req path size mtime now eff err =>
+      Spec.filePlan_head types req path size mtime now eff err,
     fun types req path size mtime now eff hs body hadd h =>
       Spec.filePlan_304_no_length types req path size mtime now eff hs body hadd h,
     fun types req path size mtime now eff tokens date keep hadd =>
@@ -1777,7 +1843,10 @@ without them would not be 2xx); `If-Match` (strong comparison, `*` holds), or wi
 `If-Unmodified-Since` (the file not modified after the date), failing is 412; then
 `If-None-Match` (weak comparison, `*` matches) matching is 304 for GET and HEAD and 412 otherwise;
 without it, for GET and HEAD, a valid `If-Modified-Since` the file was not modified after is 304;
-then `If-Range` decides whether the range is sent. Dates are read in all three HTTP-date formats,
+then `If-Range` decides whether the range is sent: it holds for an entity tag strongly equal to
+the file's, or for an HTTP-date equal to the `Last-Modified` time when that time is a strong
+validator, at least one second before the response's `Date` (§13.1.5, §8.8.2.2); a file modified
+in the current second never satisfies a date `If-Range`, so the whole file is sent. Dates are read in all three HTTP-date formats,
 and every date the server writes reads back as its instant. The status of a file response is this
 answer's. A 304 carries the `Last-Modified`, entity tag, `Vary` and `add_header` fields its 200
 carries: the weak tag,
@@ -1791,22 +1860,22 @@ comma never matches; `If-Modified-Since` is the RFC's "not modified since" (ngin
 `if_modified_since before`), not nginx's default exact comparison.
 Source: RFC 9110 §5.6.7, §8.8.3.2, §13.1.1–§13.1.5, §13.2.1, §13.2.2, §15.4.5. primary-spec -/
 theorem R37_preconditions :
-    (∀ (req : Request) (size : Nat) (tag : Bytes) (lm : Int),
-      fileAnswer req size tag lm = rfcFileAnswer req size tag lm) ∧
+    (∀ (req : Request) (size : Nat) (tag : Bytes) (lm now : Int),
+      fileAnswer req size tag lm now = rfcFileAnswer req size tag lm now) ∧
     (∀ t : Int, 0 ≤ t → t < 253402300800 → parseHttpDate (httpDate t) = some t) ∧
     parseHttpDate b!"Sun, 06 Nov 1994 08:49:37 GMT" = some 784111777 ∧
     parseHttpDate b!"Sunday, 06-Nov-94 08:49:37 GMT" = some 784111777 ∧
     parseHttpDate b!"Sun Nov  6 08:49:37 1994" = some 784111777 ∧
     (∀ (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag : Bytes),
       (fileResponse req mime size mtime now tag).status =
-        match fileAnswer req size tag (lastModified mtime now) with
+        match fileAnswer req size tag (lastModified mtime now) now with
         | .whole => 200 | .part _ _ => 206 | .unsat => 416 | .notModified => 304 | .failed => 412) ∧
     (∀ (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat) (mtime now : Int)
       (eff : Settings) (hs : List (Bytes × Bytes)) (body : Option (Nat × Nat)),
       filePlan types req path size mtime now eff none = .plain 304 hs body →
       ∃ mime, let gz := gzipApplies eff req mime size
         body = none ∧
-        fileAnswer req size (fileTag gz size mtime) (lastModified mtime now) = .notModified ∧
+        fileAnswer req size (fileTag gz size mtime) (lastModified mtime now) now = .notModified ∧
         (b!"ETag", fileTag gz size mtime) ∈ hs ∧
         (b!"Last-Modified", httpDate (lastModified mtime now)) ∈ hs ∧
         (∀ f ∈ fileVary gz (eff.gzipVary.getD false), f ∈ hs) ∧
@@ -1854,11 +1923,16 @@ says; an `https://` target on a connection without TLS is 421 too. Plain HTTP is
 answered exactly as before (`serveRequest`, with the preconditions of R37). Every
 `Last-Modified` a file answer carries is `lastModified mtime now`: the file's time, or the
 response time if that is in the future, never later than `now` (the shell uses one clock reading
-for `now` and `Date`). A 205 carries `Content-Length: 0` and no content. `Range` is only for GET:
-any other method (HEAD included) gets the whole file. A head over `maxHead` is answered 414 exactly
-when its request line has no line feed within its first `maxTarget + 1` bytes (the target is what
-is too long), else 431 (the shell answers `frame`'s `tooLarge` with `tooLargeCode`). Absolute-form
-`https://` targets are accepted like `http://` ones, their authority being the host.
+for `now` and `Date`). A 205 carries `Content-Length: 0` and no content. `Range` is only for GET
+and HEAD (a HEAD gets the head a GET gets, R40c): any other method gets the whole file. A head over
+`maxHead` is answered 414 exactly when its request line has no line feed within its first
+`maxTarget + 1` bytes (the target is what is too long), else 431 (the shell answers `frame`'s
+`tooLarge` with `tooLargeCode`). Absolute-form `https://` targets are accepted like `http://`
+ones, their authority (up to the first `/` or `?`) being the host; an empty path is `/`.
+`nginx -t` refuses a configuration in which two `listen`s on the same address and port disagree on
+`ssl`: the shell opens one socket per address and port, so a plain server is never reached over
+TLS with another server's certificate (the re-review's 200-instead-of-421), and every server on a
+TLS socket has an `ssl` listen and so its own certificate (the shell refuses to start otherwise).
 Not covered: the certificate's server and the host's are compared as servers, so two names of one
 server never conflict, and a certificate is assumed to cover its server's names (the
 configuration's job); a request without a host (HTTP/1.0 without `Host`) is never 421; an
@@ -1891,16 +1965,20 @@ theorem R38_misdirected_and_small :
     (∀ mtime now : Int, lastModified mtime now ≤ now ∧ (mtime ≤ now → lastModified mtime now = mtime)) ∧
     (∀ head pre ct body post, simpleWire head 205 pre ct body post =
       renderHead 205 (pre ++ [(b!"Content-Length", b!"0")] ++ post)) ∧
-    (∀ (req : Request) (size : Nat), req.method ≠ b!"GET" → rangeFor req size = .full) ∧
+    (∀ (req : Request) (size : Nat), req.method ≠ b!"GET" → req.method ≠ b!"HEAD" →
+      rangeFor req size = .full) ∧
     (∀ buf : ByteArray, (tooLargeCode buf = 414 ∨ tooLargeCode buf = 431) ∧
       (tooLargeCode buf = 414 ↔ ∀ j, skipNL buf 0 ≤ j → j ≤ skipNL buf 0 + maxTarget →
         j < buf.size ∧ buf.get! j ≠ 10)) ∧
     (∀ r, absoluteRest (b!"http://" ++ r) = some r ∧ absoluteRest (b!"https://" ++ r) = some r) ∧
     (∀ t rest, t.length ≤ maxTarget → t.all targetByteOk = true → t.head? ≠ some 47 →
-      absoluteRest t = some rest → hostOk (splitFirst 47 rest).1 = true →
-      ∃ p q, parseTarget t = .ok (some (hostName (splitFirst 47 rest).1), p, q)) ∧
+      absoluteRest t = some rest → hostOk (splitAuthority rest).1 = true →
+      ∃ p q, parseTarget t = .ok (some (hostName (splitAuthority rest).1), p, q)) ∧
     (parseRequest b!"GET https://a.example/x?y HTTP/1.1\r\nHost: b.example").toOption.map
-      (fun r => (r.host, r.path, r.originTarget)) = some (some b!"a.example", b!"/x", b!"/x?y") :=
+      (fun r => (r.host, r.path, r.originTarget)) = some (some b!"a.example", b!"/x", b!"/x?y") ∧
+    (∀ (ds : List Directive) (cfg : Config) (w : List String), elabConfig ds = .ok (cfg, w) →
+      ∀ s ∈ cfg.http.servers, ∀ s' ∈ cfg.http.servers, ∀ l ∈ s.listens, ∀ l' ∈ s'.listens,
+        l.addr = l'.addr → l.port = l'.port → l.ssl = l'.ssl) :=
   ⟨fun h port sni host req vars users o hh hd =>
       Spec.answerRequest_misdirected h port true sni req vars users
         (Spec.misdirected_tls h.servers port sni host req hh hd) o,
@@ -1911,8 +1989,9 @@ theorem R38_misdirected_and_small :
         (Spec.misdirected_https_plain h.servers port sni req ht) o,
     fun h port sni req vars users o ht => Spec.answerRequest_plain h port sni req vars users ht o,
     fun req mime size mtime now tag v hv => Spec.fileResponse_lastModified req mime size mtime now tag v hv,
-    Spec.lastModified_le, Spec.simpleWire_205, Spec.rangeFor_get, Spec.tooLargeCode_spec,
-    Spec.absoluteRest_schemes, Spec.parseTarget_absolute, Spec.vector_https_absolute_form.1⟩
+    Spec.lastModified_le, Spec.simpleWire_205, fun req size h h' => Spec.rangeFor_get req size h h', Spec.tooLargeCode_spec,
+    Spec.absoluteRest_schemes, Spec.parseTarget_absolute, Spec.vector_https_absolute_form.1,
+    fun ds cfg w h => Spec.elabConfig_ssl_consistent ds cfg w h⟩
 
 /-! ## Request lines refused at once; 405 or 501 -/
 

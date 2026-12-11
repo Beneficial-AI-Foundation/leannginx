@@ -60,46 +60,46 @@ theorem rfc850Year_range (yy : Nat) (h : yy < 100) : 1970 ≤ rfc850Year yy ∧ 
 /-- §13.2.2 steps 5 and 6. Step 5: a GET with `Range` and `If-Range` gets the range if `If-Range`
 holds and the range applies to the file, otherwise the whole file. Step 6: otherwise the method is
 performed: the range if one applies, else the whole file. -/
-def rfcStep5 (req : Request) (size : Nat) (tag : Bytes) (lm : Int) : FileAnswer :=
+def rfcStep5 (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) : FileAnswer :=
   match rangeFor req size, header? req.headers b!"if-range" with
-  | .part a b, some ir => if ifRangeHolds ir tag lm then .part a b else .whole
+  | .part a b, some ir => if ifRangeHolds ir tag lm now then .part a b else .whole
   | .part a b, none => .part a b
   | _, _ => .whole
 
 /-- §13.2.2 step 4: for GET or HEAD without `If-None-Match`, a valid `If-Modified-Since` is
 evaluated; it is false (the file was not modified after the date: `lm ≤ date`) → 304; otherwise
 step 5. -/
-def rfcStep4 (req : Request) (size : Nat) (tag : Bytes) (lm : Int) : FileAnswer :=
+def rfcStep4 (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) : FileAnswer :=
   if (req.method == b!"GET" || req.method == b!"HEAD") &&
       (header? req.headers b!"if-none-match").isNone then
     match (header? req.headers b!"if-modified-since").bind parseHttpDate with
-    | some d => if lm ≤ d then .notModified else rfcStep5 req size tag lm
-    | none => rfcStep5 req size tag lm
-  else rfcStep5 req size tag lm
+    | some d => if lm ≤ d then .notModified else rfcStep5 req size tag lm now
+    | none => rfcStep5 req size tag lm now
+  else rfcStep5 req size tag lm now
 
 /-- §13.2.2 step 3: `If-None-Match` present: it is false when it is `*` or lists a tag weakly
 matching the file's → 304 for GET and HEAD, 412 for other methods; true → step 5. Absent → step 4. -/
-def rfcStep3 (req : Request) (size : Nat) (tag : Bytes) (lm : Int) : FileAnswer :=
+def rfcStep3 (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) : FileAnswer :=
   match header? req.headers b!"if-none-match" with
   | some v =>
     if etagMatches v tag then
       (if req.method == b!"GET" || req.method == b!"HEAD" then .notModified else .failed)
-    else rfcStep5 req size tag lm
-  | none => rfcStep4 req size tag lm
+    else rfcStep5 req size tag lm now
+  | none => rfcStep4 req size tag lm now
 
 /-- **RFC 9110 §13.2.2, the order of evaluation, for a file.** First §13.2.1: the answer without
 preconditions would be 416 (an unsatisfiable range on a GET), so the preconditions are ignored.
 Step 1: `If-Match` present: true → step 3, false → 412. Step 2: no `If-Match`, a valid
 `If-Unmodified-Since`: true (`lm ≤ date`) → step 3, false → 412. An invalid date is ignored
 (§13.1.4). Then step 3. -/
-def rfcFileAnswer (req : Request) (size : Nat) (tag : Bytes) (lm : Int) : FileAnswer :=
+def rfcFileAnswer (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) : FileAnswer :=
   if rangeFor req size = .unsat then .unsat else
   match header? req.headers b!"if-match" with
-  | some v => if ifMatchHolds v (some tag) then rfcStep3 req size tag lm else .failed
+  | some v => if ifMatchHolds v (some tag) then rfcStep3 req size tag lm now else .failed
   | none =>
     match (header? req.headers b!"if-unmodified-since").bind parseHttpDate with
-    | some d => if lm ≤ d then rfcStep3 req size tag lm else .failed
-    | none => rfcStep3 req size tag lm
+    | some d => if lm ≤ d then rfcStep3 req size tag lm now else .failed
+    | none => rfcStep3 req size tag lm now
 
 theorem ite_cond_eq (c : Prop) [Decidable c] (a b x : Cond) :
     ((if c then a else b) = x) ↔ (c ∧ a = x ∨ ¬c ∧ b = x) := by
@@ -120,8 +120,8 @@ theorem etagMatches_star (v tag : Bytes) :
 
 /-- **The server's answer for a file is the §13.2.2 algorithm**, for every request, file size,
 entity tag and modification time. -/
-theorem fileAnswer_rfc (req : Request) (size : Nat) (tag : Bytes) (lm : Int) :
-    fileAnswer req size tag lm = rfcFileAnswer req size tag lm := by
+theorem fileAnswer_rfc (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) :
+    fileAnswer req size tag lm now = rfcFileAnswer req size tag lm now := by
   unfold fileAnswer rfcFileAnswer preconditions rfcStep3 rfcStep4 rfcStep5
   simp only [Option.any_some, etagMatches_star]
   generalize header? req.headers b!"if-match" = im
@@ -138,23 +138,23 @@ theorem fileAnswer_rfc (req : Request) (size : Nat) (tag : Bytes) (lm : Int) :
 /-- **The status of a file answer is `fileAnswer`'s.** -/
 theorem fileResponse_status (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag : Bytes) :
     (fileResponse req mime size mtime now tag).status =
-      match fileAnswer req size tag (lastModified mtime now) with
+      match fileAnswer req size tag (lastModified mtime now) now with
       | .whole => 200 | .part _ _ => 206 | .unsat => 416 | .notModified => 304 | .failed => 412 := by
   unfold fileResponse
   simp only
-  cases fileAnswer req size tag (lastModified mtime now) <;> rfl
+  cases fileAnswer req size tag (lastModified mtime now) now <;> rfl
 
-theorem rfcStep5_ne (req : Request) (size : Nat) (tag : Bytes) (lm : Int) :
-    rfcStep5 req size tag lm ≠ .notModified ∧ rfcStep5 req size tag lm ≠ .failed := by
+theorem rfcStep5_ne (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) :
+    rfcStep5 req size tag lm now ≠ .notModified ∧ rfcStep5 req size tag lm now ≠ .failed := by
   unfold rfcStep5
   constructor <;> (repeat' split) <;> simp
 
-theorem rfcStep4_304 (req : Request) (size : Nat) (tag : Bytes) (lm : Int)
-    (h : rfcStep4 req size tag lm = .notModified) :
+theorem rfcStep4_304 (req : Request) (size : Nat) (tag : Bytes) (lm now : Int)
+    (h : rfcStep4 req size tag lm now = .notModified) :
     (req.method == b!"GET" || req.method == b!"HEAD") = true ∧
       header? req.headers b!"if-none-match" = none ∧
       ∃ d, (header? req.headers b!"if-modified-since").bind parseHttpDate = some d ∧ lm ≤ d := by
-  have h5 := (rfcStep5_ne req size tag lm).1
+  have h5 := (rfcStep5_ne req size tag lm now).1
   unfold rfcStep4 at h
   split at h
   · rename_i hc
@@ -167,13 +167,13 @@ theorem rfcStep4_304 (req : Request) (size : Nat) (tag : Bytes) (lm : Int)
     · exact absurd h h5
   · exact absurd h h5
 
-theorem rfcStep3_304 (req : Request) (size : Nat) (tag : Bytes) (lm : Int)
-    (h : rfcStep3 req size tag lm = .notModified) :
+theorem rfcStep3_304 (req : Request) (size : Nat) (tag : Bytes) (lm now : Int)
+    (h : rfcStep3 req size tag lm now = .notModified) :
     (req.method == b!"GET" || req.method == b!"HEAD") = true ∧
       ((∃ inm, header? req.headers b!"if-none-match" = some inm ∧ etagMatches inm tag = true) ∨
        (header? req.headers b!"if-none-match" = none ∧
          ∃ d, (header? req.headers b!"if-modified-since").bind parseHttpDate = some d ∧ lm ≤ d)) := by
-  have h5 := (rfcStep5_ne req size tag lm).1
+  have h5 := (rfcStep5_ne req size tag lm now).1
   unfold rfcStep3 at h
   split at h
   · rename_i v hv
@@ -182,20 +182,20 @@ theorem rfcStep3_304 (req : Request) (size : Nat) (tag : Bytes) (lm : Int)
       · exact ⟨by assumption, Or.inl ⟨v, hv, by assumption⟩⟩
       · cases h
     · exact absurd h h5
-  · obtain ⟨a, b, c⟩ := rfcStep4_304 req size tag lm h
+  · obtain ⟨a, b, c⟩ := rfcStep4_304 req size tag lm now h
     exact ⟨a, Or.inr ⟨b, c⟩⟩
 
 /-- **304 only when the client's copy is current** (R21): the method is GET or HEAD, and either
 `If-None-Match` matches the entity tag (weak comparison, or `*`), or there is no `If-None-Match`
 and the file was not modified after the valid `If-Modified-Since` date. -/
-theorem fileAnswer_304 (req : Request) (size : Nat) (tag : Bytes) (lm : Int)
-    (h : fileAnswer req size tag lm = .notModified) :
+theorem fileAnswer_304 (req : Request) (size : Nat) (tag : Bytes) (lm now : Int)
+    (h : fileAnswer req size tag lm now = .notModified) :
     (req.method = b!"GET" ∨ req.method = b!"HEAD") ∧
       ((∃ inm, header? req.headers b!"if-none-match" = some inm ∧ etagMatches inm tag = true) ∨
        (header? req.headers b!"if-none-match" = none ∧
          ∃ d, (header? req.headers b!"if-modified-since").bind parseHttpDate = some d ∧ lm ≤ d)) := by
   rw [fileAnswer_rfc] at h
-  have h3 : rfcStep3 req size tag lm = .notModified := by
+  have h3 : rfcStep3 req size tag lm now = .notModified := by
     unfold rfcFileAnswer at h
     split at h
     · cases h
@@ -208,7 +208,7 @@ theorem fileAnswer_304 (req : Request) (size : Nat) (tag : Bytes) (lm : Int)
           · exact h
           · cases h
         · exact h
-  obtain ⟨hs, hr⟩ := rfcStep3_304 req size tag lm h3
+  obtain ⟨hs, hr⟩ := rfcStep3_304 req size tag lm now h3
   exact ⟨by simpa using hs, hr⟩
 
 /-- **A weak comparison**: `If-None-Match` matches when a listed tag has the same opaque tag
@@ -232,36 +232,47 @@ theorem ifMatchHolds_iff (v tag : Bytes) :
     · exact ⟨t, ht, Or.inl h⟩
     · exact ⟨t, ht, Or.inr ⟨⟨h2, h3⟩, by simpa using h1⟩⟩
 
-/-- **A range only for GET** (RFC 9110 §14.2): for any other method (HEAD included) `Range` is
-ignored, so the answer is never 206 or 416. -/
-theorem rangeFor_get (req : Request) (size : Nat) (h : req.method ≠ b!"GET") :
-    rangeFor req size = .full := by
+/-- **A range only for GET and HEAD** (RFC 9110 §14.2; a HEAD gets the head a GET would, §9.3.2):
+for any other method `Range` is ignored, so the answer is never 206 or 416. -/
+theorem rangeFor_get (req : Request) (size : Nat) (h : req.method ≠ b!"GET")
+    (h' : req.method ≠ b!"HEAD") : rangeFor req size = .full := by
+  simp [rangeFor, h, h']
+
+/-- **HEAD and GET get the same range** (RFC 9110 §9.3.2: the server SHOULD send the same header
+fields for HEAD as for GET), so a HEAD with `Range` gets the 206 head, with the part's
+`Content-Length`, that the GET gets. -/
+theorem rangeFor_head (req : Request) (size : Nat) (h : req.method = b!"HEAD") :
+    rangeFor req size = rangeFor { req with method := b!"GET" } size := by
   simp [rangeFor, h]
 
-theorem fileAnswer_not_get (req : Request) (size : Nat) (tag : Bytes) (lm : Int)
-    (h : req.method ≠ b!"GET") :
-    (∀ a b, fileAnswer req size tag lm ≠ .part a b) ∧ fileAnswer req size tag lm ≠ .unsat := by
+theorem fileAnswer_not_get (req : Request) (size : Nat) (tag : Bytes) (lm now : Int)
+    (h : req.method ≠ b!"GET") (h' : req.method ≠ b!"HEAD") :
+    (∀ a b, fileAnswer req size tag lm now ≠ .part a b) ∧ fileAnswer req size tag lm now ≠ .unsat := by
   refine ⟨fun a b hp => ?_, fun hu => ?_⟩
-  · have := fileAnswer_part req size tag lm a b hp
-    rw [rangeFor_get req size h] at this; cases this
+  · have := fileAnswer_part req size tag lm now a b hp
+    rw [rangeFor_get req size h h'] at this; cases this
   · unfold fileAnswer at hu
-    rw [rangeFor_get req size h] at hu
+    rw [rangeFor_get req size h h'] at hu
     revert hu
     cases preconditions req.method req.headers (some tag) (some lm) <;> simp
 
-/-- **Ranges only when asked, and only for this version.** A 206 answers a GET with a `Range`
-whose part is what `Range` says, and either no `If-Range` or one that holds (strong comparison
-with the entity tag, or exactly the `Last-Modified` time). -/
-theorem fileAnswer_part_requires (req : Request) (size : Nat) (tag : Bytes) (lm : Int) (a b : Nat)
-    (h : fileAnswer req size tag lm = .part a b) :
-    req.method = b!"GET" ∧ (∃ r, header? req.headers b!"range" = some r ∧ resolveRange size r = .part a b) ∧
+/-- **Ranges only when asked.** A 206 answers a GET or HEAD with a `Range` whose part is what
+`Range` says, and either no `If-Range` or one that holds (strong comparison with the entity tag,
+or exactly the `Last-Modified` time when that is at least a second before `now`,
+`ifRangeHolds_date`). -/
+theorem fileAnswer_part_requires (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) (a b : Nat)
+    (h : fileAnswer req size tag lm now = .part a b) :
+    (req.method = b!"GET" ∨ req.method = b!"HEAD") ∧
+      (∃ r, header? req.headers b!"range" = some r ∧ resolveRange size r = .part a b) ∧
       (header? req.headers b!"if-range" = none ∨
-        ∃ ir, header? req.headers b!"if-range" = some ir ∧ ifRangeHolds ir tag lm = true) := by
-  have hr := fileAnswer_part req size tag lm a b h
+        ∃ ir, header? req.headers b!"if-range" = some ir ∧ ifRangeHolds ir tag lm now = true) := by
+  have hr := fileAnswer_part req size tag lm now a b h
   refine ⟨?_, ?_, ?_⟩
   · by_cases hm : req.method = b!"GET"
-    · exact hm
-    · rw [rangeFor_get req size hm] at hr; cases hr
+    · exact Or.inl hm
+    · by_cases hm' : req.method = b!"HEAD"
+      · exact Or.inr hm'
+      · rw [rangeFor_get req size hm hm'] at hr; cases hr
   · unfold rangeFor at hr
     split at hr
     · split at hr
@@ -275,12 +286,25 @@ theorem fileAnswer_part_requires (req : Request) (size : Nat) (tag : Bytes) (lm 
     | some ir =>
       refine Or.inr ⟨ir, rfl, ?_⟩
       rw [hir, hr] at h
-      cases hh : ifRangeHolds ir tag lm
+      cases hh : ifRangeHolds ir tag lm now
       · exfalso
         simp only [hh] at h
         repeat' split at h
         all_goals simp_all
       · rfl
+
+/-- **`If-Range` with a date needs a strong validator** (RFC 9110 §13.1.5, §8.8.2.2): a date (a
+value not starting with `"` or `W/`) holds exactly when it parses to the `Last-Modified` time
+`lm` and `lm` is at least one second before the response's `Date` `now`; an entity tag holds
+exactly when it strongly matches. -/
+theorem ifRangeHolds_date (ir tag : Bytes) (lm now : Int) :
+    ifRangeHolds ir tag lm now = true ↔
+      ((ir.head? = some 34 ∨ weakTag ir = true) ∧ strongMatch ir tag = true) ∨
+      (ir.head? ≠ some 34 ∧ weakTag ir = false ∧ parseHttpDate ir = some lm ∧ lm + 1 ≤ now) := by
+  unfold ifRangeHolds
+  by_cases h1 : ir.head? = some 34
+  · simp [h1]
+  · cases h2 : weakTag ir <;> simp [h1, h2]
 
 /-- **`Last-Modified` is never later than the response** (RFC 9110 §8.8.2.1): every
 `Last-Modified` a file answer carries is `lastModified mtime now`, which is at most `now`, and is
@@ -291,7 +315,7 @@ theorem fileResponse_lastModified (req : Request) (mime : Bytes) (size : Nat) (m
   unfold fileResponse at h
   simp only at h
   revert h
-  cases fileAnswer req size tag (lastModified mtime now) <;> simp [rangeResponse] <;> decide
+  cases fileAnswer req size tag (lastModified mtime now) now <;> simp [rangeResponse] <;> decide
 
 theorem lastModified_le (mtime now : Int) :
     lastModified mtime now ≤ now ∧ (mtime ≤ now → lastModified mtime now = mtime) := by
@@ -308,7 +332,7 @@ theorem filePlan_304 (types : List (Bytes × Bytes)) (req : Request) (path : Byt
     (h : filePlan types req path size mtime now eff none = .plain 304 hs body) :
     ∃ mime, let gz := gzipApplies eff req mime size
       body = none ∧
-      fileAnswer req size (fileTag gz size mtime) (lastModified mtime now) = .notModified ∧
+      fileAnswer req size (fileTag gz size mtime) (lastModified mtime now) now = .notModified ∧
       (b!"ETag", fileTag gz size mtime) ∈ hs ∧
       (b!"Last-Modified", httpDate (lastModified mtime now)) ∈ hs ∧
       (∀ f ∈ fileVary gz (eff.gzipVary.getD false), f ∈ hs) ∧
@@ -319,7 +343,7 @@ theorem filePlan_304 (types : List (Bytes × Bytes)) (req : Request) (path : Byt
   have hs304 := hst.symm
   rw [fileResponse_status] at hs304
   generalize hfa : fileAnswer req size (fileTag (gzipApplies eff req mime size) size mtime)
-    (lastModified mtime now) = fa at hs304
+    (lastModified mtime now) now = fa at hs304
   cases fa <;> simp at hs304
   have hfr : fileResponse req mime size mtime now (fileTag (gzipApplies eff req mime size) size mtime) =
       { status := 304, body := none,
@@ -431,6 +455,44 @@ theorem misdirected_https_plain (servers : List Server) (port : Nat) (sni : Opti
 theorem certServer_sni (servers : List Server) (port : Nat) (s : Bytes) :
     certServer servers port (some s) = selectServer servers port (some (lowerB s)) := rfl
 
+/-- Without SNI the handshake's certificate is the port's default server's (nginx: the default
+server of the address and port, not the `server_name ""` one). -/
+theorem certServer_none (servers : List Server) (port : Nat) :
+    certServer servers port none = defaultServer servers port := rfl
+
+/-- The certificate's server is a configured server listening on the port. -/
+theorem certServer_port (servers : List Server) (port : Nat) (sni : Option Bytes) (s : Server)
+    (h : certServer servers port sni = some s) :
+    s ∈ servers ∧ s.listens.any (·.port == port) = true := by
+  cases sni with
+  | some n => exact selectServer_port servers port (some (lowerB n)) s h
+  | none =>
+    have key : s ∈ serversOn servers port := by
+      simp only [certServer, defaultServer, Option.orElse_eq_orElse, Option.orElse_eq_or,
+        Option.or_eq_some_iff] at h
+      rcases h with h | ⟨_, h⟩
+      · exact List.mem_of_find?_eq_some h
+      · exact List.mem_of_mem_head? h
+    simpa [serversOn, List.mem_filter] using key
+
+/-- `server_name ""` and a request without `Host`, as nginx answers them (probed with nginx
+1.30): the no-host request goes to the `""` server even when another is `default_server`; a
+server without `server_name` has the empty name too; with names on every server it goes to the
+`default_server`; a TLS handshake without SNI still gets the port's default server. -/
+theorem vector_empty_server_name :
+    let l : Listen := { addr := none, port := 80, default := false }
+    let ld : Listen := { addr := none, port := 80, default := true }
+    let d : Server := { idx := 0, names := [b!"d.example"], listens := [ld] }
+    let e : Server := { idx := 1, names := [b!"e.example", []], listens := [l] }
+    let n : Server := { idx := 2, names := [], listens := [l] }
+    (selectServer [d, e] 80 none).map (·.idx) = some 1 ∧
+    (selectServer [d, n, e] 80 none).map (·.idx) = some 2 ∧
+    (selectServer [d, { e with names := [b!"e.example"] }] 80 none).map (·.idx) = some 0 ∧
+    (selectServer [d, e] 80 (some b!"x.example")).map (·.idx) = some 0 ∧
+    (certServer [d, e] 80 none).map (·.idx) = some 0 := by
+  decide +kernel
+
+
 /-- **Plain HTTP is unaffected**: without TLS, and without an `https://` target, the answer is
 `serveRequest`'s, with the preconditions of in-memory answers (`condFinal`). -/
 theorem answerRequest_plain (h : HttpConf) (port : Nat) (sni : Option Bytes) (req : Request)
@@ -525,12 +587,13 @@ theorem absoluteRest_schemes (r : Bytes) :
 
 /-- **An absolute-form target is accepted** (RFC 9112 §3.2.2: a server MUST accept the
 absolute-form): a target within the length limit, of target bytes, not starting with `/`, whose
-scheme is `http://` or `https://` and whose authority is a valid host, parses, and its host is that
-authority's (it overrides `Host`). -/
+scheme is `http://` or `https://` and whose authority (everything up to the first `/` or `?`,
+`splitAuthority`) is a valid host, parses, and its host is that authority's (it overrides
+`Host`). An empty path (`http://h?q`) is accepted as `/`. -/
 theorem parseTarget_absolute (t rest : Bytes) (hlen : t.length ≤ maxTarget)
     (hb : t.all targetByteOk = true) (hs : t.head? ≠ some 47) (hr : absoluteRest t = some rest)
-    (ha : hostOk (splitFirst 47 rest).1 = true) :
-    ∃ p q, parseTarget t = .ok (some (hostName (splitFirst 47 rest).1), p, q) := by
+    (ha : hostOk (splitAuthority rest).1 = true) :
+    ∃ p q, parseTarget t = .ok (some (hostName (splitAuthority rest).1), p, q) := by
   unfold parseTarget
   rw [if_neg (by omega), if_neg (by simp [hb])]
   match t, hs with
@@ -556,6 +619,20 @@ theorem vector_https_absolute_form :
     parseRequest b!"GET ftp://a/ HTTP/1.1\r\nHost: b" = .error 400 := by
   decide +kernel
 
+/-- **An absolute-form target with an empty path** (RFC 9112 §3.2.2, RFC 3986 §6.2.3: an empty
+path is `/`): `GET http://h?q` asks for `/` with query `q` on host `h`; the whole authority must
+be a host, so `http://:80/`, `http://h@x/` and `http:///x` are 400. -/
+theorem vector_absolute_empty_path :
+    (parseRequest b!"GET http://h.example?q=1 HTTP/1.1\r\nHost: b").toOption.map
+      (fun r => (r.host, r.path, r.query, r.originTarget)) =
+      some (some b!"h.example", b!"/", some b!"q=1", b!"/?q=1") ∧
+    (parseRequest b!"GET http://h.example HTTP/1.1\r\nHost: b").toOption.map
+      (fun r => (r.host, r.path, r.query)) = some (some b!"h.example", b!"/", none) ∧
+    parseRequest b!"GET http://:80/ HTTP/1.1\r\nHost: b" = .error 400 ∧
+    parseRequest b!"GET http://h@x/ HTTP/1.1\r\nHost: b" = .error 400 ∧
+    parseRequest b!"GET http:///x HTTP/1.1\r\nHost: b" = .error 400 := by
+  decide +kernel
+
 /-- Status lines of the new statuses. -/
 theorem vector_new_reasons :
     statusLine 421 = b!"HTTP/1.1 421 Misdirected Request\r\n" ∧
@@ -570,38 +647,44 @@ theorem vector_preconditions :
         host := some b!"a", contentLength := 0 }
     let tag := etag 100 1000
     -- If-Match: a different tag fails, the tag or `*` passes, a weak tag never matches strongly
-    fileAnswer (r b!"GET" [(b!"if-match", b!"\"x\"")]) 100 tag 1000 = .failed ∧
-    fileAnswer (r b!"GET" [(b!"if-match", b!"\"x\", \"3e8-64\"")]) 100 tag 1000 = .whole ∧
-    fileAnswer (r b!"GET" [(b!"if-match", b!"*")]) 100 tag 1000 = .whole ∧
-    fileAnswer (r b!"GET" [(b!"if-match", b!"W/\"3e8-64\"")]) 100 tag 1000 = .failed ∧
+    fileAnswer (r b!"GET" [(b!"if-match", b!"\"x\"")]) 100 tag 1000 5000 = .failed ∧
+    fileAnswer (r b!"GET" [(b!"if-match", b!"\"x\", \"3e8-64\"")]) 100 tag 1000 5000 = .whole ∧
+    fileAnswer (r b!"GET" [(b!"if-match", b!"*")]) 100 tag 1000 5000 = .whole ∧
+    fileAnswer (r b!"GET" [(b!"if-match", b!"W/\"3e8-64\"")]) 100 tag 1000 5000 = .failed ∧
     -- If-Unmodified-Since: before the modification fails, at or after passes, garbage is ignored
-    fileAnswer (r b!"GET" [(b!"if-unmodified-since", b!"Thu, 01 Jan 1970 00:00:00 GMT")]) 100 tag 1000 = .failed ∧
-    fileAnswer (r b!"GET" [(b!"if-unmodified-since", b!"Thu, 01 Jan 1970 00:16:40 GMT")]) 100 tag 1000 = .whole ∧
-    fileAnswer (r b!"GET" [(b!"if-unmodified-since", b!"yesterday")]) 100 tag 1000 = .whole ∧
+    fileAnswer (r b!"GET" [(b!"if-unmodified-since", b!"Thu, 01 Jan 1970 00:00:00 GMT")]) 100 tag 1000 5000 = .failed ∧
+    fileAnswer (r b!"GET" [(b!"if-unmodified-since", b!"Thu, 01 Jan 1970 00:16:40 GMT")]) 100 tag 1000 5000 = .whole ∧
+    fileAnswer (r b!"GET" [(b!"if-unmodified-since", b!"yesterday")]) 100 tag 1000 5000 = .whole ∧
     -- If-Match decides over If-Unmodified-Since
     fileAnswer (r b!"GET" [(b!"if-match", b!"*"),
-      (b!"if-unmodified-since", b!"Thu, 01 Jan 1970 00:00:00 GMT")]) 100 tag 1000 = .whole ∧
+      (b!"if-unmodified-since", b!"Thu, 01 Jan 1970 00:00:00 GMT")]) 100 tag 1000 5000 = .whole ∧
     -- If-None-Match: weak comparison; 304 for GET/HEAD, 412 for POST
-    fileAnswer (r b!"GET" [(b!"if-none-match", b!"W/\"3e8-64\"")]) 100 tag 1000 = .notModified ∧
-    fileAnswer (r b!"HEAD" [(b!"if-none-match", b!"*")]) 100 tag 1000 = .notModified ∧
-    fileAnswer (r b!"POST" [(b!"if-none-match", b!"*")]) 100 tag 1000 = .failed ∧
+    fileAnswer (r b!"GET" [(b!"if-none-match", b!"W/\"3e8-64\"")]) 100 tag 1000 5000 = .notModified ∧
+    fileAnswer (r b!"HEAD" [(b!"if-none-match", b!"*")]) 100 tag 1000 5000 = .notModified ∧
+    fileAnswer (r b!"POST" [(b!"if-none-match", b!"*")]) 100 tag 1000 5000 = .failed ∧
     -- If-Modified-Since in all three formats; ignored with If-None-Match
-    fileAnswer (r b!"GET" [(b!"if-modified-since", b!"Thursday, 01-Jan-70 00:16:40 GMT")]) 100 tag 1000 = .notModified ∧
-    fileAnswer (r b!"GET" [(b!"if-modified-since", b!"Thu Jan  1 00:16:40 1970")]) 100 tag 1000 = .notModified ∧
-    fileAnswer (r b!"GET" [(b!"if-modified-since", b!"Thu, 01 Jan 1970 00:16:39 GMT")]) 100 tag 1000 = .whole ∧
+    fileAnswer (r b!"GET" [(b!"if-modified-since", b!"Thursday, 01-Jan-70 00:16:40 GMT")]) 100 tag 1000 5000 = .notModified ∧
+    fileAnswer (r b!"GET" [(b!"if-modified-since", b!"Thu Jan  1 00:16:40 1970")]) 100 tag 1000 5000 = .notModified ∧
+    fileAnswer (r b!"GET" [(b!"if-modified-since", b!"Thu, 01 Jan 1970 00:16:39 GMT")]) 100 tag 1000 5000 = .whole ∧
     fileAnswer (r b!"GET" [(b!"if-none-match", b!"\"x\""),
-      (b!"if-modified-since", b!"Thu, 01 Jan 1970 00:16:40 GMT")]) 100 tag 1000 = .whole ∧
+      (b!"if-modified-since", b!"Thu, 01 Jan 1970 00:16:40 GMT")]) 100 tag 1000 5000 = .whole ∧
     -- an unsatisfiable range is 416 even with a matching If-None-Match (§13.2.1)
-    fileAnswer (r b!"GET" [(b!"if-none-match", b!"\"3e8-64\""), (b!"range", b!"bytes=500-")]) 100 tag 1000 = .unsat ∧
+    fileAnswer (r b!"GET" [(b!"if-none-match", b!"\"3e8-64\""), (b!"range", b!"bytes=500-")]) 100 tag 1000 5000 = .unsat ∧
     -- a satisfiable range under a matching If-None-Match is 304; If-Range by tag and by date
-    fileAnswer (r b!"GET" [(b!"if-none-match", b!"\"3e8-64\""), (b!"range", b!"bytes=0-9")]) 100 tag 1000 = .notModified ∧
-    fileAnswer (r b!"GET" [(b!"range", b!"bytes=0-9"), (b!"if-range", b!"\"3e8-64\"")]) 100 tag 1000 = .part 0 9 ∧
-    fileAnswer (r b!"GET" [(b!"range", b!"bytes=0-9"), (b!"if-range", b!"\"old\"")]) 100 tag 1000 = .whole ∧
+    fileAnswer (r b!"GET" [(b!"if-none-match", b!"\"3e8-64\""), (b!"range", b!"bytes=0-9")]) 100 tag 1000 5000 = .notModified ∧
+    fileAnswer (r b!"GET" [(b!"range", b!"bytes=0-9"), (b!"if-range", b!"\"3e8-64\"")]) 100 tag 1000 5000 = .part 0 9 ∧
+    fileAnswer (r b!"GET" [(b!"range", b!"bytes=0-9"), (b!"if-range", b!"\"old\"")]) 100 tag 1000 5000 = .whole ∧
     fileAnswer (r b!"GET" [(b!"range", b!"bytes=0-9"),
-      (b!"if-range", b!"Thu, 01 Jan 1970 00:16:40 GMT")]) 100 tag 1000 = .part 0 9 ∧
-    -- HEAD ignores Range
-    fileAnswer (r b!"HEAD" [(b!"range", b!"bytes=0-9")]) 100 tag 1000 = .whole ∧
-    fileAnswer (r b!"HEAD" [(b!"range", b!"bytes=500-")]) 100 tag 1000 = .whole := by
+      (b!"if-range", b!"Thu, 01 Jan 1970 00:16:40 GMT")]) 100 tag 1000 5000 = .part 0 9 ∧
+    -- an If-Range date equal to a Last-Modified in the current second is not a strong validator
+    fileAnswer (r b!"GET" [(b!"range", b!"bytes=0-9"),
+      (b!"if-range", b!"Thu, 01 Jan 1970 00:16:40 GMT")]) 100 tag 1000 1000 = .whole ∧
+    fileAnswer (r b!"GET" [(b!"range", b!"bytes=0-9"),
+      (b!"if-range", b!"Thu, 01 Jan 1970 00:16:40 GMT")]) 100 tag 1000 1001 = .part 0 9 ∧
+    -- HEAD gets the range a GET gets (the same head, RFC 9110 §9.3.2)
+    fileAnswer (r b!"HEAD" [(b!"range", b!"bytes=0-9")]) 100 tag 1000 5000 = .part 0 9 ∧
+    fileAnswer (r b!"HEAD" [(b!"range", b!"bytes=500-")]) 100 tag 1000 5000 = .unsat ∧
+    fileAnswer (r b!"POST" [(b!"range", b!"bytes=0-9")]) 100 tag 1000 5000 = .whole := by
   decide +kernel
 
 end LeanNginx.Spec

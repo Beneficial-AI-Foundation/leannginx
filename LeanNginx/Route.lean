@@ -102,12 +102,25 @@ where
       | none => some (s, k)
       | some (b, kb) => if kb < k then some (s, k) else some (b, kb)
 
+/-- A server that has the empty name: `server_name ""`, or no `server_name` at all (nginx's
+default is `server_name ""`). nginx gives it the requests without a host. -/
+def Server.hasEmptyName (s : Server) : Bool := s.names.isEmpty || s.names.contains []
+
 /-- nginx order: exact name, then the longest matching wildcard, then the `default_server`, then
-the first server. -/
+the first server. A request without a host (HTTP/1.0 without `Host`) goes to the first server
+with the empty name (`server_name ""` or none), else to the `default_server`, then the first
+server, as nginx does. -/
 def selectServer (servers : List Server) (port : Nat) (host : Option Bytes) : Option Server :=
   let cands := serversOn servers port
-  let byName := host.bind fun h => (cands.find? (·.names.contains h)) <|> bestWildcard h cands
+  let byName := match host with
+    | some h => (cands.find? (·.names.contains h)) <|> bestWildcard h cands
+    | none => cands.find? (·.hasEmptyName)
   byName <|> cands.find? (·.listens.any fun l => l.port == port && l.default) <|> cands.head?
+
+/-- The port's default server: its `default_server`, else its first server. -/
+def defaultServer (servers : List Server) (port : Nat) : Option Server :=
+  (serversOn servers port).find? (·.listens.any fun l => l.port == port && l.default) <|>
+    (serversOn servers port).head?
 
 /-- nginx's `$server_name`: the first name in the server's `server_name`, or empty. -/
 def Server.primaryName (sv : Server) : Bytes := sv.names.headD []
@@ -166,6 +179,8 @@ structure Vars where
   /-- The client's address (the TCP peer, set by the shell), for `allow`/`deny`. It is not a
   `$variable`; `$remote_addr` is its text. -/
   client : ClientAddr := .unknown
+  /-- The request's header fields (names lower case), for `$http_NAME` and `$cookie_NAME`. -/
+  headers : List (Bytes × Bytes) := []
   deriving Repr, Inhabited
 
 def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
@@ -179,6 +194,11 @@ def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
   else if name == b!"remote_addr" then some v.remoteAddr
   else if name == b!"server_port" then some v.serverPort
   else if name == b!"scheme" then some v.scheme
+  else if isPrefixB b!"arg_" name && 4 < name.length then some ((argValue v.args (name.drop 4)).getD [])
+  else if isPrefixB b!"http_" name && 5 < name.length then
+    some (joinWith b!", " (headerVals v.headers (httpVarField (name.drop 5))))
+  else if isPrefixB b!"cookie_" name && 7 < name.length then
+    some ((cookieValue v.headers (name.drop 7)).getD [])
   else none
 
 def isVarChar (c : UInt8) : Bool := isAlpha c || isDigit c || c == 95
@@ -214,42 +234,21 @@ another host. `$request_uri` is the target as the client sent it, so `GET //evil
 server without a name would become `https:////evil.com/x`, which browsers also read as
 `evil.com`. `redirectTarget` builds every `Location` routing sends so that neither can happen. -/
 
-/-- Bytes a `Location` keeps: printable ASCII except space, and bytes from 128 up. -/
-def locByteOk (c : UInt8) : Bool := 32 < c && c != 127
-
 /-- `/` or `\` (browsers read both as a path separator). -/
 def isSlashB (c : UInt8) : Bool := c == 47 || c == 92
 
-/-- A byte that ends a URL's authority for a browser: `/`, `\`, `?`, `#`. -/
-def authEndB (c : UInt8) : Bool := c == 47 || c == 92 || c == 63 || c == 35
-
-/-- A byte of a URI scheme after its first letter (RFC 3986 §3.1). -/
-def schemeByte (c : UInt8) : Bool := isAlpha c || isDigit c || c == 43 || c == 45 || c == 46
-
-/-- `scheme:` at the start of `b` (a letter, then letters, digits, `+`, `-`, `.`): the scheme and
-what follows the colon. -/
-def splitScheme (b : Bytes) : Option (Bytes × Bytes) :=
-  if (b.head?.map isAlpha) == some true && (b.dropWhile schemeByte).head? == some 58 then
-    some (b.takeWhile schemeByte, (b.dropWhile schemeByte).drop 1)
-  else none
-
-/-- What follows `scheme:` names a host: `//` and then a byte that does not end the authority. -/
+/-- What follows `scheme:` names a host: `//` and then a byte that does not end the authority and
+does not leave the host empty (`:`, a port with no host) or start userinfo (`@`). -/
 def hasAuthority : Bytes → Bool
-  | x :: y :: a :: _ => x == 47 && y == 47 && !authEndB a
+  | x :: y :: a :: _ => x == 47 && y == 47 && !authEndB a && a != 58 && a != 64
   | _ => false
 
-/-- A configured redirect text that may produce an absolute URL: it starts with a written scheme
-(`https://…`) or with `$scheme:` (`${scheme}:`). A text that starts with a variable a client
-controls (`$request_uri`, `$args`, `$host`, …) never gives a scheme. -/
-def literalScheme (t : Bytes) : Bool :=
-  (splitScheme t).isSome || isPrefixB b!"$scheme:" t || isPrefixB b!"${scheme}:" t
-
-/-- The `Location` for the expanded text `e` (`abs`: the configured text may be absolute,
-`literalScheme`). Bytes a URL cannot carry are dropped (`locByteOk`). A value starting with `/` or
-`\` gets exactly one `/` (`//evil.com/x` becomes `/evil.com/x`: a path on this server). A value
-with a scheme is kept only when `abs` holds and a non-empty authority follows `scheme://`;
-otherwise it becomes the path after its slashes (`https:////evil.com/x` → `/evil.com/x`). Any
-other value (a relative path such as `next`) is kept. -/
+/-- The `Location` for the expanded text `e` (`abs`: the text wrote `scheme://`). Bytes a URL
+cannot carry are dropped (`locByteOk`). A value starting with `/` or `\` gets exactly one `/`
+(`//evil.com/x` becomes `/evil.com/x`: a path on this server). A value with a scheme is kept only
+when `abs` holds and a non-empty host follows `scheme://` (`hasAuthority`); otherwise it becomes
+the path after its slashes (`https:////evil.com/x` → `/evil.com/x`). Any other value (a relative
+path such as `next`) is kept. -/
 def redirectLocation (abs : Bool) (e : Bytes) : Bytes :=
   match e.filter locByteOk with
   | [] => []
@@ -259,10 +258,36 @@ def redirectLocation (abs : Bool) (e : Bytes) : Bytes :=
       | some (_, r) => if abs && hasAuthority r then c :: rest else 47 :: r.dropWhile isSlashB
       | none => c :: rest
 
-/-- The `Location` of `return code text` (a redirect code): the text with the request's variables
-expanded (`expand`), made safe by `redirectLocation`. -/
+/-- Bytes a value must not put into a URL's authority: those that end it (`/ \ ? #`) and `@`
+(which would make what precedes it userinfo). -/
+def authBad (c : UInt8) : Bool := authEndB c || c == 64
+
+/-- The expanded authority with `authBad` bytes percent-encoded: a variable's value (`$host`) can
+neither end the host early nor turn it into userinfo. -/
+def authEncode (b : Bytes) : Bytes :=
+  b.flatMap fun c => if authBad c then [37, hexUpper (c.toNat / 16), hexUpper (c.toNat % 16)] else [c]
+
+/-- What follows the authority, made to start a path, query or fragment: a value that would
+continue the host (`@evil.com`, `.evil.com`) gets a `/` in front. -/
+def pathStart (e : Bytes) : Bytes :=
+  match e with
+  | [] => []
+  | c :: _ => if authEndB c then e else 47 :: e
+
+/-- The scheme `$scheme` stands for in a redirect: `https` on TLS, else `http`. -/
+def schemeOf (v : Vars) : Bytes := if v.scheme == b!"https" then b!"https" else b!"http"
+
+/-- The `Location` of `return code text` (a redirect code). A text that writes `scheme://`
+(`schemePrefix`) is put together from its parts: the scheme, the authority text (`authText`)
+expanded and `authEncode`d, and the rest expanded and made to start a path (`pathStart`); so the
+host is the one the text writes (or `$host`'s value) whatever the request. Any other text is
+expanded and can only be a path or a relative reference. Both go through `redirectLocation`. -/
 def redirectTarget (v : Vars) (t : Bytes) : Bytes :=
-  redirectLocation (literalScheme t) (expand v t)
+  match schemePrefix t with
+  | some (sch, rest) =>
+    redirectLocation true (sch.getD (schemeOf v) ++ b!"://" ++ authEncode (expand v (authText rest).1) ++
+      pathStart (expand v (authText rest).2))
+  | none => redirectLocation false (expand v t)
 
 /-! ## Actions and stat programs -/
 
@@ -311,13 +336,39 @@ def dropTrailingSlash (b : Bytes) : Bytes :=
 
 def defaultRoot : Bytes := b!"html"
 
-/-- Directory a location serves from and the safe segments below it. -/
+/-- An `alias` without a trailing `/` in a prefix location, split into its directory and its last
+name (`/srv/img` → `/srv`, `img`), when it has a `/` and its last name is a safe segment. nginx
+serves such an alias followed by the rest of the URI as written, so the rest may continue the last
+name: `location /img { alias /srv/img; }` serves `/imgx/a` from `/srv/imgx/a`, and
+`location /img/ { alias /srv/img; }` serves `/img/a` from `/srv/imga`. -/
+def aliasSplit (l : Location) (a : Bytes) : Option (Bytes × Bytes) :=
+  if isPrefixLoc l && a.getLast? != some 47 then
+    let tw := a.reverse.takeWhile (· != 47)
+    match a.reverse.dropWhile (· != 47) with
+    | 47 :: t => if segOk tw.reverse then some (t.reverse, tw.reverse) else none
+    | _ => none
+  else none
+
+/-- Directory a location serves from and the safe segments below it. With `alias`, the path is the
+alias followed by the rest of the URI after the location's prefix, as in nginx: when the alias
+does not end with `/` (`aliasSplit`), the first piece of the rest continues the alias's last name
+(the pair is then the alias's directory and that combined name, which must be a safe segment). -/
 def fsTarget (l : Location) (eff : Settings) (np : NPath) : Option (Bytes × List Bytes) :=
   match l.alias with
-  | some a => do
+  | some a =>
     let rem := np.uri.drop l.uri.length
-    let segs ← normSegs (splitOnByte 47 rem) []
-    pure (dropTrailingSlash a, segs)
+    match aliasSplit l a with
+    | some (parent, last) =>
+      match splitOnByte 47 rem with
+      | piece :: more =>
+        match normSegs more [] with
+        | some segs =>
+          if segOk (last ++ piece) then some (parent, (last ++ piece) :: segs) else none
+        | none => none
+      | [] => none
+    | none => do
+      let segs ← normSegs (splitOnByte 47 rem) []
+      pure (dropTrailingSlash a, segs)
   | none => some (dropTrailingSlash (eff.root.getD defaultRoot), np.segs)
 
 def redirectCodes : List Nat := [301, 302, 303, 307, 308]

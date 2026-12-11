@@ -58,6 +58,21 @@ theorem encodeTargetBytes_id : ∀ b, (∀ c ∈ b, targetByteOk c = true) → e
     simp only [encodeTargetBytes, h c List.mem_cons_self, ite_true,
       encodeTargetBytes_id rest (fun x hx => h x (List.mem_cons_of_mem _ hx))]
 
+theorem splitAuthority_snd_sub (b r : Bytes) (h : (splitAuthority b).2 = some r) :
+    ∀ c ∈ r, c ∈ b := by
+  intro c hc
+  have hd : ∀ x ∈ b.drop (b.takeWhile (fun c => c != 47 && c != 63)).length, x ∈ b :=
+    fun x hx => List.mem_of_mem_drop hx
+  unfold splitAuthority at h
+  simp only at h
+  split at h
+  · rename_i x heq
+    simp at h; subst h
+    rw [heq] at hd; exact hd c (List.mem_cons_of_mem _ hc)
+  · simp at h
+  · simp at h; subst h
+    exact hd c hc
+
 theorem splitFirst_snd_sub (sep : UInt8) : ∀ b r, (splitFirst sep b).2 = some r → ∀ c ∈ r, c ∈ b
   | [] => by simp [splitFirst]
   | x :: rest => by
@@ -113,8 +128,7 @@ theorem parseTarget_query_ok (t : Bytes) (th : Option Bytes) (p q : Bytes)
       · split at h
         · rename_i rest hrest
           have hsub : ∀ c ∈ rest, c ∈ t := absoluteRest_sub t rest hrest
-          simp only at h
-          generalize hs : splitFirst 47 rest = sp at h
+          generalize hs : splitAuthority rest = sp at h
           obtain ⟨auth, path?⟩ := sp
           simp only [splitTarget] at h
           generalize hs2 : splitFirst 63 (47 :: path?.getD []) = sp2 at h
@@ -133,7 +147,7 @@ theorem parseTarget_query_ok (t : Bytes) (th : Option Bytes) (p q : Bytes)
               | some r =>
                 rw [hp] at h2
                 exact hall' c (hsub c
-                  (splitFirst_snd_sub 47 _ r (by rw [hs]; simp [hp]) c (by simpa using h2)))
+                  (splitAuthority_snd_sub _ r (by rw [hs]; simp [hp]) c (by simpa using h2)))
           · simp at h
         · simp at h
 

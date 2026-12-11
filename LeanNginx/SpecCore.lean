@@ -430,7 +430,7 @@ theorem fileResponse_content_headers (req : Request) (mime : Bytes) (size : Nat)
   unfold fileResponse at *
   simp only at *
   revert hs
-  generalize fileAnswer req size tag (lastModified mtime now) = fa
+  generalize fileAnswer req size tag (lastModified mtime now) now = fa
   intro hs
   cases fa <;> simp [rangeResponse] at hs ⊢
 
@@ -443,9 +443,9 @@ theorem fileResponse_partial (req : Request) (mime : Bytes) (size : Nat) (mtime 
         (fileResponse req mime size mtime now tag).headers := by
   unfold fileResponse at *
   simp only at *
-  have hb := fileAnswer_part_bounds req size tag (lastModified mtime now)
+  have hb := fileAnswer_part_bounds req size tag (lastModified mtime now) now
   revert hs hb
-  generalize fileAnswer req size tag (lastModified mtime now) = fa
+  generalize fileAnswer req size tag (lastModified mtime now) now = fa
   intro hs hb
   cases fa with
   | part a b =>
@@ -526,17 +526,33 @@ theorem vector_autoindex_amp :
 
 /-! ## 13. Virtual hosts -/
 
+/-- **A request without a host goes to the server with the empty name** (nginx: `server_name ""`,
+which is also the default of a server without `server_name`): the first such server on the port,
+else the `default_server`, else the first server. -/
+theorem selectServer_no_host (servers : List Server) (port : Nat) :
+    selectServer servers port none =
+      ((serversOn servers port).find? (·.hasEmptyName) <|>
+        (serversOn servers port).find? (·.listens.any fun l => l.port == port && l.default) <|>
+        (serversOn servers port).head?) := rfl
+
+
 /-- **Fallback server.** When no server on the port names the host (exactly or by wildcard), or
-the request names none, the `default_server` on that port answers, else the first server on it. -/
+the request names none and no server on the port has the empty name, the `default_server` on
+that port answers, else the first server on it. -/
 theorem selectServer_fallback (servers : List Server) (port : Nat) (host : Option Bytes)
     (hno : ∀ h, host = some h →
-      (∀ s ∈ serversOn servers port, h ∉ s.names) ∧ bestWildcard h (serversOn servers port) = none) :
+      (∀ s ∈ serversOn servers port, h ∉ s.names) ∧ bestWildcard h (serversOn servers port) = none)
+    (hnone : host = none → ∀ s ∈ serversOn servers port, s.hasEmptyName = false) :
     selectServer servers port host =
       ((serversOn servers port).find? (·.listens.any fun l => l.port == port && l.default) <|>
         (serversOn servers port).head?) := by
   unfold selectServer
   cases host with
-  | none => simp
+  | none =>
+    have hf : (serversOn servers port).find? (·.hasEmptyName) = none := by
+      rw [List.find?_eq_none]
+      intro s hs; simp [hnone rfl s hs]
+    simp only [hf]; rfl
   | some h =>
     obtain ⟨hn, hw⟩ := hno h rfl
     have hf : (serversOn servers port).find? (fun x => decide (h ∈ x.names)) = none := by

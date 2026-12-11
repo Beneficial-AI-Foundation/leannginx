@@ -108,7 +108,7 @@ theorem Known.name_inj (k k' : Known) (h : k.name = k'.name) : k = k' := by
 /-- A directive is *accepted* in a block when it is not refused for security and is either
 implemented and allowed there, or a listed no-effect knob without a block (never in `events`). -/
 def Accepted (ctx : Ctx) (d : Directive) : Prop :=
-  securityRejected.lookup d.name = none ∧
+  securityRejected.lookup d.name = none ∧ argsError d = none ∧
   ((∃ k, Known.ofName d.name = some k ∧ ctx ∈ k.ctxs) ∨
    (Known.ofName d.name = none ∧ ctx ≠ .events ∧
     (d.name ∈ silentDirectives ∨ d.name ∈ ignoredDirectives) ∧ d.block = none))
@@ -121,12 +121,15 @@ theorem classify_ok (ctx : Ctx) (d : Directive) (r : Option Known) (h : classify
   · simp at h
   · rename_i hsec
     split at h
+    · simp at h
+    rename_i hargs
+    split at h
     · rename_i k hk
       split at h
       · rename_i hc
         simp only [Except.ok.injEq] at h
         subst h
-        refine ⟨⟨hsec, .inl ⟨k, hk, by simpa using hc⟩⟩, ?_, by simp⟩
+        refine ⟨⟨hsec, hargs, .inl ⟨k, hk, by simpa using hc⟩⟩, ?_, by simp⟩
         intro k' e
         cases e
         exact ⟨Known.ofName_name _ _ hk, by simpa using hc⟩
@@ -140,7 +143,7 @@ theorem classify_ok (ctx : Ctx) (d : Directive) (r : Option Known) (h : classify
           simp only [Except.ok.injEq] at h
           subst h
           simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.or_eq_true, List.contains_iff_mem] at hc
-          refine ⟨⟨hsec, .inr ⟨hk, hc.1, hc.2, by simpa using hb⟩⟩, by simp, fun _ => hk⟩
+          refine ⟨⟨hsec, hargs, .inr ⟨hk, hc.1, hc.2, by simpa using hb⟩⟩, by simp, fun _ => hk⟩
       · simp at h
 
 
@@ -695,15 +698,21 @@ theorem mainFold_http : ∀ (ds : List Directive) (st st' : MainSt),
 theorem elabConfig_ok (ds : List Directive) (cfg : Config) (w : List String)
     (h : elabConfig ds = .ok (cfg, w)) :
     ∃ st, foldBody mainStep {} ds = .ok st ∧ st.http = true ∧ cfg = st.cfg ∧
-      w = configWarnings ds ++ shadowWarnings st.cfg.http := by
+      w = configWarnings ds ++ shadowWarnings st.cfg.http ∧ sslConflict st.cfg.http.servers = none := by
   unfold elabConfig at h
   rw [ebind_ok] at h
   obtain ⟨st, hst, h⟩ := h
-  split at h
-  · simp [ethrow_ok, ebind_ok, emap_ok] at h
-  · rename_i hh
-    simp only [epure_ok, Prod.mk.injEq] at h
-    exact ⟨st, hst, by simpa using hh, h.1.symm, h.2.symm⟩
+  cases hc : sslConflict st.cfg.http.servers with
+  | some l =>
+    simp only [hc] at h
+    split at h <;> simp [ethrow_ok, ebind_ok, emap_ok] at h
+  | none =>
+    simp only [hc] at h
+    split at h
+    · simp [ethrow_ok, ebind_ok, emap_ok] at h
+    · rename_i hh
+      simp only [epure_ok, Prod.mk.injEq] at h
+      exact ⟨st, hst, by simpa using hh, h.1.symm, h.2.symm, hc⟩
 
 
 theorem Forall2.mem_right {α β : Type} {R : α → β → Prop} :

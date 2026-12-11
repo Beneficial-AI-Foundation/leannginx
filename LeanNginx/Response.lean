@@ -4,7 +4,7 @@ import LeanNginx.Route
 
 Status lines and headers (`renderHead`), nginx-style error pages, MIME types, HTTP dates
 (written as IMF-fixdate, read in all three formats: `parseHttpDate`), `ETag`/`Last-Modified`,
-preconditions in RFC 9110 §13.2.2 order (`preconditions`, `fileAnswer`), byte ranges (GET only),
+preconditions in RFC 9110 §13.2.2 order (`preconditions`, `fileAnswer`), byte ranges (GET and HEAD),
 and the autoindex listing.
 
 Header injection is impossible by construction: `renderHead` drops every byte that is not a
@@ -341,9 +341,12 @@ def ifMatchHolds (v : Bytes) (tag : Option Bytes) : Bool :=
   (tagList v).any fun t => t == b!"*" || tag.any (strongMatch t)
 
 /-- `If-Range` holds (§13.1.5): an entity tag (it starts with `"` or `W/`) strongly equal to the
-file's, or an HTTP-date exactly equal to its `Last-Modified` time. -/
-def ifRangeHolds (ir tag : Bytes) (lm : Int) : Bool :=
-  if ir.head? == some 34 || weakTag ir then strongMatch ir tag else parseHttpDate ir == some lm
+file's, or an HTTP-date exactly equal to its `Last-Modified` time `lm` when that time is a strong
+validator: at least one second before the response's `Date` `now` (§13.1.5 and §8.8.2.2: a
+modification time in the current second may hide a second change in the same second). -/
+def ifRangeHolds (ir tag : Bytes) (lm now : Int) : Bool :=
+  if ir.head? == some 34 || weakTag ir then strongMatch ir tag
+  else parseHttpDate ir == some lm && decide (lm + 1 ≤ now)
 
 /-- The `Last-Modified` time of a file: its modification time, or the response time if that is in
 the future (RFC 9110 §8.8.2.1: never later than the message's `Date`). -/
@@ -384,10 +387,11 @@ def preconditions (method : Bytes) (hs : List (Bytes × Bytes)) (tag : Option By
         | _, _ => false
   if unchanged then (if safe then .notModified else .failed) else .proceed
 
-/-- The `Range` that applies: only to GET (RFC 9110 §14.2: range handling is defined for GET only;
-a HEAD gets the head of the whole file). -/
+/-- The `Range` that applies: to GET (RFC 9110 §14.2), and to HEAD, whose head must be the one a GET
+would get (§9.3.2: the same header fields, `Content-Length` included, as nginx sends); every other
+method gets the whole representation. -/
 def rangeFor (req : Request) (size : Nat) : RangeRes :=
-  if req.method == b!"GET" then
+  if req.method == b!"GET" || req.method == b!"HEAD" then
     match header? req.headers b!"range" with
     | some r => resolveRange size r
     | none => .full
@@ -411,7 +415,7 @@ inductive FileAnswer where
 range is 416 before any precondition (§13.2.1: preconditions are ignored when the answer without
 them would not be 2xx or 412); then the preconditions; then `If-Range` and `Range`. Spec: equal
 to the step-by-step algorithm of RFC 9110 §13.2.2 (`fileAnswer_rfc`, R37). -/
-def fileAnswer (req : Request) (size : Nat) (tag : Bytes) (lm : Int) : FileAnswer :=
+def fileAnswer (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) : FileAnswer :=
   match rangeFor req size with
   | .unsat => .unsat
   | rr =>
@@ -422,7 +426,7 @@ def fileAnswer (req : Request) (size : Nat) (tag : Bytes) (lm : Int) : FileAnswe
       match rr with
       | .part a b =>
         match header? req.headers b!"if-range" with
-        | some ir => if ifRangeHolds ir tag lm then .part a b else .whole
+        | some ir => if ifRangeHolds ir tag lm now then .part a b else .whole
         | none => .part a b
       | _ => .whole
 
@@ -449,7 +453,7 @@ def fileResponse (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (
     FileResp :=
   let lmT := lastModified mtime now
   let lm := httpDate lmT
-  match fileAnswer req size tag lmT with
+  match fileAnswer req size tag lmT now with
   | .notModified => { status := 304, headers := [(b!"Last-Modified", lm), (b!"ETag", tag)], body := none }
   | .failed => { status := 412, headers := [(b!"Content-Length", b!"0")], body := none }
   | .unsat => rangeResponse mime size tag lm .unsat

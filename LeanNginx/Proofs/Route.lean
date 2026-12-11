@@ -16,9 +16,17 @@ def Step.Confined (P : Bytes → Prop) : Step → Prop
 /-- `p` is `base/seg₁/…/segₙ` with every segment safe. -/
 def Under (base p : Bytes) : Prop := ∃ segs, (∀ s ∈ segs, Safe s) ∧ p = base ++ joinSegs segs
 
-/-- The directory a location serves from: its `alias`, else the effective `root`. -/
+/-- The directory a location serves from: its `alias`, else the effective `root`. For an alias
+that the rest of the URI may continue (`aliasSplit`: no trailing `/`, prefix location), the
+alias's own directory: nginx serves `/imgx/a` under `location /img { alias /srv/img; }` from
+`/srv/imgx/a`, beside `/srv/img`. -/
 def baseOf (l : Location) (eff : Settings) : Bytes :=
-  dropTrailingSlash (match l.alias with | some a => a | none => eff.root.getD defaultRoot)
+  match l.alias with
+  | some a =>
+    match aliasSplit l a with
+    | some (parent, _) => parent
+    | none => dropTrailingSlash a
+  | none => dropTrailingSlash (eff.root.getD defaultRoot)
 
 /-- What a finished action touches on disk. -/
 def Action.Touches (P : Bytes → Prop) : Action → Prop
@@ -72,6 +80,38 @@ theorem serveDir_confined (eff : Settings) (np : NPath) (base : Bytes) (segs : L
         · exact serveDir_confined eff np base segs hs rest
     · exact serveDir_confined eff np base segs hs rest
 
+/-- What `aliasSplit` gives: the alias is its directory, `/`, and its last name, which is a safe
+segment; the alias has no trailing `/` and the location is a prefix location. -/
+theorem aliasSplit_spec (l : Location) (a parent last : Bytes)
+    (h : aliasSplit l a = some (parent, last)) :
+    a = parent ++ 47 :: last ∧ Safe last ∧ a.getLast? ≠ some 47 ∧ isPrefixLoc l = true := by
+  unfold aliasSplit at h
+  split at h
+  · rename_i hc
+    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
+    have htd := List.takeWhile_append_dropWhile (p := (· != (47 : UInt8))) (l := a.reverse)
+    split at h
+    · rename_i t ht
+      simp only at h
+      split at h
+      · rename_i hok
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        refine ⟨?_, hok, hc.2, hc.1⟩
+        rw [ht] at htd
+        have := congrArg List.reverse htd
+        rw [List.reverse_reverse] at this
+        conv => lhs; rw [← this]
+        simp
+      · cases h
+    · cases h
+  · cases h
+
+theorem dropTrailingSlash_noslash (a : Bytes) (h : a.getLast? ≠ some 47) : dropTrailingSlash a = a := by
+  unfold dropTrailingSlash
+  have : (a.getLast? == some 47) = false := by simpa using h
+  simp [this]
+
 theorem fsTarget_ok (l : Location) (eff : Settings) (np : NPath) (base : Bytes)
     (segs : List Bytes) (hnp : ∀ s ∈ np.segs, Safe s)
     (h : fsTarget l eff np = some (base, segs)) :
@@ -79,9 +119,33 @@ theorem fsTarget_ok (l : Location) (eff : Settings) (np : NPath) (base : Bytes)
   unfold fsTarget at h
   split at h
   · rename_i a ha
-    simp only [bind, Option.bind_eq_some_iff, pure, Option.some.injEq, Prod.mk.injEq] at h
-    obtain ⟨segs', hn, rfl, rfl⟩ := h
-    exact ⟨by simp [baseOf, ha], Proofs.normSegs_safe _ [] _ (by simp) hn⟩
+    simp only at h
+    cases hsp : aliasSplit l a with
+    | some pl =>
+      obtain ⟨parent, last⟩ := pl
+      rw [hsp] at h
+      simp only at h
+      split at h
+      · rename_i piece more _
+        split at h
+        · rename_i segs' hn
+          split at h
+          · rename_i hok
+            simp only [Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h
+            refine ⟨by simp [baseOf, ha, hsp], ?_⟩
+            intro s hs
+            rcases List.mem_cons.mp hs with rfl | hs
+            · exact hok
+            · exact Proofs.normSegs_safe _ [] _ (by simp) hn s hs
+          · cases h
+        · cases h
+      · cases h
+    | none =>
+      rw [hsp] at h
+      simp only [bind, Option.bind_eq_some_iff, pure, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨segs', hn, rfl, rfl⟩ := h
+      exact ⟨by simp [baseOf, ha, hsp], Proofs.normSegs_safe _ [] _ (by simp) hn⟩
   · rename_i ha
     simp only [Option.some.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
