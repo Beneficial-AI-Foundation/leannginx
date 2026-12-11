@@ -192,13 +192,40 @@ theorem dataReads_cons {ch : Chan} {e : Ev} {es : List Ev} :
 
 /-! ## 2. Reading requests -/
 
+/-- `es` are reads on `ch` that all returned data, except perhaps the last, which then did not
+(a timeout, the peer closing, or an error). -/
+def ReadsEnd (ch : Chan) (es : List Ev) : Prop :=
+  ∃ D L, es = D ++ L ∧ DataReads ch D ∧ (L = [] ∨ ∃ x, L = [.recv ch x] ∧ ∀ d, x ≠ .data d)
+
+theorem readsEnd_nil (ch : Chan) : ReadsEnd ch [] := ⟨[], [], rfl, dataReads_nil ch, .inl rfl⟩
+
+theorem readsEnd_one (ch : Chan) (x : Rx) : ReadsEnd ch [.recv ch x] := by
+  cases x with
+  | data d => exact ⟨[.recv ch (.data d)], [], rfl, dataReads_cons.mpr ⟨⟨d, rfl⟩, dataReads_nil ch⟩, .inl rfl⟩
+  | _ => exact ⟨[], [_], rfl, dataReads_nil ch, .inr ⟨_, rfl, fun d h => by cases h⟩⟩
+
+theorem readsEnd_cons {ch : Chan} (d : ByteArray) {es : List Ev} (h : ReadsEnd ch es) :
+    ReadsEnd ch (.recv ch (.data d) :: es) := by
+  obtain ⟨D, L, rfl, hD, hL⟩ := h
+  exact ⟨.recv ch (.data d) :: D, L, rfl, dataReads_cons.mpr ⟨⟨d, rfl⟩, hD⟩, hL⟩
+
+theorem dataReads_readsEnd {ch : Chan} {es : List Ev} (h : DataReads ch es) : ReadsEnd ch es :=
+  ⟨es, [], by simp, h, .inl rfl⟩
+
+theorem readsEnd_reads {ch : Chan} {es : List Ev} (h : ReadsEnd ch es) : Reads ch es := by
+  obtain ⟨D, L, rfl, hD, hL⟩ := h
+  refine reads_append.mpr ⟨dataReads_reads hD, ?_⟩
+  rcases hL with rfl | ⟨x, rfl, -⟩
+  · exact reads_nil ch
+  · exact reads_one ch x
+
 /-- `readStep` only reads, and stops on the first buffer `connStep` does not say `readHead` for:
 the buffer it returns is the one it started with followed by the data it read, every shorter one
 (before each of its reads) was still `readHead`, and the step is `connStep`'s from position 0. -/
 theorem sat_readStep (ch : Chan) (sc : Bytes) (sni : Option Bytes) (deadline mb : Nat) :
     ∀ fuel buf scan, NoEndBefore buf scan →
       Sat (readStep (mops S) (mLink ch sc sni) deadline mb fuel buf scan)
-        (fun r es => Reads ch es ∧ ∀ v, r = .ok v → ∀ buf' s, v = some (buf', s) →
+        (fun r es => ReadsEnd ch es ∧ ∀ v, r = .ok v → ∀ buf' s, v = some (buf', s) →
           buf'.data.toList = buf.data.toList ++ rxData ch es ∧ DataReads ch es ∧
           s = connStep buf' 0 mb ∧ (∀ k, s ≠ .readHead k) ∧
           ∀ j, j < es.length → ∀ b : ByteArray,
@@ -210,9 +237,9 @@ theorem sat_readStep (ch : Chan) (sc : Bytes) (sni : Option Bytes) (deadline mb 
     intro buf scan hk
     unfold readStep
     split
-    · exact Sat.pure ⟨reads_nil ch, fun v hv buf' s hs => by cases hv; cases hs⟩
+    · exact Sat.pure ⟨readsEnd_nil ch, fun v hv buf' s hs => by cases hv; cases hs⟩
     · rename_i s hs
-      refine Sat.pure ⟨reads_nil ch, fun v hv buf' s' hs' => ?_⟩
+      refine Sat.pure ⟨readsEnd_nil ch, fun v hv buf' s' hs' => ?_⟩
       cases hv; cases hs'
       refine ⟨by simp [rxData], dataReads_nil ch, connStep_incremental _ _ _ hk, ?_,
         fun j hj => by simp at hj⟩
@@ -227,7 +254,7 @@ theorem sat_readStep (ch : Chan) (sc : Bytes) (sni : Option Bytes) (deadline mb 
       obtain ⟨rfl, t, ht⟩ := h1
       cases ht
       split
-      · exact Sat.pure ⟨reads_nil ch, fun v hv buf' s hs => by cases hv; cases hs⟩
+      · exact Sat.pure ⟨readsEnd_nil ch, fun v hv buf' s hs => by cases hv; cases hs⟩
       · refine Sat.bind (sat_recv ch sc sni _) (fun x es2 h2 => ?_) (fun e es2 h2 => ?_)
         · obtain ⟨rx, rfl, hrx⟩ := h2
           split
@@ -240,7 +267,7 @@ theorem sat_readStep (ch : Chan) (sc : Bytes) (sni : Option Bytes) (deadline mb 
               cases rx <;> simp_all [Rx.result]
             subst hrxd
             simp only [List.nil_append, List.singleton_append]
-            refine ⟨reads_cons.mpr ⟨⟨_, rfl⟩, hr3⟩, fun v hv buf' s hs => ?_⟩
+            refine ⟨readsEnd_cons _ hr3, fun v hv buf' s hs => ?_⟩
             obtain ⟨hb, hdr, hs0, hnr, hpre⟩ := hv3 v hv buf' s hs
             refine ⟨?_, dataReads_cons.mpr ⟨⟨d, rfl⟩, hdr⟩, hs0, hnr, ?_⟩
             · simp [hb, rxData, ba_append_toList]
@@ -254,12 +281,12 @@ theorem sat_readStep (ch : Chan) (sc : Bytes) (sni : Option Bytes) (deadline mb 
                 refine hpre j (by simp at hj; omega) b ?_
                 rw [hb']
                 simp [rxData, ba_append_toList]
-          · exact Sat.pure ⟨by simpa using reads_one ch rx,
+          · exact Sat.pure ⟨by simpa using readsEnd_one ch rx,
               fun v hv buf' s hs => by cases hv; cases hs⟩
         · obtain ⟨rx, rfl, _⟩ := h2
-          exact ⟨by simpa using reads_one ch rx, fun v hv => by cases hv⟩
+          exact ⟨by simpa using readsEnd_one ch rx, fun v hv => by cases hv⟩
     · rename_i hs
-      refine Sat.pure ⟨reads_nil ch, fun v hv buf' s' hs' => ?_⟩
+      refine Sat.pure ⟨readsEnd_nil ch, fun v hv buf' s' hs' => ?_⟩
       cases hv; cases hs'
       refine ⟨by simp [rxData], dataReads_nil ch, connStep_incremental _ _ _ hk, ?_,
         fun j hj => by simp at hj⟩
@@ -269,7 +296,7 @@ theorem sat_readStep (ch : Chan) (sc : Bytes) (sni : Option Bytes) (deadline mb 
 the data it read, and it holds at least `need` bytes. -/
 theorem sat_readBody (ch : Chan) (sc : Bytes) (sni : Option Bytes) (need ms : Nat) :
     ∀ fuel buf, Sat (readBody (mLink ch sc sni) need ms fuel buf)
-      (fun r es => Reads ch es ∧ ∀ all, r = .ok (some all) →
+      (fun r es => ReadsEnd ch es ∧ ∀ all, r = .ok (some all) →
         all.data.toList = buf.data.toList ++ rxData ch es ∧ DataReads ch es ∧ need ≤ all.size) := by
   intro fuel
   induction fuel with
@@ -277,14 +304,14 @@ theorem sat_readBody (ch : Chan) (sc : Bytes) (sni : Option Bytes) (need ms : Na
     intro buf
     unfold readBody
     split
-    · exact Sat.pure ⟨reads_nil ch, fun all h => by
+    · exact Sat.pure ⟨readsEnd_nil ch, fun all h => by
         cases h; exact ⟨by simp [rxData], dataReads_nil ch, by omega⟩⟩
-    · exact Sat.pure ⟨reads_nil ch, fun all h => by cases h⟩
+    · exact Sat.pure ⟨readsEnd_nil ch, fun all h => by cases h⟩
   | succ n ih =>
     intro buf
     unfold readBody
     split
-    · exact Sat.pure ⟨reads_nil ch, fun all h => by
+    · exact Sat.pure ⟨readsEnd_nil ch, fun all h => by
         cases h; exact ⟨by simp [rxData], dataReads_nil ch, by omega⟩⟩
     · refine Sat.bind (sat_recv ch sc sni ms) (fun x es1 h1 => ?_) (fun e es1 h1 => ?_)
       · obtain ⟨rx, rfl, hrx⟩ := h1
@@ -295,12 +322,12 @@ theorem sat_readBody (ch : Chan) (sc : Bytes) (sni : Option Bytes) (need ms : Na
           refine Sat.mono (ih (buf ++ d)) (fun r es2 h2 => ?_)
           obtain ⟨hr2, hv2⟩ := h2
           simp only [List.singleton_append]
-          refine ⟨reads_cons.mpr ⟨⟨_, rfl⟩, hr2⟩, fun all hall => ?_⟩
+          refine ⟨readsEnd_cons _ hr2, fun all hall => ?_⟩
           obtain ⟨hb, hd, hn⟩ := hv2 all hall
           exact ⟨by simp [hb, rxData, ba_append_toList], dataReads_cons.mpr ⟨⟨d, rfl⟩, hd⟩, hn⟩
-        · exact Sat.pure ⟨by simpa using reads_one ch rx, fun all h => by cases h⟩
+        · exact Sat.pure ⟨by simpa using readsEnd_one ch rx, fun all h => by cases h⟩
       · obtain ⟨rx, rfl, _⟩ := h1
-        exact ⟨reads_one ch rx, fun all h => by cases h⟩
+        exact ⟨readsEnd_one ch rx, fun all h => by cases h⟩
 
 /-- `bytesOf` keeps the bytes. -/
 theorem bytesOf_toList (b : Bytes) : (bytesOf b).data.toList = b := by
@@ -320,11 +347,12 @@ theorem sat_readChunked (ch : Chan) (sc : Bytes) (sni : Option Bytes) (limit : N
     ∀ fuel wants st total acc piece,
       Sat (readChunked (mLink ch sc sni) limit fuel wants st total acc piece)
         (fun r es => ∃ C R, es = C ++ R ∧ (C = [] ∨ (wants = true ∧ C = [continueEv ch])) ∧
-          Reads ch R ∧ ∀ body rest, r = .ok (.ok body rest) →
+          ReadsEnd ch R ∧ (∀ body rest, r = .ok (.ok body rest) →
             DataReads ch R ∧ ∃ used out,
               chunkFeed limit st total (piece.data.toList ++ rxData ch R) = (.done used, out) ∧
               (piece.data.toList ++ rxData ch R).drop used = rest.data.toList ∧
-              body.data.toList = acc.data.toList ++ out) := by
+              body.data.toList = acc.data.toList ++ out) ∧
+          ∀ code, r = .ok (.refused code) → DataReads ch R) := by
   intro fuel
   induction fuel with
   | zero =>
@@ -335,13 +363,16 @@ theorem sat_readChunked (ch : Chan) (sc : Bytes) (sni : Option Bytes) (limit : N
     obtain ⟨v, out⟩ := r
     cases v with
     | done rest =>
-      refine Sat.pure ⟨[], [], rfl, .inl rfl, reads_nil ch, fun body rest' h => ?_⟩
+      refine Sat.pure ⟨[], [], rfl, .inl rfl, readsEnd_nil ch, fun body rest' h => ?_,
+        fun _ h => by cases h⟩
       cases h
       obtain ⟨used, hf, hr⟩ := (chunkNext_spec limit st total piece).1 _ _ hcn
       refine ⟨dataReads_nil ch, used, out, by simpa [rxData] using hf, by simpa [rxData] using hr.symm, ?_⟩
       split <;> simp_all [ba_append_toList, bytesOf_toList]
-    | refuse code => exact Sat.pure ⟨[], [], rfl, .inl rfl, reads_nil ch, fun _ _ h => by cases h⟩
-    | more st' t' => exact Sat.pure ⟨[], [], rfl, .inl rfl, reads_nil ch, fun _ _ h => by cases h⟩
+    | refuse code => exact Sat.pure ⟨[], [], rfl, .inl rfl, readsEnd_nil ch, fun _ _ h => (by cases h),
+      fun _ _ => dataReads_nil ch⟩
+    | more st' t' => exact Sat.pure ⟨[], [], rfl, .inl rfl, readsEnd_nil ch, fun _ _ h => (by cases h),
+      fun _ h => by cases h⟩
   | succ n ih =>
     intro wants st total acc piece
     unfold readChunked
@@ -350,23 +381,26 @@ theorem sat_readChunked (ch : Chan) (sc : Bytes) (sni : Option Bytes) (limit : N
     obtain ⟨v, out⟩ := r
     cases v with
     | done rest =>
-      refine Sat.pure ⟨[], [], rfl, .inl rfl, reads_nil ch, fun body rest' h => ?_⟩
+      refine Sat.pure ⟨[], [], rfl, .inl rfl, readsEnd_nil ch, fun body rest' h => ?_,
+        fun _ h => by cases h⟩
       cases h
       obtain ⟨used, hf, hr⟩ := (chunkNext_spec limit st total piece).1 _ _ hcn
       refine ⟨dataReads_nil ch, used, out, by simpa [rxData] using hf, by simpa [rxData] using hr.symm, ?_⟩
       split <;> simp_all [ba_append_toList, bytesOf_toList]
-    | refuse code => exact Sat.pure ⟨[], [], rfl, .inl rfl, reads_nil ch, fun _ _ h => by cases h⟩
+    | refuse code => exact Sat.pure ⟨[], [], rfl, .inl rfl, readsEnd_nil ch, fun _ _ h => (by cases h),
+      fun _ _ => dataReads_nil ch⟩
     | more st' t' =>
       dsimp only
       have hm := (chunkNext_spec limit st total piece).2.1 _ _ _ hcn
       have hrest : ∀ C : List Ev, (C = [] ∨ (wants = true ∧ C = [continueEv ch])) →
           Sat ((mLink ch sc sni).recv clientBodyTimeoutMs >>= fun x => (match x with | some (some d) => readChunked (mLink ch sc sni) limit n false st' t' (if out.isEmpty then acc else acc ++ bytesOf out) d | _ => pure ChunkedRead.gone))
             (fun r es => ∃ C' R, C ++ es = C' ++ R ∧ (C' = [] ∨ (wants = true ∧ C' = [continueEv ch])) ∧
-              Reads ch R ∧ ∀ body rest, r = .ok (.ok body rest) →
+              ReadsEnd ch R ∧ (∀ body rest, r = .ok (.ok body rest) →
                 DataReads ch R ∧ ∃ used out,
                   chunkFeed limit st total (piece.data.toList ++ rxData ch R) = (.done used, out) ∧
                   (piece.data.toList ++ rxData ch R).drop used = rest.data.toList ∧
-                  body.data.toList = acc.data.toList ++ out) := by
+                  body.data.toList = acc.data.toList ++ out) ∧
+              ∀ code, r = .ok (.refused code) → DataReads ch R) := by
         intro C hC
         refine Sat.bind (sat_recv ch sc sni _) (fun x es1 h1 => ?_) (fun e es1 h1 => ?_)
         · obtain ⟨rx, rfl, hrx⟩ := h1
@@ -375,11 +409,11 @@ theorem sat_readChunked (ch : Chan) (sc : Bytes) (sni : Option Bytes) (limit : N
             have hrxd : rx = .data d := by cases rx <;> simp_all [Rx.result]
             subst hrxd
             refine Sat.mono (ih false st' t' _ d) (fun r es2 h2 => ?_)
-            obtain ⟨C2, R2, rfl, hC2, hR2, hv2⟩ := h2
+            obtain ⟨C2, R2, rfl, hC2, hR2, hv2, hrf2⟩ := h2
             have hC2e : C2 = [] := by rcases hC2 with h | ⟨h, _⟩; exact h; cases h
             subst hC2e
-            refine ⟨C, .recv ch (.data d) :: R2, by simp, hC, reads_cons.mpr ⟨⟨_, rfl⟩, hR2⟩,
-              fun body rest hr => ?_⟩
+            refine ⟨C, .recv ch (.data d) :: R2, by simp, hC, readsEnd_cons _ hR2,
+              fun body rest hr => ?_, fun code hr => dataReads_cons.mpr ⟨⟨d, rfl⟩, hrf2 code hr⟩⟩
             obtain ⟨hd2, used, out2, hf2, hdrop, hbody⟩ := hv2 body rest hr
             refine ⟨dataReads_cons.mpr ⟨⟨d, rfl⟩, hd2⟩, piece.data.toList.length + used, out ++ out2, ?_, ?_, ?_⟩
             · have happ := chunkFeed_append limit st total piece.data.toList
@@ -394,14 +428,16 @@ theorem sat_readChunked (ch : Chan) (sc : Bytes) (sni : Option Bytes) (limit : N
               exact hdrop
             · rw [hbody]
               split <;> simp_all [ba_append_toList, bytesOf_toList]
-          · exact Sat.pure ⟨C, [.recv ch rx], by simp, hC, reads_one ch rx, fun _ _ h => by cases h⟩
+          · exact Sat.pure ⟨C, [.recv ch rx], by simp, hC, readsEnd_one ch rx, fun _ _ h => (by cases h),
+            fun _ h => by cases h⟩
         · obtain ⟨rx, rfl, _⟩ := h1
-          exact ⟨C, [.recv ch rx], rfl, hC, reads_one ch rx, fun _ _ h => by cases h⟩
+          exact ⟨C, [.recv ch rx], rfl, hC, readsEnd_one ch rx, fun _ _ h => (by cases h),
+            fun _ h => by cases h⟩
       split
       · rename_i hw
         refine Sat.bind (sat_sendB ch sc sni continueWire) (fun _ es1 h1 => ?_)
-          (fun e es1 h1 => ⟨es1, [], by simp, .inr ⟨hw, by rw [h1]; rfl⟩, reads_nil ch,
-            fun _ _ h => by cases h⟩)
+          (fun e es1 h1 => ⟨es1, [], by simp, .inr ⟨hw, by rw [h1]; rfl⟩, readsEnd_nil ch,
+            fun _ _ h => (by cases h), fun _ h => by cases h⟩)
         subst h1
         exact hrest [continueEv ch] (.inr ⟨hw, rfl⟩)
       · exact Sat.mono (hrest [] (.inl rfl)) (fun r es h => by simpa using h)
