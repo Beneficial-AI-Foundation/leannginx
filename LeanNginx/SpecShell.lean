@@ -668,7 +668,7 @@ theorem answered_head {ch : Chan} {minor : Nat} {canKeep : Bool} {keepOK : Bool 
       · exact hs e h),
     [], interims_nil minor, .inr ⟨code, fs, b ++ txData ch rest, hk, by simp [txData, bytesOf_toList], hh, hkp⟩⟩
 
-theorem sat_sendSimple' (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx)
+theorem sat_sendSimple_ch (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx)
     (head keep : Bool) (code : Nat) (ct body : Bytes) (extra : List (Bytes × Bytes)) (minor : Nat)
     (canKeep : Bool) (hk : keep = true → canKeep = true) :
     Sat (sendSimple (mops S) cx (mLink ch sc sni) head keep code ct body extra)
@@ -682,12 +682,12 @@ theorem sat_sendSimple' (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shel
   obtain ⟨h1, -⟩ := ho o hr
   rw [← h1]; exact hko
 
-theorem sat_sendErrorPage' (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx)
+theorem sat_sendErrorPage_ch (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx)
     (head : Bool) (code minor : Nat) (canKeep : Bool) :
     Sat (sendErrorPage (mops S) cx (mLink ch sc sni) head code)
       (fun r es => Sends ch es ∧ Answered ch minor canKeep (KeepOK r) es ∧
         ∀ o, r = .ok o → o.keep = false ∧ o.status = code) :=
-  sat_sendSimple' S ch sc sni cx head false code _ _ [] minor canKeep (fun h => by cases h)
+  sat_sendSimple_ch S ch sc sni cx head false code _ _ [] minor canKeep (fun h => by cases h)
 
 /-! ### Files -/
 
@@ -760,7 +760,7 @@ theorem sat_sendFileRange (ch : Chan) (sc : Bytes) (sni : Option Bytes) (path : 
 
 theorem sat_gzipFile (p : String) (size : Nat) (mtime : Int) (level : Nat) :
     Sat ((mops S).gzipFile p size mtime level) (fun _ es => es = []) := by
-  show Sat (do let d ← mWhole S p; Pure.pure (Zip.Native.GzipEncode.compress d level.toUInt8)) _
+  show Sat (do let d ← mWhole S p; Pure.pure (S.gzip d level)) _
   refine Sat.bind (sat_whole S p) (fun d es1 h1 => ?_) (fun e es1 h1 => h1)
   subst h1
   exact Sat.pure rfl
@@ -778,7 +778,7 @@ theorem sat_sendFile (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.C
   unfold sendFile
   dsimp only
   split
-  · exact Sat.mono (sat_sendErrorPage' S ch sc sni cx _ 500 req.minor _) (fun r es h => ⟨h.1, h.2.1⟩)
+  · exact Sat.mono (sat_sendErrorPage_ch S ch sc sni cx _ 500 req.minor _) (fun r es h => ⟨h.1, h.2.1⟩)
   · rename_i pathS hp
     refine Sat.bind (sat_nowSecs S) (fun now es1 h1 => ?_) (fun e es1 h1 => by obtain ⟨_, t, ht⟩ := h1; cases ht)
     obtain ⟨rfl, t, ht⟩ := h1

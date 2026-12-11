@@ -663,15 +663,15 @@ theorem sat_proxyRequest (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : B
     dsimp only
     refine Sat.bind (sat_warn S _) (fun _ es1 h1 => ?_) (fun e es1 h1 => by cases h1.2)
     obtain ⟨rfl, -⟩ := h1
-    exact Sat.mono (sat_sendErrorPage' S ch sc sni cx _ 508 req.minor _) (fun r es h =>
+    exact Sat.mono (sat_sendErrorPage_ch S ch sc sni cx _ 508 req.minor _) (fun r es h =>
       proxyTrace_sends hc (fun f h => by cases h) (by simpa using h.1) (by simpa using h.2.1))
   | badMaxForwards =>
     dsimp only
-    exact Sat.mono (sat_sendErrorPage' S ch sc sni cx _ 400 req.minor _) (fun r es h =>
+    exact Sat.mono (sat_sendErrorPage_ch S ch sc sni cx _ 400 req.minor _) (fun r es h =>
       proxyTrace_sends hc (fun f h => by cases h) h.1 h.2.1)
   | options =>
     dsimp only
-    exact Sat.mono (sat_sendSimple' S ch sc sni cx _ _ 200 _ _ [] req.minor _ keepAfter_canKeep)
+    exact Sat.mono (sat_sendSimple_ch S ch sc sni cx _ _ 200 _ _ [] req.minor _ keepAfter_canKeep)
       (fun r es h => proxyTrace_sends hc (fun f h => by cases h) h.1 h.2.1)
   | forward fields =>
     dsimp only
@@ -718,7 +718,7 @@ theorem sat_proxyRequest (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : B
         · cases hf
           exact .inr ⟨i, R, hup, hRr⟩
       · dsimp only
-        refine Sat.mono (sat_sendErrorPage' S ch sc sni cx _ 502 req.minor
+        refine Sat.mono (sat_sendErrorPage_ch S ch sc sni cx _ 502 req.minor
           (cx.http.keepaliveTimeout != 0 && req.keepAlive)) (fun r es h => ?_)
         have hup : upOnly ([Ev.connectFail up] ++ es) = [.connectFail up] := by
           rw [upOnly_append, upOnly_sends hc h.1]; simp [upOnly, Ev.isUp]

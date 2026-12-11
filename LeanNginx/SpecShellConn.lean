@@ -112,7 +112,7 @@ theorem sat_sendAnswer (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Byt
   cases F with
   | simple code ct b ex =>
     unfold sendAnswer
-    refine Sat.mono (Sat.and (sat_sendSimple' S ch sc sni cx _ _ code ct b ex req.minor _ (hcan code))
+    refine Sat.mono (Sat.and (sat_sendSimple_ch S ch sc sni cx _ _ code ct b ex req.minor _ (hcan code))
       (sat_sendSimple_bytes S ch sc sni cx _ _ code ct b ex)) (fun r es h => ?_)
     obtain ⟨⟨hs, ha, -⟩, t, hb⟩ := h
     refine ⟨ha, upShape_nil (upOnly_sends hc hs), f, hy, fun code' ct' b' ex' h' => ?_,
@@ -124,7 +124,7 @@ theorem sat_sendAnswer (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Byt
     unfold sendAnswer
     refine Sat.bind (sat_listDir S dir) (fun ents es3 h3 => ?_) (fun e es3 h3 => ?_)
     · subst h3
-      refine Sat.mono (sat_sendSimple' S ch sc sni cx _ _ code _ _ ex req.minor _ (hcan code))
+      refine Sat.mono (sat_sendSimple_ch S ch sc sni cx _ _ code _ _ ex req.minor _ (hcan code))
         (fun r es h => ?_)
       exact ⟨by simpa using h.2.1, upShape_nil (by simpa using upOnly_sends hc h.1), f, hy,
         fun _ _ _ _ h' => (by rw [hF] at h'; cases h'), fun h' => by rw [hF] at h'; cases h'⟩

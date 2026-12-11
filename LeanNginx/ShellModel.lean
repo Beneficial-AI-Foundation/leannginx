@@ -1,5 +1,4 @@
 import LeanNginx.Shell
-import Zip.Native.Gzip
 /-!
 # A pure model of the shell's effects
 
@@ -16,7 +15,9 @@ server did on the network.
 * **The file system.** Each `stat` gets the next answer of a stream `sts`, whatever the path (so
   a path asked twice may get two answers, as on a disk that changes); a file's bytes and a
   directory's entries come from a snapshot `S : Snap` that need not agree with those answers (a
-  file may change between its `stat` and its read).
+  file may change between its `stat` and its read). The gzip encoding of a file is an arbitrary
+  function `S.gzip` of its bytes and the level (the server computes it with lean-zip, whose
+  round trip is `gzip_roundtrip`; the model does not depend on it).
 * **The clocks** are arbitrary readings (`ms`, `secs`).
 * **The trace** `tr` records every network event, in order: reads with their results, writes with
   their bytes, closes, upstream connections. Logging, `stat` and file reads leave no event.
@@ -91,6 +92,8 @@ structure World where
 structure Snap where
   files : String → Option ByteArray := fun _ => none
   dirs : Bytes → Option (List Entry) := fun _ => none
+  /-- The gzip encoding of a file's bytes at a level (any function). -/
+  gzip : ByteArray → Nat → ByteArray := fun d _ => d
 
 abbrev M := ExceptT IO.Error (StateM World)
 
@@ -275,7 +278,7 @@ def mops (S : Snap) : Ops M where
   readWhole p _ _ := mWhole S p
   gzipFile p _ _ l := do
     let d ← mWhole S p
-    Pure.pure (Zip.Native.GzipEncode.compress d l.toUInt8)
+    Pure.pure (S.gzip d l)
   openFile := mOpen S
   logLine _ := Pure.pure ()
   warn _ := Pure.pure ()

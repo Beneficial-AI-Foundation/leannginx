@@ -22,7 +22,7 @@ FILES = ([("LeanNginx/Requirements.lean", "LeanNginx.Requirements"),
          [(f"LeanNginx/{m}.lean", "LeanNginx.Spec") for m in SPEC_MODULES])
 
 names = [f"{ns}.{m.group(1)}" for path, ns in FILES for line in open(path, encoding="utf-8")
-         if (m := re.match(r"theorem\s+([A-Za-z0-9_']+)", line))]
+         if (m := re.match(r"theorem\s+([A-Za-z0-9_'.]+)", line))]
 
 HEADER = "import LeanNginx.Requirements\n" + "".join(f"import LeanNginx.{m}\n" for m in SPEC_MODULES)
 probe = HEADER + "".join(f"#print axioms {n}\n" for n in names)
