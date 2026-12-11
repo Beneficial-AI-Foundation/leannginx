@@ -138,7 +138,7 @@ directives of a block, in text order. `authOf b` – the `auth_basic` value writ
 (`none` if it has none). `Forall2 R xs ys` – equal lengths, `R` relates the elements position by
 position. `Accepted ctx d` – directive `d` may stand in a block of kind `ctx`: it is not refused
 for security, its arguments pass `argsError` (variables only where they are expanded and only
-known ones, no absolute `index`, a safe host in a redirect), and it is either implemented and
+known ones, an absolute `index` name only last, a safe host in a redirect), and it is either implemented and
 allowed there, or a listed no-effect knob without a block. `securityNames`, `securityRejected` – access-control and header-rewriting directives of
 stock nginx that are not implemented (`satisfy`, `limit_except`, `if`, `rewrite`,
 `set_real_ip_from`, `proxy_hide_header`, `ssl_verify_client`, …). `framingHeaders` –
@@ -1007,7 +1007,7 @@ limits apply instead, …). No unknown or misplaced directive is skipped. Its ar
 `argsError` (part of `Accepted`): in `return` and `try_files` only variables routing knows
 (`Spec.lookup_isSome_iff`; regex captures `$1`… and unknown names are refused), in directives used
 as written (`alias`, `root`, `index`, `error_page`, `add_header`, `proxy_pass`, …) no variable at
-all, no absolute `index` file, and a `return` redirect only with a safe host (R33)
+all, an absolute `index` name only as the last one and only a path that normalises, and a `return` redirect only with a safe host (R33)
 (`Spec.argsError_expanding`, `Spec.argsError_literal`). The access-control and header-rewriting directives of stock nginx that are not
 implemented (`satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`, `set_real_ip_from`,
 `auth_request`, `proxy_hide_header`, …) are on no no-effect list, are refused in every

@@ -604,9 +604,10 @@ def literalDirectives : List Bytes :=
    b!"auth_basic_user_file", b!"ssl_certificate", b!"ssl_certificate_key", b!"default_type"]
 
 /-- `nginx -t`'s checks of a directive's arguments, before anything else: variables only where
-they are expanded and only known ones (regex captures `$1`…`$9` are not implemented), no absolute
-`index` file (nginx's internal redirect to it is not implemented), and a safe host in a
-redirect (`redirectTextError`). -/
+they are expanded and only known ones (regex captures `$1`…`$9` are not implemented), an absolute
+`index` file only as the directive's last name and only a path that normalises (nginx warns
+that only the last index should be absolute), no `=code` in `error_page`, no regex
+`server_name`, and a safe host in a redirect (`redirectTextError`). -/
 def argsError (d : Directive) : Option String :=
   if expandingDirectives.contains d.name then
     match (argRefs d.args).find? (fun x => !routeVarKnown x) with
@@ -620,9 +621,14 @@ def argsError (d : Directive) : Option String :=
     match (argRefs d.args).head? with
     | some x => some s!"variables are not supported in \"{toStr d.name}\" (\"${toStr x}\" would be used as written)"
     | none =>
-      if d.name == b!"index" && d.args.any (·.head? == some 47) then
-        some "an absolute \"index\" file (an internal redirect in nginx) is not supported by leannginx; use a relative name or try_files"
+      if d.name == b!"index" && (d.args.dropLast.any (·.head? == some 47) ||
+          d.args.any (fun a => a.head? == some 47 && (normalizeDecoded a).isNone)) then
+        some "only the last index in \"index\" directive may be absolute, and it must be a plain path"
+      else if d.name == b!"error_page" && d.args.dropLast.any (·.head? == some 61) then
+        some "\"=code\" responses in \"error_page\" are not supported by leannginx"
       else none
+  else if d.name == b!"server_name" && d.args.any (·.head? == some 126) then
+    some "regex server names (\"~…\") are not supported by leannginx"
   else none
 
 /-- The block a directive appears in. -/

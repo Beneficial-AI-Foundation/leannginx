@@ -1348,12 +1348,15 @@ theorem argsError_expanding (d : Directive) (h : argsError d = none)
     · rw [if_pos (by simp [hn]), ht] at h
       simpa using h
 
-/-- **No variable in a directive that is not expanded**, and no absolute `index` file: for the
-directives whose arguments are used as written (`alias`, `root`, `index`, `error_page`,
-`add_header`, `proxy_pass`, …), an accepted directive refers to no variable at all. -/
+/-- **No variable in a directive that is not expanded**, and an absolute `index` file only last:
+for the directives whose arguments are used as written (`alias`, `root`, `index`, `error_page`,
+`add_header`, `proxy_pass`, …), an accepted directive refers to no variable at all; in an accepted
+`index`, only the last name may be absolute (nginx: "only the last index … should be absolute"),
+and an absolute name is a path that normalises. -/
 theorem argsError_literal (d : Directive) (h : argsError d = none)
     (hd : literalDirectives.contains d.name = true) :
-    argRefs d.args = [] ∧ (d.name = b!"index" → ∀ a ∈ d.args, a.head? ≠ some 47) := by
+    argRefs d.args = [] ∧ (d.name = b!"index" → (∀ a ∈ d.args.dropLast, a.head? ≠ some 47) ∧
+      ∀ a ∈ d.args, a.head? = some 47 → (normalizeDecoded a).isSome = true) := by
   have hdis : ∀ n, literalDirectives.contains n = true → expandingDirectives.contains n = false := by
     intro n hn
     simp only [literalDirectives, List.contains_cons, List.contains_nil, Bool.or_false,
@@ -1365,25 +1368,45 @@ theorem argsError_literal (d : Directive) (h : argsError d = none)
   split at h
   · simp at h
   · rename_i hh
-    refine ⟨List.head?_eq_none_iff.mp hh, fun hn a ha hs => ?_⟩
-    rw [if_pos (by simp only [hn, beq_self_eq_true, Bool.true_and, List.any_eq_true]; exact ⟨a, ha, by simp [hs]⟩)] at h
-    simp at h
+    refine ⟨List.head?_eq_none_iff.mp hh, fun hn => ?_⟩
+    split at h
+    · simp at h
+    · rename_i hc
+      constructor
+      · intro a ha hs
+        apply hc
+        rw [hn, beq_self_eq_true, Bool.true_and, Bool.or_eq_true]
+        exact Or.inl (List.any_eq_true.mpr ⟨a, ha, by simp [hs]⟩)
+      · intro a ha hs
+        cases hn' : normalizeDecoded a with
+        | some _ => rfl
+        | none =>
+          exfalso; apply hc
+          rw [hn, beq_self_eq_true, Bool.true_and, Bool.or_eq_true]
+          exact Or.inr (List.any_eq_true.mpr ⟨a, ha, by simp [hs, hn']⟩)
 
 /-- **Accepted directives pass `argsError`** (part of `Accepted`, which `nginx -t` checks for every
 directive of every block, R28). -/
 theorem accepted_args (ctx : Ctx) (d : Directive) (h : Accepted ctx d) : argsError d = none := h.2.1
 
 /-- **The re-review's unknown variables are refused**: `return 200 "cap=$1"`, `return 200 "[$foo]"`,
-`alias /srv/$host/`, `error_page 404 /e/$uri`, `proxy_pass http://h/$uri`, `index /index.html`
-and the redirects `https://example.com@evil.com/`, `https://$args/`, `http://:80/` are refused;
-`$arg_a`, `$http_user_agent`, `$cookie_c` and `https://$host$request_uri` are accepted. -/
+`alias /srv/$host/`, `error_page 404 /e/$uri`, `proxy_pass http://h/$uri`, `index /index.html a.html`
+(absolute but not last), `index /../x.html`, and the redirects `https://example.com@evil.com/`, `https://$args/`, `http://:80/` are refused;
+`http://example.com:$server_port/` and `http://$host$server_port/` are refused;
+`$arg_a`, `$http_user_agent`, `$cookie_c`, `https://$host$request_uri`, `index a.html /index.html`
+and `http://$host:$server_port$uri$is_args$args` are accepted. -/
 theorem vector_args_refused :
     (argsError (.mk b!"return" [b!"200", b!"cap=$1"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"200", b!"[$foo]"] none)).isSome = true ∧
     (argsError (.mk b!"alias" [b!"/srv/$host/"] none)).isSome = true ∧
     (argsError (.mk b!"error_page" [b!"404", b!"/e/$uri"] none)).isSome = true ∧
     (argsError (.mk b!"proxy_pass" [b!"http://h/$uri"] none)).isSome = true ∧
-    (argsError (.mk b!"index" [b!"/index.html"] none)).isSome = true ∧
+    (argsError (.mk b!"index" [b!"/index.html", b!"a.html"] none)).isSome = true ∧
+    (argsError (.mk b!"index" [b!"/../x.html"] none)).isSome = true ∧
+    argsError (.mk b!"index" [b!"a.html", b!"/index.html"] none) = none ∧
+    argsError (.mk b!"return" [b!"301", b!"http://$host:$server_port$uri$is_args$args"] none) = none ∧
+    (argsError (.mk b!"return" [b!"301", b!"http://example.com:$server_port/"] none)).isSome = true ∧
+    (argsError (.mk b!"return" [b!"301", b!"http://$host$server_port/"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"302", b!"https://example.com@evil.com/"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"302", b!"https://$args/"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"302", b!"http://:80/"] none)).isSome = true ∧
