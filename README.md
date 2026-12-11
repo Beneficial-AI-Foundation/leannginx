@@ -23,8 +23,8 @@ That excludes path traversal, including nginx's well-known `alias` off-by-slash 
 
 ## The contract
 
-[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 42
-requirements (R1–R42; R40 is four theorems R40a–R40d and R42 four theorems R42a–R42d, 48 in all)
+[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 47
+requirements (R1–R47; R40 is four theorems R40a–R40d and R42 four theorems R42a–R42d, 53 in all)
 in a few pages. Each is a plain sentence with its source (RFC section, nginx
 documentation, CWE), followed by the exact Lean statement, written out in full and proved by
 the specification (the `LeanNginx/Spec*.lean` files). The file also lists, just as explicitly,
@@ -56,6 +56,11 @@ rather than implemented).
 | R40a–R40d | RFC 9110/9112 MUSTs of the pure layer: only origin-form and `http://`/`https://` absolute-form targets with a host; heads over 32 KiB refused (414 or 431); field values trimmed; empty list elements ignored; upstream heads with whitespace before a colon or obs-fold refused (502); generated heads well-formed (`HTTP/1.1`, no whitespace before colons, HEAD = GET head without `Range`, no `Content-Length` on 304, no duplicate fields in file answers, `Basic realm` a valid quoted-string); the head the proxy sends upstream says `HTTP/1.0`, starts with `Host`, has one `Connection: close`, `Content-Length` and no `Transfer-Encoding`, an origin-form target, and every other client field unchanged and in order unless `proxy_set_header` names it; responses relay the upstream's other fields unchanged and in order (its `Date`, `Server`, `X-Accel-Redirect`, framing and hop-by-hop fields are dropped; `add_header` lines are appended on 2xx/3xx) |
 | R41 | A request line that cannot be used (not `method SP target SP version`, such as HTTP/0.9's `GET /path`; a bad method, version or target) is refused as soon as the line is complete, with the status the whole head would get whatever followed; no accepted request is refused early. A file location answers 405 to a standard method other than GET and HEAD and 501 to an unknown one (`get` is unknown: methods are case-sensitive) |
 | R42a–R42d | The connection loop's decisions are proved step functions (`connStep`, `chunkNext`): the requests answered on a connection are, in order, consecutive pieces of the byte stream, each ending where its own framing says, so a body is never read as a request; conflicting framing is 400 and closes. Head, body and upstream-head sizes and the deadline values are bounded. An upstream body is relayed by `RelaySt.feed` (exactly `n` bytes, or decoded by the strict chunked decoder), and the client connection is kept only when the response was completely framed. The client address (`clientOf`), the request's variables (`requestVars`), the user files (`usersFor`) and the TLS certificate (`pickIdentityBy`, among the servers of the local address) reach the proofs through named functions. Trusted: that the shell's loops do the I/O the steps say, and that the sweeper enforces the deadlines |
+| R43 | The whole connection (`Shell.serveConn`, the code the server runs) over a model of the world in which reads arrive in any pieces, time out, close or fail, writes fail, `stat` answers change between questions and the clock says anything: each exchange reads exactly one request and answers it as `answerRequest` decides, with `Date`, `Server` and the right `Connection` field on every final head; 1xx only to HTTP/1.1; the connection goes on only after a `keep-alive` head; it ends with exactly one close and nothing after; on an `ssl` port everything goes through the TLS link. Trusted: that the IO effects (`ioOps`, the links) do what the model's do |
+| R44 | A file range is written exactly as its bytes are in the file (a prefix of them if a write fails) |
+| R45 | The proxy, run over the model: one connection attempt, one request (`proxyHead` of `proxyPlan`, then the body) written once and first, the upstream connection closed last; the client gets interim heads, then a 502/504 page or one `clientFields` head followed by exactly `RelaySt.run` of the bytes read |
+| R46 | `root`, `alias`, `auth_basic_user_file` and the location heads in the configuration the server runs (after the `-p` prefix) are what the text says; the deployed hackme.click configuration elaborates to exactly its locations, realms, user files, roots and alias |
+| R47 | Every date written is an RFC 9110 IMF-fixdate (grammar written out from the RFC); a `Range` of another unit is ignored; proxied answers are not evaluated against preconditions |
 
 Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
 CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors
@@ -232,7 +237,7 @@ LeanNginx/Serve.lean     connection loop steps, internal         │
 LeanNginx/Proxy.lean     upstream heads, relaying, chunked       │
 LeanNginx/ProxyManners.lean  Via, Max-Forwards, proxy_set_header ─┘
 LeanNginx/Proofs/        supporting lemmas (CryptVector/: generated by scripts/gen_crypt_vector.py)
-LeanNginx/Requirements.lean  the contract: 42 requirements, read this first
+LeanNginx/Requirements.lean  the contract: 47 requirements, read this first
 LeanNginx/Spec*.lean     the specification (the test suite): Spec, SpecConfig, SpecCore,
                          SpecServe, SpecAuthRegex, SpecAccess, SpecProxy2, SpecRfc,
                          SpecChunked, SpecCond, SpecReqLine, SpecConn, SpecVhost, SpecRouting
@@ -245,8 +250,8 @@ program (`Step`) that asks `stat` questions. `Main.lean` answers them with real 
 the specs quantify over *all* possible answers, so they hold whatever is on disk.
 
 Networking uses Lean's built-in `Std.Async` (libuv). The only hand-written C in leannginx is
-`c/reuseport.c` (~114 lines: an SO_REUSEPORT bind and a socket-abort for the send timeout, until
-`Std.Async` offers them); LeanTLS has none. lean-zip brings five C files (577 lines: four in
+`c/reuseport.c` (~130 lines with comments: two functions, an SO_REUSEPORT bind and a socket-abort
+for the send timeout, until `Std.Async` offers them, each with its contract written above it); LeanTLS has none. lean-zip brings five C files (577 lines: four in
 lean-zip, `io_ffi.c` in its `zipCommon` package) that the gzip path runs. Each primitive has a
 pure-Lean reference, and lean-zip's proofs are about those references; lean-zip itself calls the C
 trusted (and conformance-tested) to refine them, so it is part of what you trust here.
@@ -257,9 +262,10 @@ toolchain, which lean-zip does not build with yet.
 
 ## What's proved
 
-In the fourteen `LeanNginx/Spec*.lean` files: 669 theorems, restated as the 42 requirements (48
-theorems) of [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 761 are pinned by
-the axiom audit.
+In the twenty `LeanNginx/Spec*.lean` files: 882 theorems, restated as the 47 requirements (53
+theorems) of [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 935 are pinned by
+the axiom audit. Of the 179 RFC 9110/9112 MUSTs that apply to leannginx, 142 are proved, 31 are
+implemented but not proved, and 6 are not implemented ([docs/rfc-coverage.md](docs/rfc-coverage.md)).
 They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`),
 except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compiled checker that
 `bv_decide` uses. Below is the original overview; the requirements file has the full list, and
@@ -390,15 +396,18 @@ alias traversal), double-encoded requests against an `auth_basic` location and a
 next to `try_files`, index files in directories named `a?b` and `100%`, byte ranges, `Accept-Encoding` and `gzip_types`, the RFC 9110 date example,
 ETags, server names, variables, config lexing/parsing, `listen` and size/time arguments.
 
-**Not covered by specs:** `Main.lean` (sockets, file reads, enforcing timeouts, the file cache,
-`include` expansion; the decisions it acts on, including where each request on a connection
-starts and ends, the relay of an upstream body, the redirect loop, framing, keep-alive, the
-proxy's heads, the client address, the request's variables, the user files and the TLS
-certificate, are specified) and the TLS connection loop in `LeanTLS/Server.lean`. Still trusted:
-socket I/O (`Std.Async`, libuv, `c/reuseport.c`) and that the shell's loops do what the step
-functions say; the sweeper that enforces the deadlines; `readBinFile` reading each file whole;
-LeanTLS; lean-zip's C (577 lines); and the decisions the shell still makes itself: `absolutize`
-(relative `root`/`alias` against `-p`, and the default `html` root), the exact-name check on
+**Not covered by specs:** the IO effects in `Main.lean` and the TLS connection loop in
+`LeanTLS/Server.lean`. The connection code itself (`Shell.lean`: the connection loop, reading
+requests and bodies, answering, files, the proxy and the relay) is generic over its effects, and
+R43–R45 prove what it does over a model of them. Still trusted, as the smallest named primitives:
+that `Main`'s effects behave as the model's (`recv` returns the next bytes, a timeout, the
+peer's close or an error; `send` writes the bytes or fails; `close` closes, on TLS after LeanTLS's
+`close_notify`; `stat`/`statPath`, `openFile`/`read`, `readWhole`, `gzipFile` (lean-zip),
+`listDir` answer from the file system; `monoMs`/`nowSecs` are clocks; `connect` resolves and
+connects); socket I/O (`Std.Async`, libuv, `c/reuseport.c`: `lnginx_tcp_bind_reuseport` and
+`lnginx_tcp_abort`, contracts in the file); the sweeper that enforces the deadlines; LeanTLS
+(that `Conn.write` sends application-data records); lean-zip's C (577 lines); and the decisions
+the shell still makes itself: the `-p` prefix string (`absolutize` itself is proved, R46), the exact-name check on
 case-insensitive file systems (`statPath`, `exactNames`, `caselessDir`, a heuristic), the
 listeners built per address and port (`uniq`, which merges `ssl`), loading the TLS identities and
 their mapping to servers, the upstream's DNS lookup and address choice (IPv4 first), `listDir`,

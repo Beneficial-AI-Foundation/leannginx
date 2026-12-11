@@ -148,7 +148,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 |---|---|---|
 | `renderHead`, `renderField`, `cleanName`, `cleanValue` | HAS | `renderHead_lines`, `_names_safe`, `_values_safe`, `cleanName_tchar` (R18); `renderHead_status_line`, `renderField_shape`, `renderHead_no_ws_after_start` (R40c) |
 | `simpleWire`, `bodyless` | HAS | `simpleWire_bodyless`, `simpleWire_framed` (R19), `simpleWire_205` (R38) |
-| `fileResponse`, `rangeFor`, `rangeResponse`, `resolveRange` | HAS | `fileResponse_body_in_file`, `_partial`, `_content_headers`, `_status`, `_lastModified`, `rangeFor_get`, `rangeFor_head`, `rangeResponse_framed`, `resolveRange_in_file`, `_first_last_spec`, `_conform` (R19, R20, R37, R38) |
+| `fileResponse`, `rangeFor`, `rangeResponse`, `resolveRange` | HAS | `fileResponse_body_in_file`, `_partial`, `_content_headers`, `_status`, `_lastModified`, `rangeFor_get`, `rangeFor_head`, `rangeResponse_framed`, `resolveRange_in_file`, `_first_last_spec`, `_conform`, `resolveRange_other_unit` (R19, R20, R37, R38, R47) |
 | `fileAnswer`, `preconditions`, `Cond`, `FileAnswer` | HAS | `fileAnswer_rfc` (equal to RFC 9110 §13.2.2 step by step, `rfcFileAnswer`), `fileAnswer_304`, `_part_requires`, `_not_get`, `preconditions_none`, `vector_preconditions` (R21, R37) |
 | `etagMatches`, `ifMatchHolds`, `ifRangeHolds`, `strongMatch`, `weakMatch`, `opaqueTag`, `weakTag`, `tagList`, `etag` | HAS | `etagMatches_iff`, `ifMatchHolds_iff`, `ifRangeHolds_date`, `etag_injective`, `etag_chars` (R21, R37) |
 | `parseHttpDate`, `parseImfDate`, `parseRfc850Date`, `parseAsctimeDate`, `instantOf`, `instantAt`, `civilZ`, `zOfCivil`, `yoeOf`, `mpOf` | HAS | `parseHttpDate_httpDate` (round trip for every date 1970–9999), `zOfCivil_civilZ`, `vector_http_date_formats`, `rfc850Year_range` (R37) |
@@ -158,7 +158,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `gzipApplies`, `gzipMaxSize`, `mimeBase` | HAS | `gzipApplies_requires` (R22), `vector_gzip_types` |
 | `htmlEscape`, `autoindexHref`, `autoindexPage`, `autoindexRow`, `padTo`, `entryLe` | HAS | `htmlEscape_no_markup`, `autoindexHref_relative`, `_attr_safe`, `autoindexPage_shape` (R23) |
 | `mimeFor`, `extOf`, `builtinTypes` | HAS | `mimeFor_spec`, `extOf_lowercase`, `vector_mime` |
-| `httpDate`, `civil` | HAS | `httpDate_length`, `civil_ranges`, `vector_http_date`, `vector_http_date_end` |
+| `httpDate`, `civil` | HAS | `httpDate_imf` (R47: the IMF-fixdate grammar for every second 1970–9999), `httpDate_length`, `civil_ranges`, `vector_http_date`, `vector_http_date_end` |
 | `statusLine`, `reason` | HAS | `vector_status` (vector) |
 | `weakEtag` | TRANSITIVE | `filePlan_gzip` |
 | `errorPage`, `listingDate`, `pad2`, `dayNames`, `monthNames`, `crlf` | SKIP | page text and date formatting (lengths are framed by R19) |
@@ -209,7 +209,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `headTimeoutMs`, `clientHeaderTimeoutMs`, `clientBodyTimeoutMs`, `sendTimeoutMs` | HAS | R42b (the values; their enforcement by the sweeper is trusted) |
 | `clientOf`, `requestVars`, `userTable`, `usersFor`, `pickIdentityBy` | HAS | `clientOf_spec`, `requestVars_spec`, `serveRequest_vars`, `usersFor_userTable`, `pickIdentityBy_spec` (R42d, R39, R25, R16) |
 | `answerRequest`, `misdirected`, `certServer`, `SStep.mapFinal` | HAS | `answerRequest_locations` (R33), `answerRequest_misdirected`, `misdirected_tls`, `certServer_sni`, `certServer_none`, `certServer_port`, `misdirected_https_plain`, `answerRequest_plain`, `answerRequest_tls_same`, `sstep_mapFinal_run` (R38) |
-| `condFinal` | HAS | `condFinal_spec`, `preconditions_none` (R37) |
+| `condFinal` | HAS | `condFinal_spec`, `preconditions_none` (R37), `condFinal_proxy` (R47) |
 | `tooLargeCode`, `lineEnd` | HAS | `tooLargeCode_spec`, `lineEnd_spec` (R38), `frame_head_bounded` (R40b), `frame_reject_sent` (R30) |
 | `logEscape`, `logEscapeByte`, `accessLine`, `cycleLogLine` | HAS | `logEscape_safe`, `logEscape_no_lf`, `accessLine_one_line`, `cycleLogLine_safe` (R32) |
 | `cycleFinal`, `maxHops` | HAS | `serveLoop_exhausted` (R29) |
@@ -251,7 +251,27 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `interimWire` | HAS | `interimWire_spec` (R35), `vector_interim` |
 | `proxyLookup`, `expandWith`, `expandProxy`, `addXForwardedFor`, `httpVarField` | HAS | `vector_proxy_plan` (vectors only: what each variable expands to is not stated for all inputs) |
 
+## Shell.lean (the connection code, generic over its effects; specs over the model `ShellModel.lean`)
+
+| Function | Label | Theorems |
+|---|---|---|
+| `serveConn`, `connLoop`, `bodyStep`, `readStep`, `readBody`, `readChunked`, `closeConn` | HAS | `sat_serveConn_plain`, `sat_serveConn_tls`, `connTrace_end` (R43), `sat_connLoop` |
+| `handle`, `sendAnswer`, `runServe`, `accessLog` | HAS | `sat_handle`, `sat_sendAnswer`, `sat_runServe`, `sat_accessLog` (through R43: `Handled`) |
+| `sendSimple`, `sendFinalSimple`, `sendErrorPage`, `baseHeadersAt`, `baseHeadersNow`, `dateFor`, `sendB` | HAS | `sat_sendSimple_bytes`, `sat_sendSimple_ch`, `sat_sendErrorPage_ch` (R43: `HeadOk`) |
+| `sendFile`, `sendFileRange`, `skipFile`, `sendPieces` | HAS | `sendFileRange_bytes` (R44), `run_skipFile`, `run_sendPieces` |
+| `proxyRequest`, `proxyOn`, `askUpstream`, `readUpHead`, `readFinal`, `relayBody`, `relayLoop`, `sendRelayOut` | HAS | `sat_proxyRequest`, `sat_proxyOn` (R45), `sat_connect` |
+| `bytesOf`, `bigFuel`, `logTime` | SKIP | conversion, a constant, log formatting |
+
+`Prefix.lean`: `absolutize`, `absServer`, `absLocation`, `absSettings`, `resolveIn`, `isAbs` are
+HAS: `absolutize_effective`, `absolutize_text_faithful`, `resolveIn_spec`, `vector_hackme_config`
+(R46). The configuration text's location heads, `root`, `alias` and `auth_basic_user_file`:
+`elabConfig_text_faithful`, `elabLocation_text` (R46).
+
 ## Main.lean
+
+What is left in `Main.lean` is the effects (`ioOps`, `tcpLink`, `tlsLink`) that `Shell.lean` runs
+on; the rows below are from the audit before the shell was split off, and name where each
+decision lives.
 
 | Function | Label | Where the decision lives now |
 |---|---|---|
@@ -262,7 +282,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `sendSimple`, `sendFinalSimple`, `sendErrorPage` | EXTRACT | `simpleWire` (R19), `errorFinal` |
 | `accessLog`, `logTime` | EXTRACT | `accessLine`, `logEscape` (R32); `logTime` only formats the clock |
 | `pickIdentity` | EXTRACT | `pickIdentityBy` over the servers of `Config.atLocal` (the connection's address), certificate choice through `certServer` (R42d, R24, R38) |
-| `expandIncludes`, `globFiles`, `globMatch`, `loadConfig`, `absolutize`, `absSettings`, `resolveIn` | OK-IO | file reading and prefix resolution before `elabConfig` (R27/R28 are about the expanded tree) |
+| `expandIncludes`, `globFiles`, `globMatch`, `loadConfig` | OK-IO | file reading before `elabConfig` (R27/R28 are about the expanded tree); the prefix resolution moved to `Prefix.lean` (R46) |
 | `statPath`, `exactNames`, `caselessDir`, `runStep`, `runServe`, `listDir` | OK-IO | answer `stat` questions; exact names on case-insensitive file systems (Requirements, outside item 2) |
 | `serveConn` | EXTRACT | `Config.atLocal` of the local address (`getSockName`, R24) and `clientOf` of the peer (`getPeerName`, R42d); reading the socket addresses is trusted |
 | `recvW`, `sendW`, `sweeper`, `withWatch`, `connectUpstream`, `bindListen`, `acceptLoop`, `tcpLink`, `tlsLink`, `sendB`, `closeConn` | OK-IO | sockets, enforcing timeouts, TLS handshake, workers |

@@ -2455,7 +2455,7 @@ realms, user files, roots and alias its text shows (`vector_hackme_config`).
 Trusted: that the shell computes the prefix from `-p` and the working directory (`Main.main`,
 `absPath`), expands `include` (R27's file IO), and reads the user files.
 Source: nginx documentation, `location`, `root`, `alias`, `auth_basic_user_file`, command-line
-`-p`; CWE-284. primary-spec -/
+`-p`; CWE-284. -/
 theorem R46_config_paths (pfx : Bytes) :
     (∀ ds cfg w, elabConfig ds = .ok (cfg, w) →
       ∃ hd hb, httpDirs ds = [hd] ∧ hd.block = some hb ∧

@@ -1,7 +1,7 @@
 # What leannginx does not do yet (HTTP standard)
 
 <!-- rfc-counts -->
-RFC 9110 and RFC 9112 are the two documents that define HTTP/1.1. They contain 289 hard rules ("MUST" / "MUST NOT"). 179 of them apply to a web server and reverse proxy like leannginx; the rest are about browsers, caches or forward proxies. leannginx follows 173 of the 179 in full: 121 of them are backed by a proof, 52 are implemented and tested but not proved. This page lists the 6 it does not follow or follows only in part, and a few places where a proof covers less than the rule. None of them lets a visitor read a protected file. The full list, rule by rule, is in [rfc-coverage.md](rfc-coverage.md).
+RFC 9110 and RFC 9112 are the two documents that define HTTP/1.1. They contain 289 hard rules ("MUST" / "MUST NOT"). 179 of them apply to a web server and reverse proxy like leannginx; the rest are about browsers, caches or forward proxies. leannginx follows 173 of the 179 in full: 142 of them are backed by a proof, 31 are implemented and tested but not proved. This page lists the 6 it does not follow or follows only in part, and a few places where a proof covers less than the rule. None of them lets a visitor read a protected file. The full list, rule by rule, is in [rfc-coverage.md](rfc-coverage.md).
 <!-- /rfc-counts -->
 
 ## The proxy talks HTTP/1.0 to the backend
@@ -51,8 +51,10 @@ never makes such tags).
   refused. A proxy should leave these fields as the backend sent them.
 - `proxy_set_header Authorization …` replaces or removes the client's credentials on the way to
   the backend. A proxy should not change them.
+- `proxy_set_header Host …` replaces the `Host` the backend gets, so it no longer names the
+  `proxy_pass` address the request is sent to (R36 proves which value is sent).
 
-*RFC 9110 §5.3, §10.2.1, §11.6.1, §11.6.2, §12.5.5, §15.5.2*
+*RFC 9110 §5.3, §10.2.1, §11.6.1, §11.6.2, §12.5.5, §15.5.2; RFC 9112 §3.2*
 
 ## The reverse proxy behaves like nginx's, not like a forwarding proxy
 

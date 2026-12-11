@@ -77,8 +77,8 @@ Large areas not implemented: FastCGI/uwsgi/SCGI/gRPC, upstream load balancing, c
 
 | Status | RFC 9110 | RFC 9112 | Both |
 |---|---:|---:|---:|
-| proved | 83 | 38 | 121 (68%) |
-| implemented, not proved | 37 | 15 | 52 (29%) |
+| proved | 94 | 48 | 142 (79%) |
+| implemented, not proved | 26 | 5 | 31 (17%) |
 | not implemented (incl. partial) | 3 | 3 | 6 (3%) |
 <!-- /rfc-counts -->
 
