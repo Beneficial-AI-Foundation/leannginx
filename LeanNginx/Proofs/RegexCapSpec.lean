@@ -287,7 +287,7 @@ theorem btK_len {β : Type} (f : Caps → Nat → Bytes → List β)
   | [], _ :: _, h, _, _, _, _ => by simp at h
   | _ :: _, [], h, _, _, _, _ => by simp at h
   | .re t :: k, .re t' :: k', h, c, c', p, s => by
-    simp only [List.map_cons, List.cons.injEq, Item.shape, Shape.re.injEq] at h
+    simp only [List.map_cons, List.cons.injEq, Item.shape, CapShape.re.injEq] at h
     obtain ⟨rfl, hk⟩ := h
     simp only [btK, List.length_flatMap]
     have e1 : ∀ c0 : Caps, (t.parses c0 p s).map (fun e => (btK k f e.1 e.2.1 e.2.2).length) =
@@ -302,14 +302,14 @@ theorem btK_len {β : Type} (f : Caps → Nat → Bytes → List β)
   | .re _ :: _, .close _ _ :: _, h, _, _, _, _ => by simp [Item.shape] at h
   | .close _ _ :: _, .re _ :: _, h, _, _, _, _ => by simp [Item.shape] at h
   | .close i q :: k, .close i' q' :: k', h, c, c', p, s => by
-    simp only [List.map_cons, List.cons.injEq, Item.shape, Shape.close.injEq] at h
+    simp only [List.map_cons, List.cons.injEq, Item.shape, CapShape.close.injEq] at h
     simp only [btK]
     exact btK_len f hf k k' h.2 _ _ _ _
 
 /-! ## Threads against PCRE's order -/
 
 /-- What a thread contributes at position `p` with input `s` left, then `f`. -/
-def evK {β : Type} (f : Caps → Nat → Bytes → List β) (p : Nat) (s : Bytes) : Ev → List β
+def evK {β : Type} (f : Caps → Nat → Bytes → List β) (p : Nat) (s : Bytes) : CapTh → List β
   | .fin c => f c p s
   | .wait x st c =>
     match s with
@@ -364,7 +364,7 @@ theorem expT_spec {β : Type} : ∀ (t : TRe) (c : Caps) (p : Nat) (s : Bytes) (
       cases s with
       | nil => rfl
       | cons y s' =>
-        simp only [Ev.closeAt, evK]
+        simp only [CapTh.closeAt, evK]
         split
         · rw [btK_append]; rfl
         · rfl
@@ -375,7 +375,7 @@ theorem expT_spec {β : Type} : ∀ (t : TRe) (c : Caps) (p : Nat) (s : Bytes) (
     have hmore : ((a.parses c p s).flatMap (fun e =>
           if e.2.2.length < s.length then (TRe.star a g).parses e.1 e.2.1 e.2.2 else [e])).flatMap
           (fun e => f e.1 e.2.1 e.2.2) =
-        ((expT a c p).map (Ev.push (.re (.star a g)))).flatMap (evK f p s) := by
+        ((expT a c p).map (CapTh.push (.re (.star a g)))).flatMap (evK f p s) := by
       rw [List.flatMap_assoc]
       have : ∀ e : Caps × Nat × Bytes, (if e.2.2.length < s.length then (TRe.star a g).parses e.1 e.2.1 e.2.2
             else [e]).flatMap (fun e => f e.1 e.2.1 e.2.2) =
@@ -394,14 +394,14 @@ theorem expT_spec {β : Type} : ∀ (t : TRe) (c : Caps) (p : Nat) (s : Bytes) (
         cases s with
         | nil => rfl
         | cons y s' =>
-          simp only [Ev.push, evK]
+          simp only [CapTh.push, evK]
           split
           · rw [btK_append]
             refine btK_congr st _ _ _ _ _ (fun c q r hr => ?_)
             simp only [List.length_cons]
             rw [if_pos (by omega), btK_single_re]
           · rfl
-      | fin c' => simp [Ev.push, evK]
+      | fin c' => simp [CapTh.push, evK]
     cases g
     · simp only [Bool.false_eq_true, if_false, expT]
       rw [List.flatMap_cons, List.flatMap_cons, hmore]; rfl
@@ -435,9 +435,9 @@ def fullF (c : Caps) (_p : Nat) (s : Bytes) : List Caps :=
   | _ :: _ => []
 
 /-- The whole-input matches of the threads `es` at position `p` with `s` left, in order. -/
-def vmRes (es : List Ev) (p : Nat) (s : Bytes) : List Caps := es.flatMap (evK fullF p s)
+def vmRes (es : List CapTh) (p : Nat) (s : Bytes) : List Caps := es.flatMap (evK fullF p s)
 
-theorem vmRes_step (es : List Ev) (p : Nat) (b : UInt8) (s : Bytes) :
+theorem vmRes_step (es : List CapTh) (p : Nat) (b : UInt8) (s : Bytes) :
     vmRes es p (b :: s) = vmRes (es.flatMap (stepEv b p)) (p + 1) s := by
   simp only [vmRes, List.flatMap_assoc]
   refine flatMap_congr_fun _ _ _ (fun ev => ?_)
@@ -449,27 +449,27 @@ theorem vmRes_step (es : List Ev) (p : Nat) (b : UInt8) (s : Bytes) :
     · exact expS_spec fullF st c (p + 1) s
     · rfl
 
-theorem vmRes_end (es : List Ev) (p : Nat) : (vmRes es p []).head? = es.findSome? Ev.finCaps := by
+theorem vmRes_end (es : List CapTh) (p : Nat) : (vmRes es p []).head? = es.findSome? CapTh.finCaps := by
   induction es with
   | nil => rfl
   | cons e es ih =>
     cases e with
-    | fin c => simp [vmRes, evK, fullF, Ev.finCaps, List.findSome?_cons]
+    | fin c => simp [vmRes, evK, fullF, CapTh.finCaps, List.findSome?_cons]
     | wait x st c =>
-      simp only [vmRes, List.flatMap_cons, evK, List.nil_append] at ih ⊢; simp [ih, Ev.finCaps, List.findSome?_cons]
+      simp only [vmRes, List.flatMap_cons, evK, List.nil_append] at ih ⊢; simp [ih, CapTh.finCaps, List.findSome?_cons]
 
-theorem key_len (p : Nat) (s : Bytes) (e e' : Ev) (h : e.key = e'.key) :
+theorem key_len (p : Nat) (s : Bytes) (e e' : CapTh) (h : e.key = e'.key) :
     (evK fullF p s e).length = (evK fullF p s e').length := by
   cases e with
   | fin c =>
     cases e' with
     | fin c' => cases s <;> simp [evK, fullF]
-    | wait _ _ _ => simp [Ev.key] at h
+    | wait _ _ _ => simp [CapTh.key] at h
   | wait x st c =>
     cases e' with
-    | fin _ => simp [Ev.key] at h
+    | fin _ => simp [CapTh.key] at h
     | wait x' st' c' =>
-      simp only [Ev.key, Option.some.injEq, Prod.mk.injEq] at h
+      simp only [CapTh.key, Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, hst⟩ := h
       cases s with
       | nil => rfl
@@ -479,8 +479,8 @@ theorem key_len (p : Nat) (s : Bytes) (e e' : Ev) (h : e.key = e'.key) :
         · exact btK_len fullF (fun c c' q r => by cases r <;> rfl) st st' hst c c' (p + 1) s'
         · rfl
 
-theorem dedupeGo_head (p : Nat) (s : Bytes) : ∀ (es : List Ev) (seen : List (Option (CClass × List Shape))),
-    (∀ k ∈ seen, ∀ e : Ev, e.key = k → evK fullF p s e = []) →
+theorem dedupeGo_head (p : Nat) (s : Bytes) : ∀ (es : List CapTh) (seen : List (Option (CClass × List CapShape))),
+    (∀ k ∈ seen, ∀ e : CapTh, e.key = k → evK fullF p s e = []) →
     ((dedupeGo seen es).flatMap (evK fullF p s)).head? = (es.flatMap (evK fullF p s)).head?
   | [], _, _ => rfl
   | e :: es, seen, h => by
@@ -501,11 +501,11 @@ theorem dedupeGo_head (p : Nat) (s : Bytes) : ∀ (es : List Ev) (seen : List (O
           exact List.eq_nil_of_length_eq_zero this
         · exact h k hk e' he'
 
-theorem dedupe_head (p : Nat) (s : Bytes) (es : List Ev) :
+theorem dedupe_head (p : Nat) (s : Bytes) (es : List CapTh) :
     (vmRes (dedupe es) p s).head? = (vmRes es p s).head? :=
   dedupeGo_head p s es [] (fun k hk => by simp at hk)
 
-theorem vmRun_spec : ∀ (s : Bytes) (es : List Ev) (p : Nat), vmRun es p s = (vmRes es p s).head?
+theorem vmRun_spec : ∀ (s : Bytes) (es : List CapTh) (p : Nat), vmRun es p s = (vmRes es p s).head?
   | [], es, p => by rw [vmRes_end]; rfl
   | b :: s, es, p => by
     rw [vmRun, vmRun_spec s, dedupe_head, vmRes_step]
@@ -524,11 +524,11 @@ theorem altsT_parses : ∀ (ts : List TRe) (c : Caps) (p : Nat) (s : Bytes),
   | t :: ts, c, p, s => by
     simp only [altsT, TRe.parses, Bool.false_eq_true, if_false, List.flatMap_cons, altsT_parses ts]
 
-theorem nl_nat : ∀ n, n < 256 → CClass.mem ⟨false, [rng 10 10]⟩ n.toUInt8 = (n.toUInt8 == 10) := by
+theorem capNl_nat : ∀ n, n < 256 → CClass.mem ⟨false, [rng 10 10]⟩ n.toUInt8 = (n.toUInt8 == 10) := by
   decide +kernel
 
-theorem nl_mem (x : UInt8) : CClass.mem ⟨false, [rng 10 10]⟩ x = (x == 10) :=
-  u8_forall (P := fun x => CClass.mem ⟨false, [rng 10 10]⟩ x = (x == 10)) nl_nat x
+theorem capNl_mem (x : UInt8) : CClass.mem ⟨false, [rng 10 10]⟩ x = (x == 10) :=
+  u8_forall (P := fun x => CClass.mem ⟨false, [rng 10 10]⟩ x = (x == 10)) capNl_nat x
 
 theorem any_mem (x : UInt8) : CClass.mem { neg := true, ranges := [] } x = true := by
   simp [CClass.mem]
@@ -575,7 +575,7 @@ theorem end_full (dollar : Bool) (c : Caps) (q : Nat) (r : Bytes) :
     cases r with
     | nil => simp [fullF, parses_cls_nil]
     | cons x r =>
-      rw [parses_cls_cons, nl_mem]
+      rw [parses_cls_cons, capNl_mem]
       by_cases hx : x = 10
       · subst hx; cases r <;> simp [fullF]
       · have : (x == 10) = false := by simpa using hx

@@ -75,6 +75,10 @@ http {
     location ~ ^/admin\$ { return 200 "admin\n"; }
     location ~ ^/px/[[:digit:]]+\$ { return 200 "posix\n"; }
     location = /ru { return 200 "\$request_uri\n"; }
+    location ~ ^/capr/([a-z]+)/([0-9]+)\$ { return 200 "[\$2][\$1][\$3]\n"; }
+    location ~ ^/capt/(.*)\$ { try_files /files/\$1 =404; }
+    location ~ ^/capp/(.*)\$ { proxy_pass http://127.0.0.1:$UP/\$1; }
+    location ~ ^/capl/(a|ab)(c|bcd)(.*?)(d*)\$ { return 302 /x/\$1-\$2-\$3-\$4; }
     proxy_set_header X-Srv srv;
     location /hdr/ {
       proxy_pass http://127.0.0.1:$UP/;
@@ -412,8 +416,18 @@ check "https target on http 421" 421 "$(code --request-target "https://localhost
 check "SNI/Host mismatch 421"  421 "$(code --cacert "$TMP/ec.crt" -H 'Host: rsa.test' $T/files/hello.txt)"
 check "no SNI: default cert's server" "200 421" "$(code -k https://127.0.0.1:$TLSPORT/files/hello.txt) $(code -k -H 'Host: rsa.test' https://127.0.0.1:$TLSPORT/)"
 check "SNI/Host match 200"     "200 200" "$(code --cacert "$TMP/ec.crt" -H 'Host: LOCALHOST' $T/files/hello.txt) $(code --cacert "$TMP/rsa.crt" --resolve rsa.test:$TLSPORT:127.0.0.1 https://rsa.test:$TLSPORT/)"
-# keepalive_timeout 0: every response says Connection: close (a second server on the same port)
+# regex captures $1 … $9 (R68): return, try_files, proxy_pass; PCRE's priorities
+check "captures: return"          "[42][ab][]" "$(curl -s $B/capr/ab/42)"
+check "captures: try_files"       "hello from leannginx" "$(curl -s $B/capt/hello.txt)"
+check "captures: try_files miss"  404 "$(code $B/capt/nothere.txt)"
+check "captures: proxy_pass"      "from upstream" "$(curl -s $B/capp/u.txt)"
+check "captures: proxy_pass confined" 400 "$(code --path-as-is "$B/capp/..;/x")"
+check "captures: PCRE order in a redirect" "/x/a-bcd--" "$(curl -s -D - -o /dev/null "$B/capl/abcd" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{sub(/^http:\/\/[^\/]*/, "", $2); print $2}')"
+check "captures: a decoded CR is dropped from Location (one CR per head line)" "/x/a-c-X:1- 1" "$(curl -s -D - -o /dev/null "$B/capl/ac%0DX:1" | awk -F': ' '{n+=gsub(/\r/,"")} tolower($1)=="location"{sub(/^http:\/\/[^\/]*/, "", $2); l=$2} END{print l, (n==NR)}')"
+check "-t: captures accepted in a regex location" 0 "$(rejconf 'location ~ ^/a/(.*)$ { return 200 "$1"; }')"
+check "-t: captures refused where unsupported" "1 1 1 1 1 1" "$(rejconf 'location ~ ^/a/(.*)$ { alias /srv/; }') $(rejconf 'return 200 "${1}";') $(rejconf 'location /a/ { proxy_pass http://127.0.0.1:1/x/$1; }') $(rejconf 'location ~ ^/a/(.*)$ { proxy_set_header X-A $1; proxy_pass http://127.0.0.1:1; }') $(rejconf 'location ~ ^/a/(b)++$ { return 200 "$1"; }') $(rejconf 'location ~ ^/(a)/ { proxy_pass http://h$1/x; }')"
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+# keepalive_timeout 0: every response says Connection: close (a second server on the same port)
 printf 'http { keepalive_timeout 0; access_log off; server { listen 127.0.0.1:%s; return 200 "ka\\n"; } }\n' $PORT > "$TMP/ka0.conf"
 "$BIN" -c "$TMP/ka0.conf" 2>/dev/null & SRV=$!
 i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
@@ -451,7 +465,7 @@ fi
 # re-review fixes: unknown variables, absolute index, userinfo and mixed ssl refused at -t;
 # $arg_/$http_/$cookie_, a variable after a written host, server_name "", empty absolute path,
 # HEAD with Range, If-Range dates, alias continued by the URI
-check "-t: unknown variables refused" "1 1 1 1 1" "$(rejconf 'return 200 "cap=$1";') $(rejconf 'return 200 "[$foo]";') $(rejconf 'location /a/ { alias /srv/$host/; }') $(rejconf 'error_page 404 /e/$uri;') $(rejconf 'add_header X-U $uri;')"
+check "-t: unknown variables refused" "1 1 1 1 1" "$(rejconf 'return 200 "cap=$0";') $(rejconf 'return 200 "[$foo]";') $(rejconf 'location /a/ { alias /srv/$host/; }') $(rejconf 'error_page 404 /e/$uri;') $(rejconf 'add_header X-U $uri;')"
 check "-t: absolute index only last" "1 0" "$(rejconf 'index /index.html a.html;') $(rejconf 'index a.html /index.html;')"
 check "-t: redirect userinfo/host refused" "1 1 1 1 0" "$(rejconf 'return 302 https://example.com@evil.com/;') $(rejconf 'return 302 https://$args/;') $(rejconf 'return 302 http://:80/;') $(rejconf 'return 302 https://example.com$args;') $(rejconf 'return 301 https://$host$request_uri;')"
 check "-t: mixed ssl on one port refused" 1 "$(printf 'http{server{listen 127.0.0.1:%d ssl; ssl_certificate %s; ssl_certificate_key %s;} server{listen 127.0.0.1:%d;}}\n' "$PORT" "$TMP/ec.crt" "$TMP/ec.key" "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?)"

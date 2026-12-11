@@ -565,7 +565,8 @@ theorem elabLocation_ok (d : Directive) (l : Location) (h : elabLocation d = .ok
       rw [ebind_ok] at h
       obtain ⟨l1, hl1, h⟩ := h
       refine ⟨body, hb, kind, uri, hh, ?_⟩
-      split at h <;> (try split at h) <;> simp_all [ethrow_ok, ebind_ok, epure_ok, emap_ok]
+      split at h <;> (try split at h) <;> (try split at h) <;> (try split at h) <;>
+        simp_all [ethrow_ok, ebind_ok, epure_ok, emap_ok]
     · simp [ethrow_ok, ebind_ok, emap_ok] at h
   · simp [ethrow_ok, ebind_ok, emap_ok] at h
 
@@ -835,8 +836,9 @@ theorem locOwn_ret (r : Bool) (k : Known) (d : Directive) (l l' : Location)
     cases k <;> simp [locOwn, notAllowed, ebind_ok, emap_ok, epure_ok, setOnce_ok, ethrow_ok,
       -Bool.exists_bool] at hk ⊢
     all_goals (repeat' constructor) <;> intros <;> subst_vars <;> try rfl
-    all_goals (rename_i hh; split at hh <;> simp [ethrow_ok, ebind_ok, epure_ok, emap_ok, setOnce_ok] at hh)
-    all_goals (obtain ⟨_, _, hh⟩ := hh; subst hh; rfl)
+    all_goals (rename_i hh; split at hh <;> (try split at hh) <;>
+      (try simp [ethrow_ok, ebind_ok, epure_ok, emap_ok, setOnce_ok] at hh))
+    all_goals (try (obtain ⟨_, _, hh⟩ := hh; subst hh; rfl))
 
 theorem locStep_ret (r : Bool) (l : Location) (d : Directive) (l' : Location)
     (h : locStep r l d = .ok l') :

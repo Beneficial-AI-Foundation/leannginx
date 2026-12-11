@@ -361,10 +361,12 @@ theorem normalizeDecoded_root_dir (d : Bytes) (np : NPath) (h : normalizeDecoded
 /-! ## `try_files $uri $uri/ …` -/
 
 theorem expand_uri (v : Vars) : expand v b!"$uri" = v.uri := by
-  simp [expand, expandAux, takeVarName, isVarChar, isAlpha, isUpper, isLowerA, isDigit, Vars.lookup]
+  simp [expand, expandAux, takeVarName, takeVarChars, isCapName, isVarChar, isAlpha, isUpper, isLowerA,
+    isDigit, Vars.lookup]
 
 theorem expand_uri_slash (v : Vars) : expand v b!"$uri/" = v.uri ++ [47] := by
-  simp [expand, expandAux, takeVarName, isVarChar, isAlpha, isUpper, isLowerA, isDigit, Vars.lookup]
+  simp [expand, expandAux, takeVarName, takeVarChars, isCapName, isVarChar, isAlpha, isUpper, isLowerA,
+    isDigit, Vars.lookup]
 
 theorem serveDir_ne_file (eff : Settings) (np : NPath) (base : Bytes) (segs : List Bytes)
     (o : Bytes → Option Kind) :

@@ -327,9 +327,9 @@ def ServeCtx.loc (c : ServeCtx) (np : NPath) : Location :=
 
 def ServeCtx.eff (c : ServeCtx) (np : NPath) : Settings := effective c.h c.sv (c.loc np)
 
-/-- The variables of one hop. -/
+/-- The variables of one hop (with the regex captures of the hop's location, `locCaps`). -/
 def ServeCtx.vars (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes) : Vars :=
-  { c.v0 with uri := np.uri, args := query.getD [], method }
+  { c.v0 with uri := np.uri, args := query.getD [], method, caps := locCaps (c.loc np) np.uri }
 
 /-- The routing program of one hop: `routeAuth` on the hop's path, with the hop's method and
 query and the request's own credentials. -/

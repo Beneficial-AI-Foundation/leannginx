@@ -11,20 +11,20 @@ namespace LeanNginx.Proofs
 open LeanNginx
 
 /-- Every term pushed in a stack of shapes has its keys in `L`. -/
-def stackOK (L : List (CClass × List Shape)) : List Shape → Prop
+def stackOK (L : List (CClass × List CapShape)) : List CapShape → Prop
   | [] => True
   | .re t :: k => (∀ y ∈ leafConts t k, y ∈ L) ∧ stackOK L k
   | .close _ :: k => stackOK L k
 
-theorem expT_keys : ∀ (t : TRe) (c : Caps) (p : Nat) (k : List Shape) (x : CClass) (st : List Item)
-    (c' : Caps), Ev.wait x st c' ∈ expT t c p → (x, st.map Item.shape ++ k) ∈ leafConts t k := by
+theorem expT_keys : ∀ (t : TRe) (c : Caps) (p : Nat) (k : List CapShape) (x : CClass) (st : List Item)
+    (c' : Caps), CapTh.wait x st c' ∈ expT t c p → (x, st.map Item.shape ++ k) ∈ leafConts t k := by
   intro t
   induction t with
   | none => intro c p k x st c' h; simp [expT] at h
   | eps => intro c p k x st c' h; simp [expT] at h
   | cls y =>
     intro c p k x st c' h
-    simp only [expT, List.mem_singleton, Ev.wait.injEq] at h
+    simp only [expT, List.mem_singleton, CapTh.wait.injEq] at h
     obtain ⟨rfl, rfl, rfl⟩ := h
     simp [leafConts]
   | seq a b iha ihb =>
@@ -34,7 +34,7 @@ theorem expT_keys : ∀ (t : TRe) (c : Caps) (p : Nat) (k : List Shape) (x : CCl
     simp only [leafConts, List.mem_append]
     cases ev with
     | wait x0 st0 c0 =>
-      simp only [List.mem_singleton, Ev.wait.injEq] at h
+      simp only [List.mem_singleton, CapTh.wait.injEq] at h
       obtain ⟨rfl, rfl, rfl⟩ := h
       left
       have := iha c p (.re b :: k) x st0 c' hev
@@ -55,7 +55,7 @@ theorem expT_keys : ∀ (t : TRe) (c : Caps) (p : Nat) (k : List Shape) (x : CCl
   | star a g iha =>
     intro c p k x st c' h
     simp only [leafConts]
-    have hm : Ev.wait x st c' ∈ (expT a c p).map (Ev.push (.re (.star a g))) := by
+    have hm : CapTh.wait x st c' ∈ (expT a c p).map (CapTh.push (.re (.star a g))) := by
       cases g
       · simp only [expT, Bool.false_eq_true, if_false, List.mem_cons] at h
         rcases h with h | h
@@ -69,11 +69,11 @@ theorem expT_keys : ∀ (t : TRe) (c : Caps) (p : Nat) (k : List Shape) (x : CCl
     obtain ⟨ev, hev, he⟩ := hm
     cases ev with
     | wait x0 st0 c0 =>
-      simp only [Ev.push, Ev.wait.injEq] at he
+      simp only [CapTh.push, CapTh.wait.injEq] at he
       obtain ⟨rfl, rfl, rfl⟩ := he
       have := iha c p (.re (.star a g) :: k) x0 st0 c0 hev
       simpa [List.map_append, List.append_assoc, Item.shape] using this
-    | fin c0 => simp [Ev.push] at he
+    | fin c0 => simp [CapTh.push] at he
   | group i a iha =>
     intro c p k x st c' h
     simp only [leafConts]
@@ -81,13 +81,13 @@ theorem expT_keys : ∀ (t : TRe) (c : Caps) (p : Nat) (k : List Shape) (x : CCl
     obtain ⟨ev, hev, he⟩ := h
     cases ev with
     | wait x0 st0 c0 =>
-      simp only [Ev.closeAt, Ev.wait.injEq] at he
+      simp only [CapTh.closeAt, CapTh.wait.injEq] at he
       obtain ⟨rfl, rfl, rfl⟩ := he
       have := iha c p (.close i :: k) x0 st0 c0 hev
       simpa [List.map_append, List.append_assoc, Item.shape] using this
-    | fin c0 => simp [Ev.closeAt] at he
+    | fin c0 => simp [CapTh.closeAt] at he
 
-theorem leafConts_ok (L : List (CClass × List Shape)) : ∀ (t : TRe) (k : List Shape),
+theorem leafConts_ok (L : List (CClass × List CapShape)) : ∀ (t : TRe) (k : List CapShape),
     (∀ y ∈ leafConts t k, y ∈ L) → stackOK L k → ∀ x sh, (x, sh) ∈ leafConts t k → stackOK L sh := by
   intro t
   induction t with
@@ -120,10 +120,10 @@ theorem leafConts_ok (L : List (CClass × List Shape)) : ∀ (t : TRe) (k : List
     exact iha (.close i :: k) hsub hk x sh h
 
 /-- The threads `L` allows: every waiting thread's key is in `L`, its stack `stackOK`. -/
-def Good (L : List (CClass × List Shape)) (es : List Ev) : Prop :=
-  ∀ x st c, Ev.wait x st c ∈ es → (x, st.map Item.shape) ∈ L ∧ stackOK L (st.map Item.shape)
+def Good (L : List (CClass × List CapShape)) (es : List CapTh) : Prop :=
+  ∀ x st c, CapTh.wait x st c ∈ es → (x, st.map Item.shape) ∈ L ∧ stackOK L (st.map Item.shape)
 
-theorem expS_good (L : List (CClass × List Shape)) : ∀ (st : List Item) (c : Caps) (p : Nat),
+theorem expS_good (L : List (CClass × List CapShape)) : ∀ (st : List Item) (c : Caps) (p : Nat),
     stackOK L (st.map Item.shape) → Good L (expS st c p)
   | [], c, p, _ => by intro x st c' h; simp [expS] at h
   | .re t :: k, c, p, hok => by
@@ -133,7 +133,7 @@ theorem expS_good (L : List (CClass × List Shape)) : ∀ (st : List Item) (c : 
     obtain ⟨ev, hev, h⟩ := h
     cases ev with
     | wait x0 st0 c0 =>
-      simp only [List.mem_singleton, Ev.wait.injEq] at h
+      simp only [List.mem_singleton, CapTh.wait.injEq] at h
       obtain ⟨rfl, rfl, rfl⟩ := h
       have hm := expT_keys t c p (k.map Item.shape) x st0 c' hev
       rw [List.map_append]
@@ -144,7 +144,7 @@ theorem expS_good (L : List (CClass × List Shape)) : ∀ (st : List Item) (c : 
     simp only [expS]
     exact expS_good L k _ p hok
 
-theorem step_good (L : List (CClass × List Shape)) (es : List Ev) (b : UInt8) (p : Nat) (h : Good L es) :
+theorem step_good (L : List (CClass × List CapShape)) (es : List CapTh) (b : UInt8) (p : Nat) (h : Good L es) :
     Good L (es.flatMap (stepEv b p)) := by
   intro x st c hm
   simp only [List.mem_flatMap] at hm
@@ -157,7 +157,7 @@ theorem step_good (L : List (CClass × List Shape)) (es : List Ev) (b : UInt8) (
     · exact expS_good L st0 c0 (p + 1) (h x0 st0 c0 hev).2 x st c hm
     · simp at hm
 
-theorem dedupeGo_sub : ∀ (seen : List (Option (CClass × List Shape))) (es : List Ev) (e : Ev),
+theorem dedupeGo_sub : ∀ (seen : List (Option (CClass × List CapShape))) (es : List CapTh) (e : CapTh),
     e ∈ dedupeGo seen es → e ∈ es
   | _, [], e, h => by simp [dedupeGo] at h
   | seen, x :: es, e, h => by
@@ -168,8 +168,8 @@ theorem dedupeGo_sub : ∀ (seen : List (Option (CClass × List Shape))) (es : L
       · exact List.mem_cons_self
       · exact List.mem_cons_of_mem _ (dedupeGo_sub _ es e h)
 
-theorem dedupeGo_nodup : ∀ (seen : List (Option (CClass × List Shape))) (es : List Ev),
-    ((dedupeGo seen es).map Ev.key).Nodup ∧ ∀ e ∈ dedupeGo seen es, e.key ∉ seen
+theorem dedupeGo_nodup : ∀ (seen : List (Option (CClass × List CapShape))) (es : List CapTh),
+    ((dedupeGo seen es).map CapTh.key).Nodup ∧ ∀ e ∈ dedupeGo seen es, e.key ∉ seen
   | _, [] => by simp [dedupeGo]
   | seen, x :: es => by
     simp only [dedupeGo]
@@ -187,7 +187,7 @@ theorem dedupeGo_nodup : ∀ (seen : List (Option (CClass × List Shape))) (es :
         · exact hx
         · exact fun hm => h2 e he (List.mem_cons_of_mem _ hm)
 
-theorem dedupe_good (L : List (CClass × List Shape)) (es : List Ev) (h : Good L es) : Good L (dedupe es) :=
+theorem dedupe_good (L : List (CClass × List CapShape)) (es : List CapTh) (h : Good L es) : Good L (dedupe es) :=
   fun x st c hm => h x st c (dedupeGo_sub [] es _ hm)
 
 theorem nodup_length_le {α : Type} [DecidableEq α] : ∀ (l m : List α), l.Nodup → (∀ x ∈ l, x ∈ m) →
@@ -204,20 +204,20 @@ theorem nodup_length_le {α : Type} [DecidableEq α] : ∀ (l m : List α), l.No
     simp only [List.length_cons]
     omega
 
-theorem dedupe_length (L : List (CClass × List Shape)) (es : List Ev) (h : Good L es) :
+theorem dedupe_length (L : List (CClass × List CapShape)) (es : List CapTh) (h : Good L es) :
     (dedupe es).length ≤ L.length + 1 := by
   have hn := (dedupeGo_nodup [] es).1
-  have := nodup_length_le ((dedupe es).map Ev.key) (none :: L.map some) hn (fun k hk => by
+  have := nodup_length_le ((dedupe es).map CapTh.key) (none :: L.map some) hn (fun k hk => by
     obtain ⟨e, he, rfl⟩ := List.mem_map.mp hk
     cases e with
-    | fin c => simp [Ev.key]
+    | fin c => simp [CapTh.key]
     | wait x st c =>
       have := (dedupe_good L es h x st c he).1
-      simp only [Ev.key, List.mem_cons, reduceCtorEq, List.mem_map, Option.some.injEq, false_or]
+      simp only [CapTh.key, List.mem_cons, reduceCtorEq, List.mem_map, Option.some.injEq, false_or]
       exact ⟨_, this, rfl⟩)
   simpa using this
 
-theorem vmTrace_good (L : List (CClass × List Shape)) : ∀ (s : Bytes) (es : List Ev) (p : Nat),
+theorem vmTrace_good (L : List (CClass × List CapShape)) : ∀ (s : Bytes) (es : List CapTh) (p : Nat),
     Good L es → Good L (vmTrace es p s) ∧ ∃ es0, vmTrace es p s = es ∨ vmTrace es p s = dedupe es0 ∧ Good L es0
   | [], es, p, h => ⟨h, es, Or.inl rfl⟩
   | b :: s, es, p, h => by
@@ -244,8 +244,8 @@ theorem capState_length (P : CapProg) (u : Bytes) :
 
 /-- **The thread keys never repeat**, and every waiting thread's key is one of `leafConts`. -/
 theorem capState_keys (P : CapProg) (u : Bytes) :
-    ((capState P u).map Ev.key).Nodup ∧
-      ∀ x st c, Ev.wait x st c ∈ capState P u → (x, st.map Item.shape) ∈ leafConts P.prog [] := by
+    ((capState P u).map CapTh.key).Nodup ∧
+      ∀ x st c, CapTh.wait x st c ∈ capState P u → (x, st.map Item.shape) ∈ leafConts P.prog [] := by
   let L := leafConts P.prog []
   have h0 : Good L (expS [.re P.prog] (capsInit P) 0) :=
     expS_good L _ _ _ ⟨fun y hy => by simpa using hy, trivial⟩
@@ -258,7 +258,7 @@ theorem capState_keys (P : CapProg) (u : Bytes) :
 
 /-- The machine reads the input once, byte by byte: its answer on `u ++ v` is the run on `v` from
 the threads it holds after `u` (`capState`). -/
-theorem vmRun_trace : ∀ (u v : Bytes) (es : List Ev) (p : Nat),
+theorem vmRun_trace : ∀ (u v : Bytes) (es : List CapTh) (p : Nat),
     vmRun es p (u ++ v) = vmRun (vmTrace es p u) (p + u.length) v
   | [], v, es, p => by simp [vmTrace]
   | b :: u, v, es, p => by

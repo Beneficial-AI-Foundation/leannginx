@@ -18,7 +18,7 @@ file computes them without backtracking.
   positions from left to right, top-level alternatives in order (`^` ones only at the start),
   ways in backtracking order, an end anchor `$` checked at the end. nginx takes the first. This
   is the specification; it backtracks and is never run.
-* `capMatch` runs a list of threads (`Ev`) in priority order over the input, one byte at a
+* `capMatch` runs a list of threads (`CapTh`) in priority order over the input, one byte at a
   time. A thread is a byte class it waits for and the stack of what is left to match after it
   (`Item`). Before each byte, a thread whose key (its class and the shape of its stack) an
   earlier thread already has is dropped: both would match the same rest of the input, and the
@@ -292,34 +292,34 @@ inductive Item where
   deriving Repr, Inhabited
 
 /-- An item without its position: what decides how the rest of the input can match. -/
-inductive Shape where
+inductive CapShape where
   | re (t : TRe)
   | close (i : Nat)
   deriving Repr, DecidableEq, Inhabited
 
-def Item.shape : Item → Shape
+def Item.shape : Item → CapShape
   | .re t => .re t
   | .close i _ => .close i
 
 /-- A thread waiting for a byte of class `x` with stack `st`, or a finished match. -/
-inductive Ev where
+inductive CapTh where
   | wait (x : CClass) (st : List Item) (c : Caps)
   | fin (c : Caps)
   deriving Repr, Inhabited
 
 /-- A thread with `it` pushed under its stack. -/
-def Ev.push (it : Item) : Ev → Ev
+def CapTh.push (it : Item) : CapTh → CapTh
   | .wait x st c => .wait x (st ++ [it]) c
   | .fin c => .fin c
 
 /-- A thread of the body of group `i` opened at `p`: the group closes after it. -/
-def Ev.closeAt (i p : Nat) : Ev → Ev
+def CapTh.closeAt (i p : Nat) : CapTh → CapTh
   | .wait x st c => .wait x (st ++ [.close i p]) c
   | .fin c => .fin (capPut c i p p)
 
 /-- The threads of `t` at position `p` up to their next byte, in priority order (`fin`: `t` is
 done without reading a byte). -/
-def expT : TRe → Caps → Nat → List Ev
+def expT : TRe → Caps → Nat → List CapTh
   | .none, _, _ => []
   | .eps, c, _ => [.fin c]
   | .cls x, c, _ => [.wait x [] c]
@@ -328,12 +328,12 @@ def expT : TRe → Caps → Nat → List Ev
       | .fin c' => expT b c' p
   | .alt a b sw, c, p => if sw then expT b c p ++ expT a c p else expT a c p ++ expT b c p
   | .star a g, c, p =>
-    let it := (expT a c p).map (Ev.push (.re (.star a g)))
+    let it := (expT a c p).map (CapTh.push (.re (.star a g)))
     if g then it ++ [.fin c] else .fin c :: it
-  | .group i a, c, p => (expT a c p).map (Ev.closeAt i p)
+  | .group i a, c, p => (expT a c p).map (CapTh.closeAt i p)
 
 /-- The threads of a stack at position `p`. -/
-def expS : List Item → Caps → Nat → List Ev
+def expS : List Item → Caps → Nat → List CapTh
   | [], c, _ => [.fin c]
   | .re t :: k, c, p => (expT t c p).flatMap fun
       | .wait x st c' => [.wait x (st ++ k) c']
@@ -341,28 +341,28 @@ def expS : List Item → Caps → Nat → List Ev
   | .close i q :: k, c, p => expS k (capPut c i q p) p
 
 /-- A thread's key: two threads with the same key match the same rest of the input. -/
-def Ev.key : Ev → Option (CClass × List Shape)
+def CapTh.key : CapTh → Option (CClass × List CapShape)
   | .wait x st _ => some (x, st.map Item.shape)
   | .fin _ => none
 
 /-- Keep the first thread of each key. -/
-def dedupeGo : List (Option (CClass × List Shape)) → List Ev → List Ev
+def dedupeGo : List (Option (CClass × List CapShape)) → List CapTh → List CapTh
   | _, [] => []
   | seen, e :: es => if e.key ∈ seen then dedupeGo seen es else e :: dedupeGo (e.key :: seen) es
 
-def dedupe (es : List Ev) : List Ev := dedupeGo [] es
+def dedupe (es : List CapTh) : List CapTh := dedupeGo [] es
 
 /-- One byte `b` at position `p`: the threads waiting for it go on, the rest end. -/
-def stepEv (b : UInt8) (p : Nat) : Ev → List Ev
+def stepEv (b : UInt8) (p : Nat) : CapTh → List CapTh
   | .wait x st c => if x.mem b then expS st c (p + 1) else []
   | .fin _ => []
 
-def Ev.finCaps : Ev → Option Caps
+def CapTh.finCaps : CapTh → Option Caps
   | .fin c => some c
   | .wait _ _ _ => none
 
-def vmRun : List Ev → Nat → Bytes → Option Caps
-  | es, _, [] => es.findSome? Ev.finCaps
+def vmRun : List CapTh → Nat → Bytes → Option Caps
+  | es, _, [] => es.findSome? CapTh.finCaps
   | es, p, b :: s => vmRun (dedupe (es.flatMap (stepEv b p))) (p + 1) s
 
 /-- The captures of the first match of `P` in `w` (`none`: no match), without backtracking. -/
@@ -378,17 +378,17 @@ def capTexts (w : Bytes) (c : Caps) : List Bytes :=
 /-! ## The finitely many thread keys (for the specs) -/
 
 /-- The threads after reading all of `s` from position `p` (what `vmRun` holds at its end). -/
-def vmTrace : List Ev → Nat → Bytes → List Ev
+def vmTrace : List CapTh → Nat → Bytes → List CapTh
   | es, _, [] => es
   | es, p, b :: s => vmTrace (dedupe (es.flatMap (stepEv b p))) (p + 1) s
 
 /-- The threads `capMatch P` holds after reading `u`. -/
-def capState (P : CapProg) (u : Bytes) : List Ev :=
+def capState (P : CapProg) (u : Bytes) : List CapTh :=
   vmTrace (dedupe (expS [.re P.prog] (capsInit P) 0)) 0 u
 
 /-- The keys a thread can have: one per byte class of the term, with the stack that follows it
 there. -/
-def leafConts : TRe → List Shape → List (CClass × List Shape)
+def leafConts : TRe → List CapShape → List (CClass × List CapShape)
   | .none, _ => []
   | .eps, _ => []
   | .cls x, k => [(x, k)]

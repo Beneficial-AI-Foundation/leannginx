@@ -43,7 +43,8 @@
   `Proofs/RegexStates.lean`), `SpecShell.lean`/`SpecShellProxy.lean`/`SpecShellConn.lean` (the
   shell's own code over the model `ShellModel.lean`: whole connections, the proxy, file bytes;
   R43–R45), `SpecShellLimit.lean` (the limiter's I/O over the model: waits, places given back,
-  the limiter's clock; R67), `SpecConfigText.lean` (location heads, `root`, `alias`, user file, `-p` prefix; the
+  the limiter's clock; R67), `SpecCapture.lean` (regex captures `$1`…`$9`: PCRE's first match,
+  the thread bound, where captures may be used; R68), `SpecConfigText.lean` (location heads, `root`, `alias`, user file, `-p` prefix; the
   deployed hackme.click configuration; R46), `SpecAccessExact.lean` (exact witnesses for R12, R14,
   R29, R32), `SpecRfc2.lean` (IMF-fixdate grammar, Range units, proxied preconditions; R47), `SpecRfc3.lean`
   (non-interference of fields the server does not read, forwarded conditionals, upstream status
@@ -98,8 +99,8 @@
   the new binary (exit 137, stale code signature).
 
 ## Specs, not tests
-- `LeanNginx/Requirements.lean` is the contract: 65 requirements (R1–R64 and R67, R40 as R40a–R40d and
-  R42 as R42a–R42d: 71 theorems; keep the numbers
+- `LeanNginx/Requirements.lean` is the contract: 66 requirements (R1–R64, R67 and R68, R40 as R40a–R40d and
+  R42 as R42a–R42d: 72 theorems; keep the numbers
   stable, strengthen in place, add new ones at the end), each a plain sentence with its source
   (RFC section, nginx docs, CWE) and a Lean statement written out in full (no `Spec.` names in it;
   terms go in the module doc's vocabulary), proved by citing theorems of the `Spec*.lean` files.
@@ -109,8 +110,8 @@
 - No runtime unit tests. The `Spec*.lean` files are the test suite; sections name the nginx
   feature and the nginx-tests script it corresponds to.
 - New or changed behaviour gets a spec (docstring saying what it guarantees). Then run
-  `./audit.sh`: it regenerates `LeanNginx/Audit.lean` (requirements and specs; 1015 theorems as of
-  2026-12-11) and fails on any axiom other than `propext`, `Classical.choice`, `Quot.sound`.
+  `./audit.sh`: it regenerates `LeanNginx/Audit.lean` (requirements and specs; 1138 theorems as of
+  2026-12-12) and fails on any axiom other than `propext`, `Classical.choice`, `Quot.sound`.
 - `docs/function-audit.md` records the per-function coverage audit (HAS / TRANSITIVE / WORTH /
   SKIP); update its tables when a function gains or loses a spec.
 - Decisions that pick a status, a header, a body length or a path belong in the pure layer with a
@@ -126,6 +127,12 @@
   syntax must compile to the existing `Re` constructors, or extend `Re` and the proof.
   `Proofs/RegexStates.lean` proves the matcher holds one of `r.derivStates` (R6); it depends on
   `mkAlt` flattening, sorting and de-duplicating alternations, so keep that normal form.
+  Captures (`$1`…`$9`, R68): `RegexCap.lean` parses the pattern a second time into `TRe` (groups,
+  alternation and greedy/lazy flags; `parseT_erase` proves it erases to the plain parser's `Re`, so
+  keep the two parsers in step) and runs a thread machine (`capMatch`, no backtracking) proved equal
+  to `pcreFirst`, PCRE's backtracking order (`Proofs/RegexCap{Spec,Parse,Bound}.lean`). `locCaps`
+  fills `Vars.caps` per hop; `$n` is read only through `Vars.lookup`; a `proxy_pass` capture
+  template is `Upstream.capTail`, expanded inside `route`'s proxy branch (R17/R53 unchanged).
 - `elabConfig`'s warnings are `configWarnings ds ++ shadowWarnings`: `nginx -t` warns about a
   regex location that can take URIs from a plain prefix location without its `auth_basic` or
   `allow`/`deny` (R15). Location choice is proved equal to `nginxSelect` (R4); change both or
@@ -133,4 +140,4 @@
 - The audit allows lean-zip's `bv_decide` axioms only for `gzip_roundtrip` (`BV_DECIDE_OK` in
   `scripts/gen_audit.py`).
 - `Except` gets `DecidableEq` via `deriving instance` at the top of `Spec.lean`.
-- `scripts/smoke.sh` has 254 checks; behaviour fixes get a live check or a `-t` refusal check.
+- `scripts/smoke.sh` has 272 checks; behaviour fixes get a live check or a `-t` refusal check.
