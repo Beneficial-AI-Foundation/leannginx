@@ -384,4 +384,19 @@ else
   echo "skip IPv6 checks (no ::1 here)"
 fi
 
+# R24: a server is reached only through the address it listens on; R33: no scheme-relative Location
+check "-t: \$server_name redirect needs a name" 1 "$(rejconf 'return 301 https://$server_name$request_uri;')"
+check "-t: listen host name refused" 1 "$(printf 'http{server{listen admin.internal:%d;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?)"
+if python3 -c "import socket; socket.socket().bind(('127.0.0.2', 0))" 2>/dev/null; then
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+printf 'http { access_log off; server { listen 127.0.0.1:%s; server_name pub; location / { return 200 "pub\\n"; } location /evil.com/ { return 302 $request_uri; } } server { listen 127.0.0.2:%s; server_name admin.internal; return 200 "admin\\n"; } }\n' $PORT $PORT > "$TMP/la.conf"
+"$BIN" -c "$TMP/la.conf" 2>/dev/null & SRV=$!
+i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
+check "listen address: other vhost unreachable" "pub" "$(curl -s -H 'Host: admin.internal' $B/)"
+check "//evil.com redirect stays here" "/evil.com/" "$(curl -s --path-as-is -D - -o /dev/null "$B//evil.com/" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
+check "listen address: own vhost" "admin" "$(curl -s -H 'Host: pub' http://127.0.0.2:$PORT/)"
+else
+  echo "skip listen-address checks (127.0.0.2 is not a local address here)"
+fi
+
 [ $fail = 0 ] && echo "all smoke checks passed" || { echo "some smoke checks FAILED"; exit 1; }
