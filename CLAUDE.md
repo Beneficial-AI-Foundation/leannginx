@@ -34,7 +34,9 @@
   RFC 9110 §13.2.2 order, HTTP dates, 421, 205, 414), `SpecReqLine.lean` (request lines refused
   at once, 405 or 501 by method), `SpecConn.lean` (the connection loop, the proxy relay and the
   shell's inputs, R42), `SpecVhost.lean` (local address, nginx's server order, `Location`,
-  `parseVersion`), `SpecRouting.lean` (location choice equal to nginx's documented algorithm,
+  `parseVersion`), `SpecFeat.lean` (ranges and multipart answers, the HTTP/1.1 upstream and re-chunked relay,
+  dates and tag lists, nginx compatibility, `proxy_pass` URI confinement, `-t` warnings, R48–R54),
+  `SpecRouting.lean` (location choice equal to nginx's documented algorithm,
   regex locations over protected prefixes, user-file order, finite regex states; supporting
   `Proofs/RegexStates.lean`). A new spec file must be added to `SPEC_MODULES` in `scripts/gen_audit.py`
   (and imported by `Requirements.lean` if a requirement cites it), or the audit skips it.
@@ -80,8 +82,8 @@
   the new binary (exit 137, stale code signature).
 
 ## Specs, not tests
-- `LeanNginx/Requirements.lean` is the contract: 42 requirements (R1–R42, R40 as R40a–R40d and
-  R42 as R42a–R42d: 48 theorems; keep the numbers
+- `LeanNginx/Requirements.lean` is the contract: 49 requirements (R1–R42 and R48–R54, R40 as
+  R40a–R40d and R42 as R42a–R42d: 55 theorems; keep the numbers
   stable, strengthen in place, add new ones at the end), each a plain sentence with its source
   (RFC section, nginx docs, CWE) and a Lean statement written out in full (no `Spec.` names in it;
   terms go in the module doc's vocabulary), proved by citing theorems of the `Spec*.lean` files.
@@ -91,7 +93,7 @@
 - No runtime unit tests. The `Spec*.lean` files are the test suite; sections name the nginx
   feature and the nginx-tests script it corresponds to.
 - New or changed behaviour gets a spec (docstring saying what it guarantees). Then run
-  `./audit.sh`: it regenerates `LeanNginx/Audit.lean` (requirements and specs; 761 theorems as of
+  `./audit.sh`: it regenerates `LeanNginx/Audit.lean` (requirements and specs; 790 theorems as of
   2026-12-11) and fails on any axiom other than `propext`, `Classical.choice`, `Quot.sound`.
 - `docs/function-audit.md` records the per-function coverage audit (HAS / TRANSITIVE / WORTH /
   SKIP); update its tables when a function gains or loses a spec.
@@ -115,4 +117,4 @@
 - The audit allows lean-zip's `bv_decide` axioms only for `gzip_roundtrip` (`BV_DECIDE_OK` in
   `scripts/gen_audit.py`).
 - `Except` gets `DecidableEq` via `deriving instance` at the top of `Spec.lean`.
-- `scripts/smoke.sh` has 235 checks; behaviour fixes get a live check or a `-t` refusal check.
+- `scripts/smoke.sh` has 252 checks; behaviour fixes get a live check or a `-t` refusal check.

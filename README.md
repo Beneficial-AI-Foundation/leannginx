@@ -38,7 +38,7 @@ rather than implemented).
 | R4–R6 | The location is chosen by nginx's documented algorithm as we transcribed it: `selectLocation` equals `nginxSelect` (exact `=` ends the search; longest prefix remembered, used at once if `^~`; else the first matching regex in text order; else the remembered prefix) for every configuration and URI; that `nginxSelect` is faithful to nginx is checked by reading and by testing against nginx, not by Lean, and nginx on a case-insensitive file system matches without regard to case; exact wins; the regex matcher is exact, and the PCRE translation is proved for anchors (PCRE's `$`), alternation, literals, `~*`, classes; every regex has at most 10,000 nodes, and the matcher only ever holds one of an explicit finite list of states per pattern, so its work per byte is bounded by a constant of the pattern |
 | R7–R13 | No path traversal; files outside the tree cannot change the answer; `root`, `alias`, `autoindex`, `try_files` and internal redirects do what the nginx docs say, except the deviations listed in [Not done yet](#not-done-yet) |
 | R14–R16 | A file is served only by the location *chosen for the URI*, and only if that location's `auth_basic` passed; no content without access. nginx lets a regex location win over a plain prefix (`location /vault/ { auth_basic … }` + `location ~ \.png$ { }` serves `/vault/x.png` without a password, in nginx too): `nginx -t` warns about every such pair, and without a warning a regex location answering under a plain prefix refuses whatever that prefix refuses. Credentials are accepted exactly by nginx's rule for `$5$` hashes (the user file's first line for the user wins, the file read line by line in order; glibc's rounds bounds; any other hash format lets nobody in), SHA-256-crypt pinned by kernel-checked computation to Drepper's `rounds=1000` vector (a vector, not a proof of equality with glibc's `crypt`), a bounded buffer |
-| R17 | The upstream gets the routed path, and no CR/LF/space can reach its request line |
+| R17 | The upstream gets the routed path (with a URI part: under that part, R53), and no CR/LF/space can reach its request line |
 | R18–R23 | No response splitting; every response the server builds says where it ends (1xx/204/304 without a body, 416 with `Content-Length: 0`; a proxied upstream body that is chunked or ends at close goes out without a length and ends when the connection closes), routing errors are 4xx/5xx; ranges inside the file, 206 with the right `Content-Range`; 304 rules; gzip lossless and refused for `gzip;q=0`; listings inert |
 | R24–R26 | A connection reaches only the servers of the address it was accepted on (`listen 127.0.0.1:…` is not reachable from another address, whatever the `Host`); among them the server block is chosen in nginx's order and the choice is determined (first exact name, then the first of the longest wildcards, then `default_server`, then the first server); `$server_name` from the configuration and `$request_uri` always origin-form; small RFC MUSTs |
 | R27–R28 | The configuration means what its text says (`auth_basic` from the nearest block, servers and locations in text order, no duplicate locations, quoted strings decoded as nginx does); `nginx -t` accepts only what is implemented or a listed no-op, and refuses `satisfy`, `limit_except`, `if`, … instead of ignoring them |
@@ -56,6 +56,13 @@ rather than implemented).
 | R40a–R40d | RFC 9110/9112 MUSTs of the pure layer: only origin-form and `http://`/`https://` absolute-form targets with a host; heads over 32 KiB refused (414 or 431); field values trimmed; empty list elements ignored; upstream heads with whitespace before a colon or obs-fold refused (502); generated heads well-formed (`HTTP/1.1`, no whitespace before colons, HEAD = GET head without `Range`, no `Content-Length` on 304, no duplicate fields in file answers, `Basic realm` a valid quoted-string); the head the proxy sends upstream says `HTTP/1.0`, starts with `Host`, has one `Connection: close`, `Content-Length` and no `Transfer-Encoding`, an origin-form target, and every other client field unchanged and in order unless `proxy_set_header` names it; responses relay the upstream's other fields unchanged and in order (its `Date`, `Server`, `X-Accel-Redirect`, framing and hop-by-hop fields are dropped; `add_header` lines are appended on 2xx/3xx) |
 | R41 | A request line that cannot be used (not `method SP target SP version`, such as HTTP/0.9's `GET /path`; a bad method, version or target) is refused as soon as the line is complete, with the status the whole head would get whatever followed; no accepted request is refused early. A file location answers 405 to a standard method other than GET and HEAD and 501 to an unknown one (`get` is unknown: methods are case-sensitive) |
 | R42a–R42d | The connection loop's decisions are proved step functions (`connStep`, `chunkNext`): the requests answered on a connection are, in order, consecutive pieces of the byte stream, each ending where its own framing says, so a body is never read as a request; conflicting framing is 400 and closes. Head, body and upstream-head sizes and the deadline values are bounded. An upstream body is relayed by `RelaySt.feed` (exactly `n` bytes, or decoded by the strict chunked decoder), and the client connection is kept only when the response was completely framed. The client address (`clientOf`), the request's variables (`requestVars`), the user files (`usersFor`) and the TLS certificate (`pickIdentityBy`, among the servers of the local address) reach the proofs through named functions. Trusted: that the shell's loops do the I/O the steps say, and that the sweeper enforces the deadlines |
+| R48 | The proxy speaks HTTP/1.1 upstream; a body of unknown length is re-chunked for HTTP/1.1 clients and the last chunk is sent only when the upstream body ended, so a cut-short body is visibly incomplete |
+| R49 | All three HTTP-date formats are read (RFC 850 years 1970–2069); entity-tag lists split only at commas outside tags |
+| R50 | Ranges as RFC 9110 §14 and nginx read them: unit in any case, spaces allowed, invalid sets 416, several ranges as `multipart/byteranges` with CRLF-only delimiters, a boundary that occurs in no part, `Content-Range` per part and none in the head |
+| R51 | Where nginx is as correct, the same answer: fragments dropped, nginx's reason phrases and pages (302 "Moved Temporarily", 401 page title, no page for 418), 412/416 pages, `return` text typed by the URI's extension, `ETag` on `error_page` files |
+| R52 | Named locations are refused by `-t` (nested locations and regex server names too, pinned by smoke checks) |
+| R53 | `proxy_pass` with a URI part: the upstream path starts with the URI part and has no `.`/`..` segment, as sent or decoded (off-by-slash `GET /public../admin` is 400) |
+| R54 | `nginx -t` warns about every accepted directive without effect, including the unenforced limits and TLS knobs; only process-model and buffer knobs are silent |
 
 Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
 CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors
@@ -362,12 +369,14 @@ except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compile
   (`basicOk_sound`), and a 401 comes before any file is looked at (`routeAuth_denied`). A password
   longer than 511 bytes never matches and is not hashed (`verifyCrypt_long_password`), which
   bounds the buffer one request can make the hashing build (`cryptWork_bounded`). Every check
-  hashes the same number of SHA-256-crypt rounds, the user file's largest `rounds` (at least
-  1000), whether the user exists, has a usable hash or not (`authRuns_rounds`, through the
-  `@[csimp]` `basicOk_eq_timed` behind the compiled check), so the rounds do not reveal which users
-  exist. Time itself is not modelled: a round's cost still depends on the salt and password
-  lengths, the final comparison is not constant time, and one entry with a large `rounds` makes
-  every check of that file that expensive.
+  makes exactly one SHA-256-crypt run (one setup) and hashes the user file's largest `rounds`
+  (at least 1000) in all, padding a smaller entry's run with extra rounds, whether the user
+  exists, has a usable hash or not (`authRun_rounds`, `basicOkTimed_runs`, through the
+  `@[csimp]` `basicOk_eq_timed` behind the compiled check), so neither the runs nor the rounds
+  reveal which users exist. Time itself is not modelled: a round's cost still depends on the
+  salt's length (16 bytes for the padding salt and `openssl passwd -5` hashes), the final
+  comparison is not constant time, one entry with a large `rounds` makes every check of that file
+  that expensive, and there is no rate limit on attempts.
 - *allow/deny:* the decision is the first matching rule of the nearest level's list, allowed when
   none matches (`accessDenied_iff`, `effective_access`); a refused client gets 403 before
   `auth_basic` and before any file is looked at (`routeAuth_access_denied`); content is only ever
@@ -437,7 +446,12 @@ with gzip took 1.8 GB of memory; autoindex linked a file named `javascript:…` 
 Second round (proxy, timing, slow readers, pipelining, TLS record floods, 5,000 mutated requests):
 `proxy_pass` forwarded the raw path (`/admin/..%2Fapi/x`, `/api/..;/admin`); a wrong password
 took 15.6 ms for a real user and 0.3 ms for an unknown one; a client that stopped reading held
-its connection forever. All fixed (`route_proxy_target`, `basicOk_eq_timed`, the send timeout).
+its connection forever. Fixed: the raw path (`route_proxy_target`) and the send timeout; the
+timing gap only in part then (a real user still made two hashing runs and an unknown one a single
+run: 92.3 ms against 87.8 ms with a 511-byte password, found by the third review); every check
+now makes one run (`authRun_rounds`, R16). Not fixed: each attempt costs that CPU time and nothing
+limits the attempts (`limit_req` is not implemented). A third review also found `proxy_pass` with
+a URI part walkable out of its prefix (`GET /public../admin`), fixed by R53.
 Pipelining (100,000 requests in one connection) costs the same per request; 200,000
 ChangeCipherSpec records after a handshake and the mutated requests changed nothing.
 
@@ -486,12 +500,20 @@ Where the time goes, and what was done about it:
   no AES-GCM, no session resumption, no HTTP/2. Bulk TLS throughput is low (see above).
 - Regex captures (`$1`…`$9`, refused by `-t`), so `alias` inside a regex location is rejected;
   absolute `index` files (`index /index.html`, refused by `-t`); named locations
-  (`@name`), nested locations, `rewrite`, `if`, `map`, `upstream` blocks, `expires`, custom
-  `log_format`.
+  (`@name`, refused by `-t`, R52), nested locations and regex server names (refused by `-t`),
+  `error_page … =code`, `rewrite`, `if`, `map`, `upstream` blocks, `limit_req`/`limit_conn`
+  (refused by `-t`), `expires`, custom `log_format`.
+- Limits leannginx does not take from the configuration (`keepalive_requests`,
+  `client_header_timeout`, body, send and proxy timeouts) and the TLS knobs (`ssl_protocols`,
+  `ssl_ciphers`, …) are accepted with a `-t` warning and have no effect (R54): its built-in 60 s
+  deadlines and LeanTLS's fixed protocol version and cipher suites apply.
 - gzip applies to static files up to 1 MiB; larger files, proxied responses and autoindex pages
   are sent uncompressed.
 - `proxy_pass` without a URI sends the normalised, re-encoded path instead of the client's raw
-  one (nginx), and paths with a `..;`/`.;` segment or a backslash get 400 there.
+  one (nginx), and paths with a `..;`/`.;` segment or a backslash get 400 there. With a URI part,
+  a path whose join with the URI part makes a dot segment (`location /public` +
+  `proxy_pass http://up/public/` + `GET /public../admin`) gets 400 where nginx forwards
+  `/public/../admin` (R53).
 - `try_files` deliberately differs from nginx when an entry's path belongs to another location:
   instead of serving that file under the current location, routing continues there (an internal
   redirect), so its access rules apply.
@@ -508,13 +530,18 @@ Where the time goes, and what was done about it:
 - `proxy_set_header Host ""` keeps the upstream's own `Host` (nginx would send none); a second
   `proxy_set_header` for the same field in one block is refused (nginx sends both). `Via` is added
   to upstream requests only, not to responses (a gateway may omit it there; nginx sends none).
-- `proxy_pass` speaks HTTP/1.0 to the upstream (so it sends `HTTP/1.0` in the request line,
-  while its `Via` entry names the client's protocol), does not support `https://` upstreams or
-  WebSockets (an upstream `101` is a 502), and keeps the client connection open after a proxied response only when the
-  upstream's body length is known. An `error_page` that points at a proxied location is fetched
-  with GET and without the request body.
-- Multipart byte ranges (several ranges in one request) are answered with the whole file, which
-  RFC 9110 allows.
+- `proxy_pass` speaks HTTP/1.1 to the upstream with `Connection: close` (one upstream
+  connection per request, no upstream keep-alive), does not support `https://` upstreams or
+  WebSockets (an upstream `101` is a 502). A body of unknown length is re-chunked for HTTP/1.1
+  clients, with the last chunk only when the upstream body really ended (R48). An `error_page`
+  that points at a proxied location is fetched with GET and without the request body.
+- Several byte ranges are answered as `multipart/byteranges` (R50) when together they are no
+  longer than the file (nginx's limit) and 1 MiB (else the whole file, which RFC 9110 allows);
+  the boundary is nginx's counter, skipping a value that occurs in a part. An invalid range set
+  is 416 as in nginx; a range on an empty file is 416 (nginx answers 200).
+- `auth_basic` makes one SHA-256-crypt run for every user name, padded to the file's largest
+  `rounds` (R16), but there is no rate limit on attempts (`limit_req` is refused by `-t`): each
+  attempt with a long password costs tens of milliseconds of CPU.
 - Symlinks are followed, as in nginx's default (`disable_symlinks off`).
 - `auth_basic` accepts SHA-256-crypt (`$5$`) hashes only, and passwords of up to 511 bytes (the
   limit of libxcrypt's `crypt`); longer ones get 401.

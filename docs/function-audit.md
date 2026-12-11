@@ -120,7 +120,8 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `typesEntries` | HAS | `vector_types_last_wins` (vector) |
 | `parseUpstream` | WORTH | the `proxy_pass` URL parser has no full theorem; `parseUpstream_uri_rooted` (R40d) states that its URI part starts with `/`; otherwise its result is used as given by `route_proxy_target` (R17) |
 | `needArgs`, `noBlock`, `oneArg`, `pathArg`, `sizeArg`, `levelArg`, `flagArg`, `onOff`, `notAllowed`, `misplaced`, `blockBody`, `foldBody`, `*Own` | TRANSITIVE | the `elab*` theorems (argument checks: a wrong argument only refuses the configuration) |
-| `configWarnings`, `errorLogArgs` | SKIP | warning text and a no-effect directive |
+| `configWarnings`, `ignoredWarning` | HAS | `elabConfig_warns_ignored` (R54): every directive of `ignoredDirectives` at main, `http`, `server` and `location` level is warned about; `vector_directive_classes` |
+| `errorLogArgs` | SKIP | a no-effect directive |
 | `Known.all`, `Known.ctxs`, `Known.isSetting`, `Ctx.name` | SKIP | tables the closed-world theorems quantify over |
 
 ## Route
@@ -169,7 +170,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | Function | Label | Theorems |
 |---|---|---|
 | `basicOk` | HAS | `basicOk_exact` (R16, iff), `basicOk_sound`, `basicOk_client`, `basicOk_none` |
-| `basicOkTimed`, `authRuns`, `fileRounds`, `runMatches` | HAS | `basicOk_eq_timed` (`@[csimp]`, in `Auth.lean`), `authRuns_rounds` (R16), `fileRounds_bounds`, `basicOkTimed_runs`, `runMatches_pad` |
+| `basicOkTimed`, `authRun`, `fileRounds`, `runMatches`, `cryptPadded` | HAS | `basicOk_eq_timed` (`@[csimp]`, in `Auth.lean`), `authRun_rounds`, `basicOkTimed_runs` (R16: one run, rounds plus padding = `fileRounds`), `fileRounds_bounds`, `runMatches_pad`, `runMatches_some`, `cryptPadded_fst`, `saltWork_bounded` |
 | `basicCreds`, `b64Decode`, `b64Encode`, `b64Val`, `b64Groups`, `b64Char` | HAS | `basicCreds_encode`, `basicCreds_user_no_colon`, `b64_roundtrip`, `b64_len_mod4_refused` |
 | `parseUsers` | HAS | `parseUsers_fields`, `parseUsers_append` (file order), `parseUsers_line` (one entry per line) (R16, R42d), `vector_parseUsers` |
 | `parseCrypt5` | HAS | `parseCrypt5_glibc_bounds`, `verifyCrypt_refuses_unparsed` (R16) |
@@ -272,6 +273,20 @@ name in passing (for example a type in a binder) does not count as HAS.
 The per-request variables are `requestVars` (`$request_uri := originTarget`, `$host := hostFor`,
 `$remote_addr` and the client from the peer, `$server_name := primaryName`; R42d). What is left to
 the shell is listed under "Outside this contract", item 1.
+
+## Feature stream (R48–R54, 2026-12-11)
+
+| Function | Status | Evidence |
+|---|---|---|
+| `rangeSpecs`, `parseByteSpec`, `ByteSpec.sel`, `rangeOfParts`, `partsLen` | HAS | `resolveRange_first_last_spec`, `resolveRange_parts_spec`, `vector_range_nginx`, `vector_range_invalid` (R50), `rangeSpecs_first_last` |
+| `occursIn`, `boundaryOf`, `partFields`, `encapsulated`, `multipartBody`, `pickBoundary`, `multipartAnswer` | HAS | `multipartAnswer_spec` (R50), `vector_boundary`, `occursIn_append`, `pickBoundary_free` |
+| `chunkOut`, `relayFields`, `chunkHead`, `chunkWire`, `lastChunk`, `RelaySt.feedChunked`, `RelaySt.eofChunked`, `RelaySt.close` | HAS | `chunkOut_spec`, `relay_lastChunk_complete`, `vector_relay_close`, `vector_rechunk` (R48) |
+| `dropFragment` | HAS | `dropFragment_spec`, `vector_fragment` (R51), `parseRequest_head_lines` (R1) |
+| `pageReason`, `hasPage`, `errorBody`, `ctypeField` | HAS | `vector_nginx_pages`, `errorBody_nopage` (R51), `simpleWire_framed` (R19) |
+| `splitTags`, `tagList` | HAS | `vector_tag_list` (R49), `etagMatches_iff` (R21) |
+| `proxyPathOk`, `proxyTo` | HAS | `route_proxy_uri_confined` (R53), `proxyTo_eq`, `vector_proxy_off_by_slash` |
+| `plainPlan` | HAS | `filePlan_plain`, `filePlan_head` |
+| `readFileRange`, `sendRelayChunk`, `relayLoopChunked`, `Env.boundarySeq` (Main) | OK-IO | reading the parts' bytes, sending what `feedChunked`/`eofChunked` say, the boundary counter |
 
 ## Open gaps (WORTH)
 
