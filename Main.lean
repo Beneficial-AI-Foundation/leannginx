@@ -1,3 +1,4 @@
+import LeanNginx.Prefix
 import LeanNginx.Proxy
 import LeanNginx.ProxyManners
 import LeanNginx.Serve
@@ -22,9 +23,9 @@ functions, run over a pure model of the effects, are what `LeanNginx/SpecShell.l
 `answerRequest`, `filePlan`, `proxyPlan`, `upHeadStep`, `upstreamVerdict`, `RelaySt.feed`, …).
 
 Networking uses Lean's built-in `Std.Async` (libuv); TLS 1.3 comes from LeanTLS
-(`LeanTLS.Server`). The only hand-written C is `c/reuseport.c` (SO_REUSEPORT bind and the
-socket abort of `send_timeout`; each function's contract is stated there); everything else is
-Lean or compiler-generated.
+(`LeanTLS.Server`). Hand-written C: `c/reuseport.c` (SO_REUSEPORT bind and the socket abort of
+`send_timeout`; each function's contract is stated there) and lean-zip's C files, which the gzip
+path links; everything else is Lean or compiler-generated.
 -/open Std.Async Std.Net LeanNginx
 
 def version : String := "0.1.0"
@@ -34,10 +35,6 @@ def version : String := "0.1.0"
 def nowSecs : IO Int := return (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.val
 
 def eprintln (s : String) : IO Unit := IO.eprintln s!"lnginx: {s}"
-
-def isAbs (b : Bytes) : Bool := b.head? == some 47
-
-def resolveIn (dir : Bytes) (p : Bytes) : Bytes := if isAbs p then p else dir ++ [47] ++ p
 
 def addrString : SocketAddress → String
   | .v4 a => (IPAddr.v4 a.addr).toString
@@ -83,19 +80,6 @@ partial def expandIncludes (confDir : Bytes) (depth : Nat) : List Directive → 
     else match d.block with
       | some b => pure (.mk d.name d.args (some (← expandIncludes confDir depth b)) :: rest)
       | none => pure (d :: rest)
-
-def absSettings (pfx : Bytes) (s : Settings) : Settings :=
-  { s with root := (resolveIn pfx ·) <$> s.root }
-
-/-- Relative `root`/`alias` paths are relative to the prefix, as in nginx. -/
-def absolutize (pfx : Bytes) (c : Config) : Config :=
-  let http := c.http
-  let hs := absSettings pfx { http.s with root := http.s.root <|> some defaultRoot }
-  let servers := http.servers.map fun sv =>
-    { sv with s := absSettings pfx sv.s,
-              locations := sv.locations.map fun l =>
-                { l with s := absSettings pfx l.s, alias := (resolveIn pfx ·) <$> l.alias } }
-  { c with http := { http with s := hs, servers } }
 
 def loadConfig (pfx confFile : String) : IO (Config × List String) := do
   let txt ← try IO.FS.readBinFile confFile catch e =>
