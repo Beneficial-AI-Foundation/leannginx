@@ -54,7 +54,7 @@ EVIDENCE = {
     "events": (SH, "block parsed; only `worker_connections` inside it has an effect"),
     "add_header": (P, "R18, R28; `effective_addHeaders_whole` (inherited whole, as nginx)"),
     "gzip": (P, "R22"),
-    "listen": (PP, "R24 (port only: listen address is not used to pick the server)"),
+    "listen": (PP, "R24 (port and address: a connection reaches only the servers of its local address; a host name is refused)"),
     "gzip_types": (PP, "`effective_nearest` (inheritance); effect on the choice not stated"),
     "gzip_min_length": (PP, "`effective_nearest`; effect not stated"),
     "gzip_comp_level": (PP, "`effective_nearest`; R22 round trip holds for every level"),

@@ -1055,10 +1055,12 @@ names in `Connection`; a `Content-Length` exactly when the upstream body's lengt
 then exactly one, with that length; never `Transfer-Encoding` (`add_header` can add neither). The
 upstream's framing is accepted only when it is unambiguous (else 502); an interim 1xx answer is
 never taken as the final one (`upstreamVerdict` gives a final answer only for 200–599; R35 says
-how interim answers are relayed); a well-formed chunked body is decoded exactly and nothing after
-its last chunk is relayed; a body of known length relays exactly that many bytes, whatever reads
-they arrive in (`relayCounted` models the relay on the chunks as they arrive; the shell's loop
-that performs it is not verified). The
+how interim answers are relayed); a well-formed chunked body is decoded exactly by `Dechunk` and
+nothing after its last chunk is relayed (`Dechunk` is the earlier decoder, kept with this
+statement; the shell now relays chunked upstream bodies through the strict decoder of request
+bodies, `RelaySt.feed`, R42c); a body of known length relays exactly that many bytes, whatever
+reads they arrive in (`relayCounted` models the relay on the chunks as they arrive; the shell's
+loop runs `RelaySt.feed`, R42c, and is trusted to do the I/O it says). The
 request the shell actually sends is `proxyHead` of `proxyPlan`'s fields: `upstreamFields` plus
 `proxy_set_header`, `Max-Forwards` and `Via`, for which R36 restates the `Host`,
 `Content-Length`, hop-by-hop and line-count promises (`Host` may then be the configured

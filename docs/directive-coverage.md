@@ -135,7 +135,7 @@ measure: `location` or `proxy_pass` is worth far more than `gzip_vary`.
 | `gzip_min_length` | ngx_http_gzip_module | partly proved | `effective_nearest`; effect not stated |
 | `gzip_types` | ngx_http_gzip_module | partly proved | `effective_nearest` (inheritance); effect on the choice not stated |
 | `gzip_vary` | ngx_http_gzip_module | partly proved | `effective_nearest`, `filePlan_gzip` (headers come from `gzipHeaders`) |
-| `listen` | ngx_http_core_module | partly proved | R24 (port only: listen address is not used to pick the server) |
+| `listen` | ngx_http_core_module | partly proved | R24 (port and address: a connection reaches only the servers of its local address; a host name is refused) |
 | `ssl_certificate` | ngx_http_ssl_module | partly proved | `effective_nearest`; TLS itself is LeanTLS, no handshake proof |
 | `ssl_certificate_key` | ngx_http_ssl_module | partly proved | `effective_nearest`; TLS itself is LeanTLS, no handshake proof |
 | `types` | ngx_http_core_module | partly proved | `vector_types_last_wins` (test vector only) |

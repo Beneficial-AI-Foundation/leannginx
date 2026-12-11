@@ -26,13 +26,15 @@ against the RFCs and nginx":
 2. **Not everything is stated.** The tables below count what has a requirement. Directives and
    RFC MUSTs without one are implemented by code that is tested (`scripts/smoke.sh`) but not
    proved, or not implemented.
-3. **Not everything is verified code.** The IO shell (`Main.lean`: sockets, timeouts, file reads,
-   cache, workers, `include`), the 114 lines of C in `c/reuseport.c`, LeanTLS (TLS 1.3: round-trip
+3. **Not everything is verified code.** The IO shell (`Main.lean`: socket I/O, enforcing the
+   deadlines (the sweeper), file reads (`readBinFile`), cache, workers, `include`; its loops are
+   trusted to do what the proved step functions `connStep`, `chunkNext`, `upHeadStep` and
+   `RelaySt.feed` say, R42), the 114 lines of C in `c/reuseport.c`, LeanTLS (TLS 1.3: round-trip
    and test-vector specs, no handshake or security proof, not constant-time), the compiled parts of
    lean-zip, libuv, and the Lean compiler are trusted. See "Outside this contract" in
    `Requirements.lean`.
 
-So the honest summary is: *a small part of nginx, implemented in Lean, with 33 requirements
+So the honest summary is: *a small part of nginx, implemented in Lean, with 42 requirements
 proved against our formal reading of the cited sources.* Closing point 1 would mean writing
 an independent formal model of the relevant RFC sections (and validating it, for example
 against other servers' behaviour and the nginx test suite) and proving the requirements from it.
@@ -71,14 +73,14 @@ than before: the `If-Match`/`If-Unmodified-Since` rules apply now that they are 
 
 | Status | RFC 9110 | RFC 9112 | Both |
 |---|---:|---:|---:|
-| proved | 81 | 35 | 116 (69%) |
-| implemented, not proved | 37 | 14 | 51 (30%) |
+| proved | 81 | 37 | 118 (70%) |
+| implemented, not proved | 37 | 12 | 49 (29%) |
 | not implemented (incl. partial) | 0 | 1 | 1 (1%) |
 
 The one rule not followed is that the proxy talks HTTP/1.0 to its backend (nginx's default too).
 [`gaps.md`](gaps.md) explains it, and the places where a rule is followed only in part, in plain
-words. Most of the "implemented, not proved" rules need a model of the connection loop and the
-socket code (`Main.lean`), which is not specified; their notes in
+words. Most of the "implemented, not proved" rules need a model of the socket code and of what the
+shell sends (`Main.lean`), which is not specified (the connection loop's decisions are, R42); their notes in
 [`rfc-musts.csv`](rfc-musts.csv) say so. The classification was made with an AI assistant and is
 one reading of the RFCs; see [`rfc-coverage.md`](rfc-coverage.md) for every statement and its
 evidence.
