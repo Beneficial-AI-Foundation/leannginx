@@ -5,10 +5,12 @@ import LeanNginx.Bytes
 A matcher based on Brzozowski derivatives, over bytes, with a proof that it decides the
 standard language semantics exactly (`matchB_iff` in `Proofs/Regex.lean`). It never backtracks.
 `mkAlt` canonicalises every alternation it builds — flatten (associativity), sort (commutativity)
-and de-duplicate (idempotence) — so by Brzozowski's theorem the set of distinct derivatives of a
-fixed pattern is finite. The derivative term therefore stays bounded by a per-pattern constant no
-matter how long the input is, even for an *ambiguous* operator-written regex such as `(a|aa)+b`:
-work per byte does not grow with input length, so there is no catastrophic (ReDoS) blow-up.
+and de-duplicate (idempotence) — so the derivatives of a fixed pattern stay among finitely many
+terms (Brzozowski's theorem, proved for this normal form: `derivs_mem_derivStates` in
+`Proofs/RegexStates.lean`). The matcher's state after any input is one of the explicit list
+`r.derivStates`, so its size is at most `r.stateBound`, a constant of the pattern, even for an
+*ambiguous* operator-written regex such as `(a|aa)+b`: work per byte does not grow with input
+length (no ReDoS blow-up). The constant can be exponential in the pattern's size.
 
 Supported syntax (the PCRE subset nginx configurations use in practice): literals, `.`, classes
 `[a-z0-9_]`, `[^…]` (range ends may be escapes, `[!-\]]`), POSIX classes `[[:alpha:]]` (ASCII),
@@ -27,8 +29,10 @@ What is proved about the translation (`SpecAuthRegex.lean`): anchors (`regex_anc
 top-level alternation (`regex_alternation`), literal patterns (`regex_literal*`), counted
 repetition (`regex_bounded`, …), the classes (`regex_escape_classes`, `regex_posix_classes`),
 case-insensitivity of `~*` (`regex_ci_lower`), refused escapes, the size cap, and a one-step
-derivative size bound (`regex_deriv_size`). Not proved: that every other construct means what PCRE
-means (checked by vectors), and a bound on the derivative size per byte (argued above).
+derivative size bound (`regex_deriv_size`), and that the matcher only ever holds one of an
+explicit finite list of states per pattern (`regex_finite_states`), so the work per byte is
+bounded by a constant of the pattern. Not proved: that every other construct means what PCRE
+means (checked by vectors).
 -/
 namespace LeanNginx
 
@@ -468,5 +472,60 @@ def compileRegex (ci : Bool) (pat : Bytes) : Except String Re := do
 
 /-- Does the URI match the compiled location regex? -/
 def regexMatches (r : Re) (uri : Bytes) : Bool := r.matchB uri
+
+/-- The matcher's state after reading `w`: the derivative of `r` by the word `w`. `r.matchB w` is
+`(r.derivs w).nullable` (`matchB_eq_derivs`). -/
+def Re.derivs (r : Re) : Bytes → Re
+  | [] => r
+  | x :: w => (r.deriv x).derivs w
+
+/-- `false` only if `r` matches no word at all (conservative: a class is assumed non-empty). Used
+by `nginx -t` to rule out that a regex location can match below a given prefix. -/
+def Re.maybeNonEmpty : Re → Bool
+  | .none => false
+  | .seq a b => a.maybeNonEmpty && b.maybeNonEmpty
+  | .alt a b => a.maybeNonEmpty || b.maybeNonEmpty
+  | _ => true
+
+/-! ## Finitely many matcher states (for the specs)
+
+The definitions below are not used to match: they name, for each regex, an explicit finite list
+of terms, and `derivs_mem_derivStates` (`Proofs/RegexStates.lean`) proves that the matcher's
+state after *any* input is one of them. This is Brzozowski's theorem for the normal form `mkAlt`
+builds: without the de-duplication in `mkAlt` the list would not exist (the derivatives of
+`(a|aa)*` grow without bound). The list is exponential in the size of the regex; it bounds the
+work per byte by a constant of the pattern, it is never computed. -/
+
+/-- All lists of at most `n` elements of `A`. -/
+def wordsUpTo (A : List Re) : Nat → List (List Re)
+  | 0 => [[]]
+  | n + 1 => [] :: A.flatMap fun a => (wordsUpTo A n).map (a :: ·)
+
+/-- Every alternation of at most `|A|` members of `A` (as `altOf` folds it). -/
+def altsOver (A : List Re) : List Re := (wordsUpTo A A.length).map altOf
+
+/-- The atoms (alternation-free terms that can occur as alternatives of a state) and the extra
+states of a regex, by structural recursion: a state of `r` is `r` itself, an extra state, or an
+alternation of atoms (`Re.derivStates`). -/
+def Re.parts : Re → List Re × List Re
+  | .none => ([.none], [])
+  | .eps => ([.eps, .none], [])
+  | .cls c => ([.cls c, .eps, .none], [])
+  | .alt a b => (a.parts.1 ++ b.parts.1, a.parts.2 ++ b.parts.2)
+  | .seq a b =>
+    (.seq a b :: .none :: ((a.parts.2 ++ altsOver a.parts.1).map fun d => .seq d b) ++ b.parts.1,
+     b :: b.parts.2)
+  | .star a =>
+    (.star a :: .none :: (a.parts.2 ++ altsOver a.parts.1).map fun d => .seq d (.star a), [])
+
+/-- The states the matcher can reach from `r` after at least one byte. -/
+def Re.later (r : Re) : List Re := r.parts.2 ++ altsOver r.parts.1
+
+/-- Every state the matcher can be in while matching with `r`: `r` and `r.later`. -/
+def Re.derivStates (r : Re) : List Re := r :: r.later
+
+/-- The size of the largest state in `r.derivStates`: a per-pattern bound on the term the matcher
+holds, whatever the input. -/
+def Re.stateBound (r : Re) : Nat := (r.derivStates.map Re.size).foldr max 0
 
 end LeanNginx

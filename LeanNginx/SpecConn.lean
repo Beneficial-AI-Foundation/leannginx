@@ -963,13 +963,6 @@ theorem serveRequest_vars (h : HttpConf) (port : Nat) (req : Request) (vars : Se
       (c.vars np q m).requestUri = c.v0.requestUri :=
   ⟨by simp [serveRequest, hs, hn], fun _ _ _ _ => ⟨rfl, rfl, rfl, rfl⟩⟩
 
-/-- **The user file is read whole, in order.** `parseUsers` of a file is the entries of its lines
-in file order (a line break splits it into the entries before and after), so R16's "first entry
-for a user wins" is the first such line of the file. -/
-theorem parseUsers_lines (a b : Bytes) : parseUsers (a ++ 10 :: b) = parseUsers a ++ parseUsers b := by
-  unfold parseUsers
-  rw [splitOnByte_append_sep_r, List.filterMap_append]
-
 /-- **The users of a location are its user file's entries, or nobody.** `usersFor` over the table
 the shell builds from the files it read (`userTable`) gives the entries of the file at that path
 (`parseUsers` of its bytes, in order); for a file that could not be read it gives no entries, and

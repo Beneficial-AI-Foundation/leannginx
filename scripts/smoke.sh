@@ -292,6 +292,9 @@ check "return before access"       "return before access" "$(curl -s $A $B/ret)"
 check "access: -t refuses bad CIDR" "1 1 1 1 1 1" "$(rejconf 'allow 10.0.0.0/33;') $(rejconf 'deny 300.1.1.1;') $(rejconf 'deny 1.2.3;') $(rejconf 'allow ::1/129;') $(rejconf 'allow 1:2:3:4:5:6:7:8:9;') $(rejconf 'deny 10.0.0.1 10.0.0.2;')"
 check "access: -t accepts forms"   0 "$(rejconf 'allow 2001:db8::/32; allow ::ffff:10.0.0.0/104; allow unix:; deny 192.168.0.0/16; deny all;')"
 check "access: host bits warn"     "0 1" "$(rejconf 'allow 10.1.2.3/8;') $(printf 'http{server{listen 127.0.0.1:%d;allow 10.1.2.3/8;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" 2>&1 | grep -c 'low address bits of 10.1.2.3/8')"
+# a regex location that can take URIs from a plain prefix with auth_basic: -t warns (not with ^~)
+shadow() { printf 'http{server{listen 127.0.0.1:%d;location %s /v/ {auth_basic v;auth_basic_user_file u;} location ~ \\.png$ {}}}\n' "$PORT" "$1" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" 2>&1 | grep -c 'can match URIs under location'; }
+check "-t warns: regex over auth prefix" "1 0" "$(shadow '') $(shadow '^~')"
 check "access: not in main/limit_except" "1 1" "$(printf 'allow all;\nhttp{server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?) $(rejconf 'location /a { limit_except GET { deny all; } }')"
 # proxy manners and proxy_set_header (WS2, 2026-12-03)
 rejloop() { printf 'http{server{listen 127.0.0.1:%d;location / {proxy_pass %s;}}}\n' "$PORT" "$1" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" 2>&1; }

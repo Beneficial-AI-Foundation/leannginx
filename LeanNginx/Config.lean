@@ -1001,10 +1001,56 @@ def configWarnings : List Directive → List String
      | none => []) ++
     configWarnings rest
 
+/-! ### A regex location that takes requests away from a protected prefix
+
+nginx checks regex locations after the longest prefix and lets the first matching regex win over
+a plain (not `^~`) prefix. With `location /vault/ { auth_basic …; }` and `location ~ \.png$ { }`,
+`GET /vault/x.png` is answered by the regex location, without the password (nginx does the same).
+`nginx -t` warns about every such pair (`regexShadows`); `regexShadows_sound` (`SpecRouting.lean`)
+proves that without a warning, a regex location chosen for a URI under a plain prefix location
+refuses whatever that prefix location refuses. -/
+
+/-- `auth_basic` is on in these (effective) settings. -/
+def Settings.authOn (s : Settings) : Bool :=
+  match s.authBasic with
+  | some (some _) => true
+  | _ => false
+
+/-- The effective settings of location `l` of `sv` (the same merge as `effective` in `Route.lean`). -/
+def mergedSettings (h : HttpConf) (sv : Server) (l : Location) : Settings := l.s.merge (sv.s.merge h.s)
+
+/-- `s` refuses at least what `p` refuses: if `p` has `auth_basic` on, so has `s`, with the same
+user file; and if `p`'s `allow`/`deny` list has a `deny`, `s` has the same list. -/
+def guardCovers (s p : Settings) : Bool :=
+  (!p.authOn || (s.authOn && decide (s.authUserFile = p.authUserFile))) &&
+  ((p.access.getD []).all (·.allow) || decide (s.access.getD [] = p.access.getD []))
+
+/-- Can regex `re` match a URI that starts with `pfx`? `false` only when it cannot (the
+derivative by `pfx` has an empty language). -/
+def regexMayMatchUnder (re : Re) (pfx : Bytes) : Bool := (re.derivs pfx).maybeNonEmpty
+
+/-- The pairs (plain prefix location `p`, regex location `r`) of a server where `r` can match a
+URI under `p` and does not refuse everything `p` refuses. -/
+def regexShadows (h : HttpConf) (sv : Server) : List (Location × Location) :=
+  sv.locations.flatMap fun p =>
+    if p.kind == .pre then
+      sv.locations.filterMap fun r =>
+        match r.kind with
+        | .regex re =>
+          if regexMayMatchUnder re p.uri && !guardCovers (mergedSettings h sv r) (mergedSettings h sv p)
+          then some (p, r) else none
+        | _ => none
+    else []
+
+/-- The `nginx -t` warnings for `regexShadows`, server by server. -/
+def shadowWarnings (h : HttpConf) : List String :=
+  h.servers.flatMap fun sv => (regexShadows h sv).map fun (p, r) =>
+    s!"regex location \"{toStr r.uri}\" can match URIs under location \"{toStr p.uri}\" and then answers them instead (a regex wins over a plain prefix, as in nginx), but it does not require the same auth_basic and allow/deny, so those URIs are served without that protection; write \"location ^~ {toStr p.uri}\" or give the regex location the same protection"
+
 /-- Elaborate the directive tree (after `include` expansion). Returns the config and warnings. -/
 def elabConfig (ds : List Directive) : Except String (Config × List String) := do
   let st ← foldBody mainStep {} ds
   if !st.http then throw "no \"http\" block in the configuration"
-  pure (st.cfg, configWarnings ds)
+  pure (st.cfg, configWarnings ds ++ shadowWarnings st.cfg.http)
 
 end LeanNginx

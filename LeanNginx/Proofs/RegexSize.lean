@@ -83,8 +83,9 @@ theorem size_mkSeq (a b : Re) : (mkSeq a b).size ≤ a.size + b.size + 1 := by
 
 /-- **One derivative step at most squares the size** (times two): `(r.deriv x).size ≤ 2·size²`.
 With the compile-time cap (`compileRegex_size`) this bounds the work of the first matching
-step; the bound for later steps (finitely many distinct derivatives, by Brzozowski's theorem
-and the normalisation in `mkAlt`) is argued, not proved. -/
+step; for later steps, `derivs_deriv_size` (`Proofs/RegexStates.lean`) bounds every step by the
+pattern's `stateBound` (finitely many distinct derivatives, by Brzozowski's theorem and the
+normalisation in `mkAlt`). -/
 theorem deriv_size (x : UInt8) : ∀ r : Re, (r.deriv x).size ≤ 2 * r.size * r.size
   | .none => by simp [Re.deriv, Re.size]
   | .eps => by simp [Re.deriv, Re.size]

@@ -40,3 +40,6 @@ import LeanNginx.SpecCond
 import LeanNginx.Proofs.Cond
 import LeanNginx.SpecReqLine
 import LeanNginx.SpecConn
+import LeanNginx.SpecVhost
+import LeanNginx.Proofs.RegexStates
+import LeanNginx.SpecRouting
