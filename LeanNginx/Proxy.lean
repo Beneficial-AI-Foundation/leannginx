@@ -1,11 +1,13 @@
 import LeanNginx.Serve
+import LeanNginx.Chunked
 /-!
 # Reverse proxy wire format (pure)
 
 The request sent to an upstream (`upstreamHead`), the upstream's response head
 (`parseUpstreamHead`, `upstreamFraming`), the head relayed to the client (`clientFields`), and how
-the upstream's body is relayed: exactly `Content-Length` bytes (`relayCounted`), decoded from
-`Transfer-Encoding: chunked` (`Dechunk`), or up to the upstream's close. Specs in
+the upstream's body is relayed (`RelaySt`): exactly `Content-Length` bytes (`relayCounted`),
+decoded from `Transfer-Encoding: chunked` by the strict decoder of request bodies (`ChunkSt`), or
+up to the upstream's close. `Dechunk` is the earlier, lenient decoder; the shell no longer uses it. Specs in
 `LeanNginx/SpecServe.lean`.
 -/
 namespace LeanNginx
@@ -83,7 +85,7 @@ inductive UpFrame where
   | none
   /-- Exactly `n` bytes. -/
   | length (n : Nat)
-  /-- `Transfer-Encoding: chunked`: decoded with `Dechunk`. -/
+  /-- `Transfer-Encoding: chunked`: decoded by the strict decoder (`RelaySt.chunks`). -/
   | chunked
   /-- Up to the upstream's close. -/
   | close
@@ -198,6 +200,91 @@ def relayTake (left size : Nat) : Nat := min left size
 def relayCounted : Nat → List Bytes → Bytes
   | _, [] => []
   | n, c :: cs => c.take (relayTake n c.length) ++ relayCounted (n - relayTake n c.length) cs
+
+/-! ## Reading the upstream's response head -/
+
+/-- nginx's default `proxy_read_timeout` (60 s): the upstream's head must arrive within it, and
+each later read of its body must finish within it. -/
+def upstreamTimeoutMs : Nat := 60000
+
+/-- What the bytes read from the upstream so far hold. -/
+inductive UpHeadStep where
+  /-- A whole head (the bytes before the empty line) and the bytes after the empty line. -/
+  | head (h rest : ByteArray)
+  /-- The head is longer than `maxHead` (502). -/
+  | tooLarge
+  /-- No complete head yet: read more and look again from `scan`. -/
+  | more (scan : Nat)
+
+/-- Look for the end of the upstream's response head in `buf`, from `scan` (`findHeadEndFrom`,
+the request side's search; only the last two bytes of a previous read can start the empty line). -/
+def upHeadStep (buf : ByteArray) (scan : Nat) : UpHeadStep :=
+  match findHeadEndFrom buf scan with
+  | some (h, b) => if h > maxHead then .tooLarge else .head (buf.extract 0 h) (buf.extract b buf.size)
+  | none => if buf.size > maxHead then .tooLarge else .more (buf.size - min buf.size 2)
+
+/-! ## Relaying the upstream's body to the client
+
+`Main.relayLoop` only moves bytes: it feeds each piece it reads from the upstream to
+`RelaySt.feed`, sends what that says, and reads again while the state is `waiting`. -/
+
+/-- Where relaying an upstream body is. -/
+inductive RelaySt where
+  /-- `left` more bytes of a body of known length. -/
+  | counted (left : Nat)
+  /-- In a chunked body, decoded by the strict decoder of request bodies (`ChunkSt`). -/
+  | chunks (st : ChunkSt)
+  /-- A body that ends when the upstream closes. -/
+  | toClose
+  /-- The body is complete. -/
+  | finished
+  /-- The upstream's chunked encoding is malformed: stop, incomplete. -/
+  | broken
+  deriving Repr, DecidableEq, Inhabited
+
+/-- The state a relay starts in (`relayMode`): nothing to relay is complete at once. -/
+def RelaySt.start : RelayMode → RelaySt
+  | .nothing => .finished
+  | .exactly n => if n == 0 then .finished else .counted n
+  | .dechunk => .chunks .start
+  | .untilClose => .toClose
+
+/-- Does the relay read more from the upstream? -/
+def RelaySt.waiting : RelaySt → Bool
+  | .counted _ | .chunks _ | .toClose => true
+  | _ => false
+
+/-- Did the relay send the whole body, as its framing delimits it? -/
+def RelaySt.complete : RelaySt → Bool
+  | .finished => true
+  | _ => false
+
+/-- What to send the client of a piece read from the upstream. -/
+inductive RelayOut where
+  /-- The piece's first `k` bytes, unchanged. -/
+  | prefix (k : Nat)
+  /-- These decoded data bytes. -/
+  | data (b : Bytes)
+  deriving Repr, DecidableEq
+
+/-- The bytes `out` sends of the piece `d`. -/
+def RelayOut.bytes (d : ByteArray) : RelayOut → Bytes
+  | .prefix k => d.data.toList.take k
+  | .data b => b
+
+/-- One piece from the upstream: the next state and what to send. A counted body sends at most the
+bytes still owed and is finished when none are; a chunked one sends the data the decoder found and
+is finished exactly when the decoder reaches the end of the body (`broken` when it refuses the
+encoding); a close-delimited one sends everything. A relay that is not waiting sends nothing. -/
+def RelaySt.feed : RelaySt → ByteArray → RelaySt × RelayOut
+  | .counted left, d =>
+    let k := relayTake left d.size
+    (if left ≤ k then .finished else .counted (left - k), .prefix k)
+  | .chunks st, d =>
+    let r := st.feed d.data.toList
+    (if r.1 = .done then .finished else if r.1 = .err then .broken else .chunks r.1, .data r.2.1)
+  | .toClose, d => (.toClose, .prefix d.size)
+  | s, _ => (s, .prefix 0)
 
 /-! ## `Transfer-Encoding: chunked` (RFC 9112 §7.1) -/
 

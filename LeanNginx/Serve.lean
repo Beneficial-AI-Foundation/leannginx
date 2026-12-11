@@ -1,6 +1,7 @@
 import LeanNginx.Auth
 import LeanNginx.Response
 import LeanNginx.Chunked
+import Std.Net.Addr
 /-!
 # Serving a request (pure)
 
@@ -21,6 +22,10 @@ What the IO shell (`Main.lean`) used to decide itself, as pure functions with sp
 * `frame`: where a request ends in the receive buffer (head, `Content-Length` body, the next
   request; a chunked body is handed to `chunkFeed`, `LeanNginx/Chunked.lean`; `tooLargeCode`: 414 or 431 for a head that is too large), and `keepAfter`/`connHeader`: whether the connection stays open, and the
   `Connection` header that says so.
+* `connStep`, `chunkNext`: the connection loop's every decision (read more, answer, where the next
+  request starts, refuse and close); `Main.connLoop` only does the I/O around them.
+* `clientOf`, `requestVars`, `userTable`/`usersFor`, `pickIdentityBy`: the values the shell obtains
+  from outside (the peer's address, `$server_name`, the user files, the TLS identity).
 * `logEscape`, `accessLine`, `cycleLogLine`: log lines that cannot be forged by request bytes.
 -/
 namespace LeanNginx
@@ -156,6 +161,89 @@ def Frame.rejectCode : Frame → Option Nat
   | .bad code _ _ => some code
   | .tooBig _ => some 413
   | _ => none
+
+/-! ## The connection loop, one step at a time (RFC 9112 §6.3, §9.3)
+
+`Main.connLoop` only does I/O around `connStep`: it reads while the step says `readHead` or
+`readBody`, answers `serve`, feeds `chunked` to `chunkNext`, sends `refuse` and closes. Every
+position (where the body starts and ends, where the next request starts) is computed here. -/
+
+/-- nginx's `client_header_timeout` (60 s): the whole head of a connection's first request must
+arrive within it. -/
+def clientHeaderTimeoutMs : Nat := 60000
+
+/-- nginx's `client_body_timeout` (60 s): each read of a request body must finish within it. -/
+def clientBodyTimeoutMs : Nat := 60000
+
+/-- nginx's `send_timeout` (60 s), per write call (see `Main.sendW`). -/
+def sendTimeoutMs : Nat := 60000
+
+/-- The deadline for a whole request head: `client_header_timeout` for a connection's first
+request; for a later one on a kept-alive connection, `keepalive_timeout` counted from the end of
+the previous answer (idle time and the head together). -/
+def headTimeoutMs (h : HttpConf) (first : Bool) : Nat :=
+  if first then clientHeaderTimeoutMs else h.keepaliveTimeout * 1000
+
+/-- The request line of a head, for the access log (at most 8192 bytes are looked at). -/
+def firstLine (h : ByteArray) : Bytes :=
+  (headLines (h.extract 0 (min h.size 8192)).data.toList).headD []
+
+/-- What the connection loop does next with the bytes it holds. -/
+inductive ConnStep where
+  /-- No complete head yet: read more (until the head deadline) and step again, scanning for the
+  end of the head from `scan`. -/
+  | readHead (scan : Nat)
+  /-- The head of `req` is complete, its `Content-Length` body is not: send `100 Continue` if
+  `req.wants100Continue`, read until the buffer holds `need` bytes, then step again from 0. -/
+  | readBody (req : Request) (need : Nat)
+  /-- Answer `req` with `body`; the log shows `line`. If the answer keeps the connection open,
+  the next request starts with `rest`, and nothing else. -/
+  | serve (req : Request) (line : Bytes) (body rest : ByteArray)
+  /-- `req`'s body is chunked: feed `piece` (the bytes after the head) and what follows to
+  `chunkNext`, which says where the body ends. -/
+  | chunked (req : Request) (line : Bytes) (piece : ByteArray)
+  /-- Answer `code` with nginx's error page (no body when `headOnly`, a HEAD request), log it with
+  `line` and `req`, and close the connection. -/
+  | refuse (code : Nat) (headOnly : Bool) (req : Option Request) (line : Bytes)
+  deriving Inhabited
+
+/-- One step of the connection loop on the receive buffer `buf` (scanning for the end of the head
+from `scan`; `maxBody` is `client_max_body_size`): `frame`'s verdict, with `earlyReject` for a
+request line that is refused before the head is complete, `tooLargeCode` for a head over
+`maxHead`, and the body and the rest of the buffer cut at the positions `frame` found. -/
+def connStep (buf : ByteArray) (scan maxBody : Nat) : ConnStep :=
+  match frame buf scan maxBody with
+  | .needHead k =>
+    match earlyReject buf with
+    | some (code, s, e) => .refuse code false none (firstLine (buf.extract s e))
+    | none => .readHead k
+  | .tooLarge => .refuse (tooLargeCode buf) false none []
+  | .bad code s e => .refuse code false none (firstLine (buf.extract s e))
+  | .tooBig req => .refuse 413 (req.method == b!"HEAD") (some req) []
+  | .needBody req bs => .readBody req (bs + req.contentLength)
+  | .ready req hs he bs be =>
+    .serve req (firstLine (buf.extract hs he)) (buf.extract bs be) (buf.extract be buf.size)
+  | .chunked req hs he bs => .chunked req (firstLine (buf.extract hs he)) (buf.extract bs buf.size)
+
+/-- After a piece of a chunked request body. -/
+inductive ChunkNext where
+  /-- More is needed: read the next piece (within `client_body_timeout`) and continue from this
+  decoder state and decoded count. -/
+  | more (st : ChunkSt) (total : Nat)
+  /-- The body ended in this piece; the next request starts with `rest`. -/
+  | done (rest : ByteArray)
+  /-- Refused (400 malformed, 413 too large); the connection is closed. -/
+  | refuse (code : Nat)
+  deriving Inhabited
+
+/-- Feed one piece of a chunked request body (`chunkFeed`): what to do next, and the data bytes
+the piece decoded. -/
+def chunkNext (limit : Nat) (st : ChunkSt) (total : Nat) (piece : ByteArray) : ChunkNext × Bytes :=
+  match chunkFeed limit st total piece.data.toList with
+  | (.done used, out) => (.done (piece.extract used piece.size), out)
+  | (.bad, out) => (.refuse 400, out)
+  | (.tooBig, out) => (.refuse 413, out)
+  | (.more st' t', out) => (.more st' t', out)
 
 /-! ## Internal redirects and `error_page` -/
 
@@ -418,6 +506,48 @@ def answerRequest (h : HttpConf) (port : Nat) (tls : Bool) (sni : Option Bytes) 
     (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes)) : SStep :=
   if misdirected h.servers port tls sni req then .done (errorFinal h 421 [])
   else (serveRequest h port req vars users).mapFinal (condFinal h req)
+
+/-! ## What the shell hands in
+
+Each value the shell obtains from outside (the socket, the configuration files) goes through one
+of these functions, so the specs reach what runs (`SpecConn.lean`). -/
+
+/-- The client address `allow`/`deny` see: the TCP peer's address as the socket reports it
+(`getPeerName`), most significant byte first. It is computed from the socket alone, never from a
+request field (`X-Forwarded-For`, `X-Real-IP`, …). -/
+def clientOf : Std.Net.SocketAddress → ClientAddr
+  | .v4 a => .v4 (digitsVal 256 (a.addr.octets.toList.map (·.toNat)))
+  | .v6 a => .v6 (digitsVal 65536 (a.addr.segments.toList.map (·.toNat)))
+
+/-- The request's variables for server `sv`, as the shell passes them to `answerRequest`:
+`$server_name` is `sv`'s primary name (from the configuration), `$request_uri` the request's
+`originTarget`, `$remote_addr` the peer's text and `client` the peer's address (`clientOf`), both
+from the socket; `$uri`, `$args` and the method are set per hop (`ServeCtx.vars`). -/
+def requestVars (port : Nat) (peer : Bytes) (client : ClientAddr) (scheme : Bytes) (req : Request)
+    (sv : Server) : Vars :=
+  { uri := [], requestUri := req.originTarget, args := [], host := hostFor req sv,
+    method := req.method, remoteAddr := peer, serverPort := decDigits port, scheme,
+    serverName := sv.primaryName, client }
+
+/-- The `auth_basic_user_file` table: each file the shell could read, keyed by its path as written
+in the configuration, with its entries in file order (`parseUsers` of its bytes). -/
+def userTable (files : List (Bytes × Bytes)) : List (Bytes × List (Bytes × Bytes)) :=
+  files.map fun f => (f.1, parseUsers f.2)
+
+/-- The users of the file at path `p`: its entries, or none at all (nobody gets in) when the file
+could not be read. -/
+def usersFor (table : List (Bytes × List (Bytes × Bytes))) (p : Bytes) : List (Bytes × Bytes) :=
+  (table.lookup p).getD []
+
+/-- The TLS identity (certificate and key) a handshake on `port` uses, given each server's own
+(`ident`, `none` for a server without `ssl_certificate`): the identity of `certServer` (the
+SNI name's server, or the port's default without SNI) when it has one; otherwise the first server
+on the port that has one. -/
+def pickIdentityBy {α : Type} (ident : Server → Option α) (servers : List Server) (port : Nat)
+    (sni : Option Bytes) : Option α :=
+  match (certServer servers port sni).bind ident with
+  | some i => some i
+  | none => (serversOn servers port).findSome? ident
 
 /-- The interim response sent before reading a body the client is waiting to send
 (`Expect: 100-continue`, RFC 9110 §10.1.1): a status line and an empty line. -/
