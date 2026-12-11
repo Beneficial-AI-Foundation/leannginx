@@ -306,6 +306,9 @@ theorem sat_readBody (ch : Chan) (sc : Bytes) (sni : Option Bytes) (need ms : Na
 theorem bytesOf_toList (b : Bytes) : (bytesOf b).data.toList = b := by
   simp [bytesOf]
 
+theorem bytesOf_append_ba (a : Bytes) (d : ByteArray) : bytesOf a ++ d = bytesOf (a ++ d.data.toList) :=
+  ba_eq_of_toList (by simp [ba_append_toList, bytesOf_toList])
+
 /-- `100 Continue` as written. -/
 def continueEv (ch : Chan) : Ev := .send ch (bytesOf continueWire)
 
@@ -516,5 +519,343 @@ theorem sat_sendErrorPage (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Sh
         ∃ fs b, txData ch es = renderHead code fs ++ b ∧ HeadOk canKeep fs false ∧
           ∀ o, r = .ok o → o.keep = false ∧ o.status = code) :=
   sat_sendSimple S ch sc sni cx head false code _ _ [] canKeep (fun h => by cases h)
+
+/-! ## 4. What answering one request writes -/
+
+/-- No read and no close on `ch`. -/
+def NoIn (ch : Chan) (es : List Ev) : Prop := ∀ e ∈ es, (∀ r, e ≠ .recv ch r) ∧ e ≠ .close ch
+
+/-- Only writes on `ch`. -/
+def Sends (ch : Chan) (es : List Ev) : Prop := ∀ e ∈ es, ∃ b, e = .send ch b
+
+/-- The connection may stay open after the answer `r` only if its head said `keep-alive`. -/
+def KeepOK (r : Except IO.Error Out) (hk : Bool) : Prop := ∀ o, r = .ok o → o.keep = true → hk = true
+
+/-- What answering one request wrote on `ch`, as the client reads it: interim responses (1xx,
+never to HTTP/1.0), then either nothing more (`return 444`, or a failure before the head), or a
+final head that carries `Date`, `Server` and the server's `Connection` field, then content. The
+connection stays open (`keepOK`) only after a head that said `keep-alive`, which it says only when
+keep-alive is on and the request allows it (`canKeep`). Nothing is read or closed meanwhile. -/
+def Answered (ch : Chan) (minor : Nat) (canKeep : Bool) (keepOK : Bool → Prop) (es : List Ev) :
+    Prop :=
+  NoIn ch es ∧ ∃ ints, Interims minor ints ∧
+    ((txData ch es = ints ∧ keepOK false) ∨
+     ∃ code fs body hk, txData ch es = ints ++ renderHead code fs ++ body ∧ HeadOk canKeep fs hk ∧
+       keepOK hk)
+
+/-- Upstream events: connections and everything on an upstream channel. -/
+def Ev.isUp : Ev → Bool
+  | .recv (.up _) _ => true
+  | .send (.up _) _ => true
+  | .close (.up _) => true
+  | .connect _ _ => true
+  | .connectFail _ => true
+  | _ => false
+
+def upOnly (es : List Ev) : List Ev := es.filter Ev.isUp
+
+/-- What one answer did upstream: nothing, one failed connection attempt, or one connection on
+which exactly one request was written, then only reads, then the close. -/
+def UpShape (es : List Ev) : Prop :=
+  upOnly es = [] ∨ (∃ up, upOnly es = [.connectFail up]) ∨
+  ∃ up i b R, upOnly es = .connect up i :: .send (.up i) b :: (R ++ [.close (.up i)]) ∧ Reads (.up i) R
+
+/-- A channel of the client. -/
+def ClientCh (ch : Chan) : Prop := ∀ i, ch ≠ .up i
+
+theorem noIn_append {ch : Chan} {a b : List Ev} : NoIn ch (a ++ b) ↔ NoIn ch a ∧ NoIn ch b := by
+  simp only [NoIn, List.mem_append]
+  exact ⟨fun h => ⟨fun e he => h e (.inl he), fun e he => h e (.inr he)⟩,
+    fun h e he => he.elim (h.1 e) (h.2 e)⟩
+
+theorem sends_append {ch : Chan} {a b : List Ev} : Sends ch (a ++ b) ↔ Sends ch a ∧ Sends ch b := by
+  simp only [Sends, List.mem_append]
+  exact ⟨fun h => ⟨fun e he => h e (.inl he), fun e he => h e (.inr he)⟩,
+    fun h e he => he.elim (h.1 e) (h.2 e)⟩
+
+theorem sends_nil (ch : Chan) : Sends ch [] := fun _ h => absurd h List.not_mem_nil
+
+theorem sends_one (ch : Chan) (b : ByteArray) : Sends ch [.send ch b] := by
+  intro e he; simp at he; exact ⟨b, he⟩
+
+theorem sends_noIn {ch : Chan} {es : List Ev} (h : Sends ch es) : NoIn ch es := by
+  intro e he
+  obtain ⟨b, rfl⟩ := h e he
+  exact ⟨fun r h => (by cases h), fun h => (by cases h)⟩
+
+theorem upOnly_append (a b : List Ev) : upOnly (a ++ b) = upOnly a ++ upOnly b := by
+  simp [upOnly, List.filter_append]
+
+theorem upOnly_sends {ch : Chan} (hc : ClientCh ch) {es : List Ev} (h : Sends ch es) : upOnly es = [] := by
+  induction es with
+  | nil => rfl
+  | cons e es ih =>
+    obtain ⟨b, rfl⟩ := h e (by simp)
+    have := ih (fun e' he' => h e' (by simp [he']))
+    cases ch with
+    | up i => exact absurd rfl (hc i)
+    | _ => simpa [upOnly, Ev.isUp] using this
+
+theorem upShape_nil {es : List Ev} (h : upOnly es = []) : UpShape es := .inl h
+
+theorem interims_nil (minor : Nat) : Interims minor [] := .inl rfl
+
+theorem interims_append {minor : Nat} {a b : Bytes} (ha : Interims minor a) (hb : Interims minor b) :
+    Interims minor (a ++ b) := by
+  rcases ha with rfl | ⟨hm, la, rfl, hla⟩
+  · simpa using hb
+  rcases hb with rfl | ⟨_, lb, rfl, hlb⟩
+  · exact .inr ⟨hm, la, by simp, hla⟩
+  · refine .inr ⟨hm, la ++ lb, by simp, fun x hx => ?_⟩
+    rcases List.mem_append.mp hx with h | h
+    · exact hla x h
+    · exact hlb x h
+
+theorem keepAfter_canKeep {ka : Nat} {req : Request} {code : Nat} {c : Bool}
+    (h : keepAfter ka req code c = true) : (ka != 0 && req.keepAlive) = true := by
+  obtain ⟨h1, h2, -, -⟩ := (keepAfter_spec ka req code c).1.mp h
+  simp [h1, h2]
+
+theorem keepAfter_mono {ka : Nat} {req : Request} {code : Nat} {c c' : Bool}
+    (h : keepAfter ka req code c = true) (hc : c = true → c' = true) : keepAfter ka req code c' = true := by
+  obtain ⟨h1, h2, h3, h4⟩ := (keepAfter_spec ka req code c).1.mp h
+  exact (keepAfter_spec ka req code c').1.mpr ⟨h1, h2, h3, hc h4⟩
+
+/-- An answer that is one head and then only writes. -/
+theorem answered_head {ch : Chan} {minor : Nat} {canKeep : Bool} {keepOK : Bool → Prop}
+    {code : Nat} {fs : List (Bytes × Bytes)} {hk : Bool} {b : Bytes} {rest : List Ev}
+    (hh : HeadOk canKeep fs hk) (hkp : keepOK hk) (hs : Sends ch rest) :
+    Answered ch minor canKeep keepOK (.send ch (bytesOf (renderHead code fs ++ b)) :: rest) :=
+  ⟨sends_noIn (fun e he => by
+      rcases List.mem_cons.mp he with rfl | h
+      · exact ⟨_, rfl⟩
+      · exact hs e h),
+    [], interims_nil minor, .inr ⟨code, fs, b ++ txData ch rest, hk, by simp [txData, bytesOf_toList], hh, hkp⟩⟩
+
+theorem sat_sendSimple' (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx)
+    (head keep : Bool) (code : Nat) (ct body : Bytes) (extra : List (Bytes × Bytes)) (minor : Nat)
+    (canKeep : Bool) (hk : keep = true → canKeep = true) :
+    Sat (sendSimple (mops S) cx (mLink ch sc sni) head keep code ct body extra)
+      (fun r es => Sends ch es ∧ Answered ch minor canKeep (KeepOK r) es ∧
+        ∀ o, r = .ok o → o.keep = keep ∧ o.status = code) := by
+  refine Sat.mono (sat_sendSimple S ch sc sni cx head keep code ct body extra canKeep hk) ?_
+  intro r es ⟨_, ⟨b, hb⟩, fs, b', htx, hh, ho⟩
+  subst hb
+  refine ⟨sends_one ch b, ⟨sends_noIn (sends_one ch b), [], interims_nil _, .inr ⟨code, fs, b', keep,
+    by simpa using htx, hh, fun o hr hko => ?_⟩⟩, ho⟩
+  obtain ⟨h1, -⟩ := ho o hr
+  rw [← h1]; exact hko
+
+theorem sat_sendErrorPage' (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx)
+    (head : Bool) (code minor : Nat) (canKeep : Bool) :
+    Sat (sendErrorPage (mops S) cx (mLink ch sc sni) head code)
+      (fun r es => Sends ch es ∧ Answered ch minor canKeep (KeepOK r) es ∧
+        ∀ o, r = .ok o → o.keep = false ∧ o.status = code) :=
+  sat_sendSimple' S ch sc sni cx head false code _ _ [] minor canKeep (fun h => by cases h)
+
+/-! ### Files -/
+
+theorem sat_skipFile (h : FileH M) (hr : ∀ n, Sat (h.read n) (fun _ es => es = [])) :
+    ∀ fuel left, Sat (skipFile h fuel left) (fun _ es => es = []) := by
+  intro fuel
+  induction fuel with
+  | zero => intro left; exact Sat.pure rfl
+  | succ n ih =>
+    intro left
+    unfold skipFile
+    split
+    · exact Sat.pure rfl
+    · refine Sat.bind (hr _) (fun c es1 h1 => ?_) (fun e es1 h1 => by simpa using h1)
+      subst h1
+      split
+      · exact Sat.pure rfl
+      · exact Sat.mono (ih _) (fun r es h => by simpa using h)
+
+theorem sat_sendPieces (ch : Chan) (sc : Bytes) (sni : Option Bytes) (h : FileH M)
+    (hr : ∀ n, Sat (h.read n) (fun _ es => es = [])) :
+    ∀ fuel left, Sat (sendPieces (mLink ch sc sni) h fuel left) (fun _ es => Sends ch es) := by
+  intro fuel
+  induction fuel with
+  | zero => intro left; exact Sat.pure (sends_nil ch)
+  | succ n ih =>
+    intro left
+    unfold sendPieces
+    split
+    · exact Sat.pure (sends_nil ch)
+    · refine Sat.bind (hr _) (fun c es1 h1 => ?_) (fun e es1 h1 => by subst h1; exact sends_nil ch)
+      subst h1
+      split
+      · exact Sat.pure (sends_nil ch)
+      · dsimp only
+        refine Sat.bind (sat_send ch sc sni _) (fun _ es2 h2 => ?_)
+          (fun e es2 h2 => by subst h2; simpa using sends_one ch _)
+        subst h2
+        exact Sat.mono (ih _) (fun r es h => by
+          simpa using sends_append.mpr ⟨sends_one ch _, h⟩)
+
+theorem sat_mRead (n : Nat) : Sat (mRead S n) (fun _ es => es = []) := by
+  intro w hw
+  show Inv (mRead S n w).2 ∧ ∃ es, (mRead S n w).2.tr = w.tr ++ es ∧ es = []
+  unfold mRead
+  simp only [mk, ExceptT.mk]
+  split <;> exact ⟨hw, [], (List.append_nil _).symm, rfl⟩
+
+theorem sat_openFile (p : String) :
+    Sat ((mops S).openFile p) (fun r es => es = [] ∧ ∀ h, r = .ok h → h = { read := mRead S }) := by
+  intro w hw
+  show Inv (mOpen S p w).2 ∧ ∃ es, (mOpen S p w).2.tr = w.tr ++ es ∧ es = [] ∧
+    ∀ h, (mOpen S p w).1 = .ok h → h = { read := mRead S }
+  unfold mOpen
+  simp only [mk, ExceptT.mk]
+  split
+  · exact ⟨hw, [], (List.append_nil _).symm, rfl, fun h hh => by cases hh⟩
+  · exact ⟨hw, [], (List.append_nil _).symm, rfl, fun h hh => by cases hh; rfl⟩
+
+theorem sat_sendFileRange (ch : Chan) (sc : Bytes) (sni : Option Bytes) (path : String) (off len : Nat) :
+    Sat (sendFileRange (mops S) (mLink ch sc sni) path off len) (fun _ es => Sends ch es) := by
+  unfold sendFileRange
+  refine Sat.bind (sat_openFile S path) (fun h es1 h1 => ?_) (fun e es1 h1 => by rw [h1.1]; exact sends_nil ch)
+  obtain ⟨rfl, hh⟩ := h1
+  cases hh h rfl
+  refine Sat.bind (sat_skipFile _ (sat_mRead S) _ _) (fun _ es2 h2 => ?_) (fun e es2 h2 => by subst h2; exact sends_nil ch)
+  subst h2
+  refine Sat.bind (sat_sendPieces ch sc sni _ (sat_mRead S) _ _) (fun _ es3 h3 => ?_) (fun e es3 h3 => by simpa using h3)
+  exact Sat.pure (by simpa using h3)
+
+theorem sat_gzipFile (p : String) (size : Nat) (mtime : Int) (level : Nat) :
+    Sat ((mops S).gzipFile p size mtime level) (fun _ es => es = []) := by
+  show Sat (do let d ← mWhole S p; Pure.pure (Zip.Native.GzipEncode.compress d level.toUInt8)) _
+  refine Sat.bind (sat_whole S p) (fun d es1 h1 => ?_) (fun e es1 h1 => h1)
+  subst h1
+  exact Sat.pure rfl
+
+theorem sat_readWhole (p : String) (size : Nat) (mtime : Int) :
+    Sat ((mops S).readWhole p size mtime) (fun _ es => es = []) := sat_whole S p
+
+/-- A file answer: one head that is `HeadOk`, then the file's bytes; the connection stays open
+only if that head said so. -/
+theorem sat_sendFile (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx) (req : Request)
+    (path : Bytes) (size : Nat) (mtime : Int) (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) :
+    Sat (sendFile (mops S) cx (mLink ch sc sni) req path size mtime eff err)
+      (fun r es => Sends ch es ∧
+        Answered ch req.minor (cx.http.keepaliveTimeout != 0 && req.keepAlive) (KeepOK r) es) := by
+  unfold sendFile
+  dsimp only
+  split
+  · exact Sat.mono (sat_sendErrorPage' S ch sc sni cx _ 500 req.minor _) (fun r es h => ⟨h.1, h.2.1⟩)
+  · rename_i pathS hp
+    refine Sat.bind (sat_nowSecs S) (fun now es1 h1 => ?_) (fun e es1 h1 => by obtain ⟨_, t, ht⟩ := h1; cases ht)
+    obtain ⟨rfl, t, ht⟩ := h1
+    cases ht
+    refine Sat.bind (sat_baseHeadersAt S cx now) (fun base es2 h2 => ?_) (fun e es2 h2 => by cases h2.2)
+    obtain ⟨rfl, hb⟩ := h2
+    cases hb
+    split
+    · rename_i level hdrs sendBody hplan
+      refine Sat.bind (sat_gzipFile S pathS size mtime level) (fun z es3 h3 => ?_)
+        (fun e es3 h3 => by
+          subst h3
+          exact ⟨sends_nil ch, sends_noIn (sends_nil ch), [], interims_nil _, .inl ⟨rfl, fun o ho => by cases ho⟩⟩)
+      subst h3
+      have hh : HeadOk (cx.http.keepaliveTimeout != 0 && req.keepAlive)
+          (baseHeaders cx.http.serverTokens (httpDate now) ++ hdrs z.size ++
+            [connHeader (keepAfter cx.http.keepaliveTimeout req 200 true)])
+          (keepAfter cx.http.keepaliveTimeout req 200 true) := by
+        exact ⟨⟨now, by simp [baseHeaders]⟩, ⟨serverName cx.http.serverTokens, by simp [baseHeaders]⟩,
+          by simp, keepAfter_canKeep⟩
+      refine Sat.bind (sat_sendB ch sc sni _) (fun _ es4 h4 => ?_) (fun e es4 h4 => ?_)
+      · subst h4
+        split
+        · refine Sat.bind (sat_send ch sc sni z) (fun _ es5 h5 => ?_) (fun e es5 h5 => ?_)
+          · subst h5
+            refine Sat.pure ⟨by simpa using sends_append.mpr ⟨sends_one ch _, sends_one ch _⟩, ?_⟩
+            have := answered_head (minor := req.minor) (code := 200) (b := []) hh
+              (keepOK := KeepOK (.ok { status := 200, sent := z.size, keep := keepAfter cx.http.keepaliveTimeout req 200 true }))
+              (fun o ho hk => by cases ho; exact hk) (sends_one ch z)
+            simpa using this
+          · subst h5
+            refine ⟨by simpa using sends_append.mpr ⟨sends_one ch _, sends_one ch _⟩, ?_⟩
+            have := answered_head (minor := req.minor) (code := 200) (b := []) hh
+              (keepOK := KeepOK (.error e)) (fun o ho hk => by cases ho) (sends_one ch z)
+            simpa using this
+        · refine Sat.pure ⟨by simpa using sends_one ch _, ?_⟩
+          have := answered_head (minor := req.minor) (code := 200) (b := []) hh
+            (keepOK := KeepOK (.ok { status := 200, sent := 0, keep := keepAfter cx.http.keepaliveTimeout req 200 true }))
+            (fun o ho hk => by cases ho; exact hk) (sends_nil ch)
+          simpa using this
+      · subst h4
+        refine ⟨by simpa using sends_one ch _, ?_⟩
+        have := answered_head (minor := req.minor) (code := 200) (b := []) hh
+          (keepOK := KeepOK (.error e)) (fun o ho hk => by cases ho) (sends_nil ch)
+        simpa using this
+    · rename_i st hs body hplan
+      have hh : ∀ c, HeadOk (cx.http.keepaliveTimeout != 0 && req.keepAlive)
+          (baseHeaders cx.http.serverTokens (httpDate now) ++ hs ++
+            [connHeader (keepAfter cx.http.keepaliveTimeout req st c)])
+          (keepAfter cx.http.keepaliveTimeout req st c) := by
+        intro c
+        exact ⟨⟨now, by simp [baseHeaders]⟩, ⟨serverName cx.http.serverTokens, by simp [baseHeaders]⟩,
+          by simp, keepAfter_canKeep⟩
+      split
+      · refine Sat.bind (sat_sendB ch sc sni _) (fun _ es4 h4 => ?_) (fun e es4 h4 => ?_)
+        · subst h4
+          refine Sat.pure ⟨sends_one ch _, ?_⟩
+          have := answered_head (minor := req.minor) (code := st) (b := []) (hh true)
+            (keepOK := KeepOK (.ok { status := st, sent := 0, keep := keepAfter cx.http.keepaliveTimeout req st true }))
+            (fun o ho hk => by cases ho; exact hk) (sends_nil ch)
+          simpa using this
+        · subst h4
+          refine ⟨sends_one ch _, ?_⟩
+          have := answered_head (minor := req.minor) (code := st) (b := []) (hh true)
+            (keepOK := KeepOK (.error e)) (fun o ho hk => by cases ho) (sends_nil ch)
+          simpa using this
+      · rename_i off len
+        -- the ranged path: the head, then the file's pieces
+        have hranged : Sat (do
+              sendB (mLink ch sc sni) (renderHead st (baseHeaders cx.http.serverTokens (httpDate now) ++ hs ++
+                [connHeader (keepAfter cx.http.keepaliveTimeout req st true)]))
+              let n ← sendFileRange (mops S) (mLink ch sc sni) pathS off len
+              Pure.pure ({ status := st, sent := n, keep := keepAfter cx.http.keepaliveTimeout req st (n == len) } : Out))
+            (fun r es => Sends ch es ∧
+              Answered ch req.minor (cx.http.keepaliveTimeout != 0 && req.keepAlive) (KeepOK r) es) := by
+          refine Sat.bind (sat_sendB ch sc sni _) (fun _ es4 h4 => ?_) (fun e es4 h4 => ?_)
+          · subst h4
+            refine Sat.bind (sat_sendFileRange S ch sc sni pathS off len) (fun n es5 h5 => ?_)
+              (fun e es5 h5 => ?_)
+            · refine Sat.pure ⟨by simpa using sends_append.mpr ⟨sends_one ch _, h5⟩, ?_⟩
+              have := answered_head (minor := req.minor) (code := st) (b := []) (hh true)
+                (keepOK := KeepOK (.ok { status := st, sent := n, keep := keepAfter cx.http.keepaliveTimeout req st (n == len) }))
+                (fun o ho hk => by cases ho; exact keepAfter_mono hk (fun _ => rfl)) h5
+              simpa using this
+            · refine ⟨by simpa using sends_append.mpr ⟨sends_one ch _, h5⟩, ?_⟩
+              have := answered_head (minor := req.minor) (code := st) (b := []) (hh true)
+                (keepOK := KeepOK (.error e)) (fun o ho hk => by cases ho) h5
+              simpa using this
+          · subst h4
+            refine ⟨sends_one ch _, ?_⟩
+            have := answered_head (minor := req.minor) (code := st) (b := []) (hh true)
+              (keepOK := KeepOK (.error e)) (fun o ho hk => by cases ho) (sends_nil ch)
+            simpa using this
+        split
+        · refine Sat.bind (sat_readWhole S pathS size mtime) (fun data es3 h3 => ?_)
+            (fun e es3 h3 => by
+              subst h3
+              exact ⟨sends_nil ch, sends_noIn (sends_nil ch), [], interims_nil _, .inl ⟨rfl, fun o ho => by cases ho⟩⟩)
+          subst h3
+          split
+          · refine Sat.bind (sat_send ch sc sni _) (fun _ es4 h4 => ?_) (fun e es4 h4 => ?_)
+            · subst h4
+              refine Sat.pure ⟨by simpa using sends_one ch _, ?_⟩
+              have := answered_head (minor := req.minor) (code := st) (b := data.data.toList) (hh true)
+                (keepOK := KeepOK (.ok { status := st, sent := size, keep := keepAfter cx.http.keepaliveTimeout req st true }))
+                (fun o ho hk => by cases ho; exact hk) (sends_nil ch)
+              rw [bytesOf_append_ba]; exact this
+            · subst h4
+              refine ⟨by simpa using sends_one ch _, ?_⟩
+              have := answered_head (minor := req.minor) (code := st) (b := data.data.toList) (hh true)
+                (keepOK := KeepOK (.error e)) (fun o ho hk => by cases ho) (sends_nil ch)
+              rw [bytesOf_append_ba]; exact this
+          · exact Sat.mono hranged (fun r es h => by simpa using h)
+        · exact hranged
 
 end LeanNginx.Spec
