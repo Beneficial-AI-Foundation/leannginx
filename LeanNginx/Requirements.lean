@@ -8,6 +8,7 @@ import LeanNginx.SpecRfc
 import LeanNginx.SpecChunked
 import LeanNginx.SpecCond
 import LeanNginx.SpecReqLine
+import LeanNginx.SpecRouting
 /-!
 # leannginx: the requirements
 
@@ -26,7 +27,7 @@ How to read a requirement:
   read without opening the specification.
 * **The proof** cites theorems of the specification (`LeanNginx/Spec.lean`, `SpecConfig.lean`,
   `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, `SpecAccess.lean`, `SpecProxy2.lean`,
-  `SpecRfc.lean`, `SpecChunked.lean`, `SpecCond.lean`, `SpecReqLine.lean`, all in namespace
+  `SpecRfc.lean`, `SpecChunked.lean`, `SpecCond.lean`, `SpecReqLine.lean`, `SpecRouting.lean`, all in namespace
   `LeanNginx.Spec`, with
   their conformance vectors). If a definition changes so that a requirement no longer holds, the
   build fails here.
@@ -59,6 +60,19 @@ top-level `|` alternatives. `startAnchored`/`endAnchored`/`altBody` – an alter
 `^`, trailing unescaped `$`, and what is between them; `parseAlt ci fuel body` parses that body
 (`fuel` is the recursion bound `compileAlt` uses). `isRegexMeta c` – one of `\ ^ $ . | ? * + ( ) [
 ] { }`. `posixSpec name` – the ASCII definition of the POSIX class `[:name:]`.
+`r.derivs w` – the matcher's state after reading `w` (the derivative of `r` by `w`);
+`r.derivStates` – an explicit finite list of terms computed from `r` alone (`Regex.lean`);
+`r.stateBound` – the size of its largest member.
+
+*Locations.* `nginxSelect locs uri` – nginx's location search written from its documentation
+(`SpecRouting.lean`): an exact `=` match ends it; else the longest matching prefix
+(`rememberedPrefix`, first in text order among the longest) is remembered and used at once if it
+is `^~`; else the first regex location in text order that matches; else the remembered prefix.
+`regexShadows h sv` – the pairs (plain prefix location `p`, regex location `r`) of server `sv`
+where `r` can match a URI under `p` and does not refuse everything `p` refuses (`auth_basic` on
+with the same user file when `p` has it on; the same `allow`/`deny` list when `p`'s has a `deny`);
+`shadowWarnings h` – one `nginx -t` warning per such pair. `authDenied eff users authz` –
+`auth_basic` is on in `eff` and the credentials do not verify against its user file.
 
 *Responses.* `bodyless code` – 1xx, 204 or 304: statuses whose responses never carry content.
 `httpDate t` – the IMF-fixdate of `t` seconds since the epoch; `parseHttpDate b` – the instant of
@@ -179,8 +193,9 @@ What these requirements do **not** cover, so that nobody reads more into them th
    classes (`\d \w \s`, POSIX `[:name:]`); groups, other quantifiers and refused escapes are
    pinned by vectors (`vector_regex*`), not by a theorem against a PCRE semantics, and
    unsupported syntax is refused rather than guessed. Every compiled regex has at most 10,000
-   nodes and one matching step at most squares that (`regex_deriv_size`); there is no proved
-   bound on the work for a whole URI (finitely many derivatives is argued in `Regex.lean`).
+   nodes, and the matcher only ever holds one of an explicit finite list of states of the
+   pattern, so the work per byte is bounded by a constant of the pattern (R6). That constant can
+   be exponential in the pattern's size: the proof bounds it, it does not make it small.
 6. **Configuration.** R28 proves the closed world: every directive `nginx -t` accepts is
    implemented and allowed where it stands, or a listed no-effect knob, and the access-control
    directives it does not implement are refused. What is not proved is that each accepted
@@ -201,6 +216,8 @@ open LeanNginx LeanNginx.Proofs
 open LeanNginx.Spec (securityNames)
 -- `rfcFileAnswer` (RFC 9110 §13.2.2 step by step) is defined in `SpecCond.lean` (see the vocabulary).
 open LeanNginx.Spec (rfcFileAnswer rfcStep3 rfcStep4 rfcStep5)
+-- `nginxSelect` (nginx's location algorithm as documented) is defined in `SpecRouting.lean`.
+open LeanNginx.Spec (nginxSelect)
 
 /-! ## Requests (RFC 9112) -/
 
@@ -278,13 +295,16 @@ theorem R3_path_normalisation :
 
 /-! ## Choosing the location (nginx `location`) -/
 
-/-- **R4. The location is chosen in nginx's order.** The chosen location is a configured one and
-matches the URI. If it is a prefix location, no matching prefix is longer. If it is a regex
-location, it is the first regex location (in configuration order) that matches. If a plain prefix
-location was chosen, no regex location matches. Conversely, when no exact location equals the URI
-and the longest matching prefix is a `^~` location, that one is chosen, whatever regexes match.
-Which location is chosen decides which `auth_basic` and which directory apply, so this order is a
-security property.
+/-- **R4. The location is chosen exactly as nginx documents it.** For every list of locations and
+every URI, the choice *is* `nginxSelect`, nginx's search written step by step from its
+documentation: an exact `=` match ends the search; otherwise the longest matching prefix is
+remembered, and used at once if it is `^~`; otherwise the first regex location in configuration
+order that matches is used, else the remembered prefix. In particular the chosen location is a
+configured one and matches the URI; a chosen prefix location has no longer matching prefix; a
+chosen regex location is the first matching one; a plain prefix is chosen only when no regex
+location matches; a `^~` longest prefix wins whatever regexes match; and some location is chosen
+whenever one matches. Which location is chosen decides which `auth_basic`, `allow`/`deny` and
+directory apply, so this order is a security property (R15 says what `nginx -t` checks about it).
 Source: nginx documentation, `location`. primary-spec -/
 theorem R4_location_order (locs : List Location) (uri : Bytes) :
     (∀ l, selectLocation locs uri = some l →
@@ -297,14 +317,19 @@ theorem R4_location_order (locs : List Location) (uri : Bytes) :
       (∀ l ∈ locs, ¬ (l.kind = .exact ∧ l.uri = uri)) →
       (∀ l ∈ locs, isPrefixLoc l = true → isPrefixB l.uri uri = true →
         l = p ∨ l.uri.length < p.uri.length) →
-      selectLocation locs uri = some p) :=
+      selectLocation locs uri = some p) ∧
+    (∀ l ∈ locs, matchesLoc l uri = true → ∃ l', selectLocation locs uri = some l') ∧
+    selectLocation locs uri = nginxSelect locs uri :=
   ⟨fun l h => ⟨(Spec.selectLocation_sound locs uri l h).1, (Spec.selectLocation_sound locs uri l h).2,
     Spec.selectLocation_longest locs uri l h, fun re hk => Spec.selectLocation_regex locs uri l re h hk,
     Spec.selectLocation_prefix_no_regex locs uri l h⟩,
-   fun p hp hk hm hex hmax => Spec.selectLocation_noRegex_wins locs uri p hex hp hk hm hmax⟩
+   fun p hp hk hm hex hmax => Spec.selectLocation_noRegex_wins locs uri p hex hp hk hm hmax,
+   fun l hl hm => Spec.selectLocation_total locs uri l hl hm,
+   Spec.selectLocation_eq_nginxSelect locs uri⟩
 
 /-- **R5. An exact location always wins.** If a `location = /uri` equals the URI, an exact
-location for that URI is chosen, whatever else is configured.
+location for that URI is chosen, whatever else is configured (the first step of `nginxSelect`,
+R4).
 Source: nginx documentation, `location`. -/
 theorem R5_exact_location_wins (locs : List Location) (uri : Bytes)
     (he : ∃ l ∈ locs, l.kind = .exact ∧ l.uri = uri) :
@@ -323,7 +348,13 @@ most access rules:
 * `~*` ignores ASCII case for every pattern;
 * `\d`, `\w`, `\s` and POSIX classes `[:name:]` are their ASCII sets, and unknown POSIX names are
   refused;
-* every compiled regex has at most `maxReSize` (10,000) nodes (no regex blows up the matcher).
+* every compiled regex has at most `maxReSize` (10,000) nodes;
+* no regex makes the matcher's work grow with the input: for every regex the matcher's state
+  after any prefix of the URI is one of an explicit finite list computed from the regex alone
+  (`r.derivStates`, Brzozowski's theorem for the normal form `mkAlt` builds), so it has at most
+  `r.stateBound` nodes and each step builds at most `2 · stateBound²`. The bound depends only on
+  the pattern; it can be exponential in the pattern's size (a constant per pattern, not a small
+  one).
 Source: Brzozowski derivatives; PCRE2 `pcre2pattern`; nginx `location ~`, `~*`. primary-spec -/
 theorem R6_regex_exact :
     (∀ (re : Re) (uri : Bytes), regexMatches re uri = true ↔ Matches re uri) ∧
@@ -343,12 +374,18 @@ theorem R6_regex_exact :
     (∀ name, (name ∈ posixNames →
         ∃ rs, posixClass name = some rs ∧ ∀ x, CClass.mem ⟨false, rs⟩ x = posixSpec name x) ∧
       (name ∉ posixNames → posixClass name = none)) ∧
-    (∀ ci p r, compileRegex ci p = .ok r → r.size ≤ maxReSize) :=
+    (∀ ci p r, compileRegex ci p = .ok r → r.size ≤ maxReSize) ∧
+    (∀ (re : Re) (uri : Bytes), regexMatches re uri = (re.derivs uri).nullable) ∧
+    (∀ (re : Re) (w : Bytes), re.derivs w ∈ re.derivStates ∧ (re.derivs w).size ≤ re.stateBound ∧
+      ∀ x, ((re.derivs w).deriv x).size ≤ 2 * re.stateBound * re.stateBound) :=
   ⟨Spec.regexMatches_iff, fun ci p r h s => Spec.regex_alternation ci p r h s,
     fun ci pat r h => Spec.regex_anchors ci pat r h,
     fun p hp r h s => Spec.regex_literal p hp r h s,
     fun p r h s => Spec.regex_ci_lower p r h s, Spec.regex_escape_classes,
-    Spec.regex_posix_classes, fun ci p r h => Spec.regex_size_cap ci p r h⟩
+    Spec.regex_posix_classes, fun ci p r h => Spec.regex_size_cap ci p r h,
+    fun re uri => (Spec.regex_finite_states re).1 uri,
+    fun re w => ⟨(Spec.regex_finite_states re).2.1 w, (Spec.regex_finite_states re).2.2.1 w,
+      (Spec.regex_finite_states re).2.2.2 w⟩⟩
 
 /-! ## Serving files (nginx `root`, `alias`, `index`, `autoindex`, `try_files`) -/
 
@@ -462,9 +499,11 @@ theorem R13_internal_redirects (h : HttpConf) (sv : Server) (req req' : Request)
 
 /-- **R14. A file is served only as a file of the location whose access check passed.** If the
 answer is a file, it is the file of some path that selects the *same* location that handled the
-request, and that location's `auth_basic` check passed for the request's credentials. A
-`try_files` entry that names another location's file is handed to that location (internal
-redirect), so its own check decides.
+request (the location chosen for the URI, R4), and that location's `auth_basic` check passed for
+the request's credentials. A `try_files` entry that names another location's file is handed to
+that location (internal redirect), so its own check decides. The check that applies is the
+*chosen* location's: a regex location chosen for `/vault/x.png` applies its own rules, not those
+of `location /vault/` (as in nginx); R15 says when `nginx -t` warns about that.
 Source: nginx `auth_basic`; CWE-284, CWE-863. primary-spec -/
 theorem R14_file_authorized (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
     (np : NPath) (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes)
@@ -476,28 +515,59 @@ theorem R14_file_authorized (h : HttpConf) (sv : Server) (req : Request) (v : Va
       authDenied (effective h sv l) users authz = false :=
   Spec.routeAuth_file_authorized h sv req v np users authz o p size mtime hr
 
-/-- **R15. No content without access.** If the answer hands out content (a file, a directory
-listing or a proxied response), the `auth_basic` check of the location that handled the request
-passed. A `return` may answer without credentials, as in nginx, but never with content.
-Source: nginx `auth_basic`; CWE-284. -/
-theorem R15_content_authorized (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
-    (np : NPath) (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes)
-    (o : Bytes → Option Kind)
-    (hc : ((routeAuth h sv req v np users authz).run o).isContent = true) :
-    authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
-      users authz = false :=
-  Spec.routeAuth_content_authorized h sv req v np users authz o hc
+/-- **R15. No content without access, and no regex location silently takes a protected prefix's
+URIs.** (a) If the answer hands out content (a file, a directory listing or a proxied response),
+the `auth_basic` check of the location that handled the request (the chosen one, R4) passed. A
+`return` may answer without credentials, as in nginx, but never with content. (b) nginx lets the
+first matching regex location win over a plain (not `^~`) prefix location, so with
+`location /vault/ { auth_basic …; }` and `location ~ \.png$ { }` the URI `/vault/x.png` is
+answered without the password (in nginx too). `nginx -t` prints a warning for every pair of a
+plain prefix location and a regex location that can match a URI under it (checked on the regex's
+derivative by the prefix) without refusing everything the prefix location refuses
+(`shadowWarnings`). When it prints none, then for every server, every plain prefix location `p`
+and every URI under `p`'s path, the chosen location is either not a regex location, and then its
+path is `p`'s or a longer one under it (a location the operator wrote for that path, which
+decides as written), or a regex location that refuses every request `p`'s `auth_basic` refuses
+and every client `p`'s `allow`/`deny` refuses. A `^~` prefix location is not checked: regexes are
+never tried when it is the longest prefix, and a regex can only answer under it through a longer
+plain prefix location written under it, which is itself checked. The warning does not stop the
+server (nginx accepts such a configuration).
+Source: nginx `auth_basic`, `location`; CWE-284, CWE-863. -/
+theorem R15_content_authorized :
+    (∀ (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
+      (users : Bytes → List (Bytes × Bytes)) (authz : Option Bytes) (o : Bytes → Option Kind),
+      ((routeAuth h sv req v np users authz).run o).isContent = true →
+      authDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
+        users authz = false) ∧
+    (∀ ds cfg w, elabConfig ds = .ok (cfg, w) →
+      (∀ m ∈ shadowWarnings cfg.http, m ∈ w) ∧
+      (shadowWarnings cfg.http = [] → ∀ sv ∈ cfg.http.servers, ∀ p ∈ sv.locations, p.kind = .pre →
+        ∀ uri, isPrefixB p.uri uri = true →
+        ∃ l, selectLocation sv.locations uri = some l ∧ l ∈ sv.locations ∧
+          ((∀ re, l.kind ≠ .regex re) → isPrefixB p.uri l.uri = true) ∧
+          (∀ re, l.kind = .regex re →
+            (∀ users authz, authDenied (effective cfg.http sv p) users authz = true →
+              authDenied (effective cfg.http sv l) users authz = true) ∧
+            (∀ c, accessDenied (effective cfg.http sv p) c = true →
+              accessDenied (effective cfg.http sv l) c = true)))) :=
+  ⟨fun h sv req v np users authz o hc => Spec.routeAuth_content_authorized h sv req v np users authz o hc,
+   fun ds cfg w h => Spec.elabConfig_no_shadow ds cfg w h⟩
 
-/-- **R16. Credentials are checked against the user file, exactly as nginx does, with bounded
-work.** Access is granted *exactly* when the `Authorization` value decodes to a user name and
-password, the user file has an entry for that user with no earlier entry for the same user (the
-first line wins, as in nginx), and the password verifies against that entry's hash. A stored
+/-- **R16. Credentials are checked against the user file as nginx does for `$5$` hashes, with a
+bounded buffer.** Access is granted *exactly* when the `Authorization` value decodes to a user
+name and password, the user file has an entry for that user with no earlier entry for the same
+user (the first line wins, as in nginx), and the password verifies against that entry's hash. The
+entries are the file's lines in file order: `parseUsers` of a file is the entries of its first line
+followed by those of the rest, and a line gives at most one entry, so "earlier entry" means
+"earlier line of the file". Any other hash format lets nobody in. A stored
 SHA-256-crypt hash is used only within glibc's bounds (1000 ≤ rounds ≤ 999,999,999, a salt of at
 most 16 bytes); a hash outside them, or one that does not parse, verifies no password (a line
 with `rounds=10` lets nobody in). `verifyCrypt` is the real SHA-256-crypt: Drepper's reference
 vector (`rounds=1000`) verifies, every block and round evaluated by the kernel. Passwords longer
-than `maxPasswordLen` (511) are refused before any hashing, and the SHA-256-crypt work for an
-accepted length is bounded (no allocation-based denial of service).
+than `maxPasswordLen` (511) are refused before any hashing, and the largest buffer the hashing
+builds for an accepted password is under 256 KiB (no allocation-based denial of service); the
+hashing work is proportional to the stored rounds. Not covered: which user file the shell hands
+in for a location (it reads each `auth_basic_user_file` once at startup and looks it up by path).
 Source: RFC 7617; nginx `auth_basic_user_file`; U. Drepper, "Unix crypt using SHA-256 and
 SHA-512"; CWE-287, CWE-400. primary-spec -/
 theorem R16_basic_auth :
@@ -510,11 +580,13 @@ theorem R16_basic_auth :
     verifyCrypt b!"$5$rounds=1000$roundstoolow$yfvwcWrQ8l/K0DAWyuPMDNHpIVlTQebY9l/gL972bIC"
       b!"the minimum number is still observed" = true ∧
     (∀ h pw : Bytes, maxPasswordLen < pw.length → verifyCrypt h pw = false) ∧
-    (∀ pw : Bytes, pw.length ≤ maxPasswordLen → (repeatB (toBA pw) (toBA pw).size).size ≤ 511 * 511) :=
+    (∀ pw : Bytes, pw.length ≤ maxPasswordLen → (repeatB (toBA pw) (toBA pw).size).size ≤ 511 * 511) ∧
+    (∀ a b : Bytes, parseUsers (a ++ 10 :: b) = parseUsers a ++ parseUsers b) ∧
+    (∀ l : Bytes, (10 : UInt8) ∉ l → (parseUsers l).length ≤ 1) :=
   ⟨Spec.basicOk_exact, Spec.parseCrypt5_glibc_bounds, Spec.verifyCrypt_refuses_unparsed,
     Spec.verifyCrypt_drepper_rounds1000,
     fun h pw hl => Spec.verifyCrypt_long_password h pw hl,
-    fun pw hl => Spec.cryptWork_bounded pw hl⟩
+    fun pw hl => Spec.cryptWork_bounded pw hl, Spec.parseUsers_append, Spec.parseUsers_line⟩
 
 /-! ## Reverse proxy (nginx `proxy_pass`) -/
 
@@ -1024,7 +1096,11 @@ another location that refuses the client is an internal redirect made without a 
 answer is the same whether or not the file exists. (c) `deny all` with only `deny` rules before
 it refuses every client. (d) `cidrMatch` is exactly "same first `len` bits": as bits, and as
 equality after dropping the low `w - len` bits; parsed prefixes fit the address width.
-Not covered: the shell's reading of the peer address (unverified); an `error_page` hop for some
+The client checked is the request's `v.client`. Not covered: how the shell fills it in. It
+passes the TCP peer of the accepted socket (`getPeerName`, converted by `Main.clientOf`, both
+unverified; behind a load balancer that is the balancer), and `unknown` when the peer cannot be
+read, which only `all` rules match (so `allow …; deny all;` refuses it). Also not covered: an
+`error_page` hop for some
 other error that leads into a refusing location answers that first error's page (no recursive
 `error_page`; nginx would answer 403 there), still without the location's content; with an
 `error_page 403` the answer is that page's, as for any error (R29, R32); `satisfy`,
