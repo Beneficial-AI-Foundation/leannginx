@@ -314,6 +314,8 @@ configuration text (`__HOST__` = `hackme.click`, TLS lines on, `include mime.typ
 `serverView pfx cfg` – per server: names, ports with TLS, server `return`, and per location:
 modifier (`""` prefix, `=`, `^~`, `~`), URI, effective `auth_basic`, user file, `root`, `alias`.
 
+*Directories (R58).* `statFile k`, `statDir k` – `stat` reported a regular file, a directory.
+
 *The limiter's I/O (R67).* `LimIO` – what the shell did with the limiter in a model run: a call
 with its reply, or a wait (`World.lio` records them). `LimLog k L` – the records of one request of
 client `k`: nothing, or an `ask` with its reply `r`, then `pauseLog r.delay` (one wait of exactly
@@ -2914,13 +2916,18 @@ element of the list can be a file with an absolute path" and "using an index fil
 internal redirect". For a directory request, the first `index` name that is a safe segment and
 exists is served by an internal redirect to it; an absolute name reached in the list is an
 internal redirect to that path with the request's query, without a `stat`; then a listing, 403
-or 404. Routing starts again at the target, so every guarantee of internal redirects holds for it
+or 404. As in nginx (`ngx_http_index_test_dir`), a relative name that is missing makes the
+directory itself be checked: when it is not a directory the answer is 404, also when a later
+absolute name would have redirected. Routing starts again at the target, so every guarantee of internal redirects holds for it
 (R14, R29: the target location's `allow`/`deny` and `auth_basic`, confinement under its root).
 `nginx -t` accepts an absolute name only as the last of its directive and only when it normalises.
 Source: nginx `ngx_http_index_module`; RFC 3986 §5.2.4. -/
 theorem R58_absolute_index :
     (∀ (eff : Settings) (np : NPath) (base : Bytes) (segs idxs : List Bytes) (o : Bytes → Option Kind),
       (serveDir eff np base segs idxs).run o =
+        if ((idxs.takeWhile (fun i => !(segOk i && statFile (o (base ++ joinSegs (segs ++ [i]))) ||
+            i.head? == some 47))).any segOk && !statDir (o (base ++ joinSegs segs))) = true then .error 404
+        else
         match idxs.find? (fun i => segOk i && statFile (o (base ++ joinSegs (segs ++ [i]))) ||
             i.head? == some 47) with
         | some i =>

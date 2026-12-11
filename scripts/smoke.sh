@@ -504,6 +504,7 @@ http { access_log off;
     location /cl/ { limit_req zone=r1s burst=5; limit_conn c1 1; root $TMP/lim; }
     location /d/ { root $TMP/lim; index /home.html; }
     location /d2/ { root $TMP/lim; index /secret.html; }
+    location /d3/ { root $TMP/lim; index none.html /home.html; }
     location = /home.html { root $TMP/lim; }
     location = /secret.html { deny all; root $TMP/lim; }
     location /retabs/ { return 301 http://\$host:\$server_port\$uri\$is_args\$args; }
@@ -520,6 +521,7 @@ wait $CL
 check "limit_req delay: the held request is answered" 200 "$(cat "$TMP/cl2")"
 check "absolute index: internal redirect with the query" "abs index" "$(curl -s "$B/d/?q=1")"
 check "absolute index: the target location's deny applies" 403 "$(code $B/d2/)"
+check "absolute index after a missing name: 404 when the directory does not exist (nginx)" "404 abs index" "$(code $B/d3/nodir/) $(mkdir -p "$TMP/lim/d3/sub"; curl -s $B/d3/sub/)"
 check "redirect to \$host:\$server_port" "http://127.0.0.1:$PORT/retabs/x?a=1" "$(curl -s -D - -o /dev/null "$B/retabs/x?a=1" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
 limconf() { printf 'worker_processes 1;http{%s server{listen 127.0.0.1:%d;%s}}\n' "$1" "$PORT" "$2" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?; }
 check "-t: limit zones with one worker; undeclared zone, other key, limit 0 refused" "0 1 1 1" "$(limconf 'limit_req_zone $binary_remote_addr zone=z:1m rate=1r/s; limit_conn_zone $binary_remote_addr zone=c:1m;' 'location / { limit_req zone=z burst=5 nodelay; limit_conn c 2; }') $(limconf '' 'limit_req zone=nope;') $(limconf 'limit_req_zone $remote_addr zone=z:1m rate=1r/s;' '') $(limconf 'limit_conn_zone $binary_remote_addr zone=c:1m;' 'limit_conn c 0;')"

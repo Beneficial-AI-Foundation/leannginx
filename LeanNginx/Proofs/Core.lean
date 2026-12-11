@@ -309,7 +309,11 @@ theorem serveDir_ends (P : Action → Prop) (eff : Settings) (np : NPath) (base 
       intro r
       split
       · exact hint _ _
-      · exact serveDir_ends P eff np base segs hint hauto herr rest
+      · simp only [Step.Ends]
+        intro r'
+        split
+        · exact serveDir_ends P eff np base segs hint hauto herr rest
+        · exact herr 404 (by decide) (by decide)
     · split
       · rcases absIndex_cases idx with ⟨np', _, he⟩ | he <;> rw [he]
         · exact hint _ _
@@ -593,8 +597,16 @@ def statFile : Option Kind → Bool
   | some (.file _ _) => true
   | _ => false
 
+/-- Does `stat` report a directory? -/
+def statDir : Option Kind → Bool
+  | some .dir => true
+  | _ => false
+
 theorem serveDir_run (eff : Settings) (np : NPath) (base : Bytes) (segs : List Bytes)
     (o : Bytes → Option Kind) : ∀ idxs, (serveDir eff np base segs idxs).run o =
+      if ((idxs.takeWhile (fun i => !(segOk i && statFile (o (base ++ joinSegs (segs ++ [i]))) ||
+          i.head? == some 47))).any segOk && !statDir (o (base ++ joinSegs segs))) = true then .error 404
+      else
       match idxs.find? (fun i => segOk i && statFile (o (base ++ joinSegs (segs ++ [i]))) ||
           i.head? == some 47) with
       | some i =>
@@ -608,7 +620,8 @@ theorem serveDir_run (eff : Settings) (np : NPath) (base : Bytes) (segs : List B
         | some .dir => if eff.autoindex.getD false then .autoindex (base ++ joinSegs segs) else .error 403
         | _ => .error 404
   | [] => by
-    simp only [serveDir, Step.run, List.find?_nil]
+    simp only [serveDir, Step.run, List.find?_nil, List.takeWhile_nil, List.any_nil, Bool.false_and,
+      Bool.false_eq_true, ↓reduceIte]
     cases o (base ++ joinSegs segs) with
     | none => rfl
     | some k => cases k <;> rfl
@@ -617,23 +630,30 @@ theorem serveDir_run (eff : Settings) (np : NPath) (base : Bytes) (segs : List B
     simp only [serveDir]
     by_cases hok : segOk idx = true
     · have h47 : (idx.head? == some 47) = false := beq_eq_false_iff_ne.mpr (segOk_head_ne idx hok)
-      simp only [hok, ↓reduceIte, Step.run, List.find?_cons, Bool.true_and, h47, Bool.or_false]
-      cases hk : o (base ++ joinSegs (segs ++ [idx])) with
-      | none => simpa [statFile] using ih
-      | some k =>
-        cases k with
-        | file s m => simp [statFile, h47]; rfl
-        | dir => simpa [statFile] using ih
+      simp only [hok, ↓reduceIte, Step.run, List.find?_cons, List.takeWhile_cons, Bool.true_and, h47,
+        Bool.or_false]
+      rcases hk : o (base ++ joinSegs (segs ++ [idx])) with _ | ⟨s, m⟩ | _
+      rotate_left
+      · simp [statFile, h47]; rfl
+      all_goals
+        simp only [statFile, Step.run, List.any_cons, hok, Bool.true_or, Bool.true_and,
+          Bool.false_eq_true, Bool.false_or, Bool.not_false]
+        cases hd : o (base ++ joinSegs segs) with
+        | none => simp [statDir, Step.run, hok]
+        | some k =>
+          cases k with
+          | file s m => simp [statDir, Step.run, hok]
+          | dir => simpa [statDir, statFile, hd] using ih
     · by_cases h47 : (idx.head? == some 47) = true
       · simp only [hok, h47, Bool.false_eq_true, ↓reduceIte, List.find?_cons, Bool.false_and,
-          Bool.false_or]
+          Bool.false_or, List.takeWhile_cons, Bool.not_true, List.any_nil]
         rcases absIndex_cases idx with ⟨np', hn, he⟩ | he <;> rw [he]
         · simp only [Step.run, hn]
         · have hn : normalizeDecoded idx = none := by
             unfold absIndex at he; revert he; cases normalizeDecoded idx <;> simp
           simp only [Step.run, hn]
       · simp only [hok, h47, Bool.false_eq_true, ↓reduceIte, List.find?_cons, Bool.false_and,
-          Bool.false_or]
+          Bool.false_or, List.takeWhile_cons, Bool.not_false, List.any_cons]
         exact ih
 
 /-! ## MIME types -/

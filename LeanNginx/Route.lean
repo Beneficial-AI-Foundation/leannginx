@@ -414,13 +414,18 @@ The redirect goes to the directory's own segments plus the index name, so the fi
 is the one that was just found: nothing is re-parsed, decoded or split at `?`.
 An absolute name (`index /index.html;`) is, as in nginx, an internal redirect to that path with
 the request's query, made when the list reaches it and without a `stat` (`absIndex`): routing
-starts again there, so that location's access rules and `auth_basic` apply. -/
+starts again there, so that location's access rules and `auth_basic` apply.
+As in nginx (`ngx_http_index_test_dir`), a relative name that is not a file makes the directory
+itself be checked: if it is not a directory the answer is 404 there, before any later name
+(an absolute one included) is tried. -/
 def serveDir (eff : Settings) (np : NPath) (base : Bytes) (segs : List Bytes) : List Bytes → Step
   | idx :: rest =>
     if segOk idx then
       .stat (base ++ joinSegs (segs ++ [idx])) fun
         | some (.file _ _) => .done (.internal { segs := np.segs ++ [idx], dir := false } none)
-        | _ => serveDir eff np base segs rest
+        | _ => .stat (base ++ joinSegs segs) fun
+          | some .dir => serveDir eff np base segs rest
+          | _ => .done (.error 404)
     else if idx.head? == some 47 then absIndex idx
     else serveDir eff np base segs rest
   | [] =>

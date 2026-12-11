@@ -99,7 +99,12 @@ theorem serveDir_confined (eff : Settings) (np : NPath) (base : Bytes) (segs : L
       · intro r
         split
         · simp [Step.Confined]
-        · exact serveDir_confined eff np base segs hs rest
+        · simp only [Step.Confined]
+          refine ⟨⟨segs, hs, rfl⟩, ?_⟩
+          intro r'
+          split
+          · exact serveDir_confined eff np base segs hs rest
+          · simp [Step.Confined]
     · split
       · rcases absIndex_cases idx with ⟨np', _, he⟩ | he <;> rw [he] <;> simp [Step.Confined]
       · exact serveDir_confined eff np base segs hs rest
@@ -297,7 +302,11 @@ theorem serveDir_redirects (eff : Settings) (np : NPath) (base : Bytes) (segs : 
         cases List.mem_append.mp hm with
         | inl e => exact hnp s e
         | inr e => simp at e; subst e; exact hok
-      · exact serveDir_redirects eff np base segs hnp rest
+      · simp only [Step.RedirectsSafe]
+        intro r'
+        split
+        · exact serveDir_redirects eff np base segs hnp rest
+        · simp [Step.RedirectsSafe, Action.RedirectSafe]
     · split
       · rcases absIndex_cases idx with ⟨np', hn, he⟩ | he <;> rw [he]
         · exact normalizeDecoded_safe _ _ hn
@@ -399,7 +408,10 @@ theorem serveDir_noProxy (eff : Settings) (np : NPath) (base : Bytes) (segs : Li
     · simp only [Step.NoProxy]
       intro r; split
       · simp [Step.NoProxy]
-      · exact serveDir_noProxy eff np base segs rest
+      · simp only [Step.NoProxy]
+        intro r'; split
+        · exact serveDir_noProxy eff np base segs rest
+        · simp [Step.NoProxy]
     · split
       · rcases absIndex_cases idx with ⟨np', _, he⟩ | he <;> rw [he] <;> simp [Step.NoProxy]
       · exact serveDir_noProxy eff np base segs rest

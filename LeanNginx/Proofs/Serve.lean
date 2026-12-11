@@ -40,7 +40,13 @@ theorem serveDir_autoindex (eff : Settings) (np : NPath) (base : Bytes) (segs : 
       generalize o (base ++ joinSegs (segs ++ [idx])) = r
       intro h
       rcases r with _ | ⟨_, _⟩ | _ <;> simp only [Step.run] at h
-      all_goals first | exact serveDir_autoindex eff np base segs o rest p h | cases h
+      all_goals first
+        | cases h
+        | (revert h
+           generalize o (base ++ joinSegs segs) = r2
+           intro h
+           rcases r2 with _ | ⟨_, _⟩ | _ <;> simp only [Step.run] at h
+           all_goals first | exact serveDir_autoindex eff np base segs o rest p h | cases h)
     · split at h
       · rcases absIndex_cases idx with ⟨np', _, he⟩ | he <;> rw [he] at h <;> cases h
       · exact serveDir_autoindex eff np base segs o rest p h
@@ -384,7 +390,13 @@ theorem serveDir_ne_file (eff : Settings) (np : NPath) (base : Bytes) (segs : Li
       generalize o (base ++ joinSegs (segs ++ [idx])) = r
       intro h
       rcases r with _ | ⟨_, _⟩ | _ <;> simp only [Step.run] at h
-      all_goals first | exact serveDir_ne_file eff np base segs o rest p size mtime h | cases h
+      all_goals first
+        | cases h
+        | (revert h
+           generalize o (base ++ joinSegs segs) = r2
+           intro h
+           rcases r2 with _ | ⟨_, _⟩ | _ <;> simp only [Step.run] at h
+           all_goals first | exact serveDir_ne_file eff np base segs o rest p size mtime h | cases h)
     · split at h
       · rcases absIndex_cases idx with ⟨np', _, he⟩ | he <;> rw [he] at h <;> cases h
       · exact serveDir_ne_file eff np base segs o rest p size mtime h
