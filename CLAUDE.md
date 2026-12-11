@@ -91,7 +91,7 @@
 - No runtime unit tests. The `Spec*.lean` files are the test suite; sections name the nginx
   feature and the nginx-tests script it corresponds to.
 - New or changed behaviour gets a spec (docstring saying what it guarantees). Then run
-  `./audit.sh`: it regenerates `LeanNginx/Audit.lean` (requirements and specs; 717 theorems as of
+  `./audit.sh`: it regenerates `LeanNginx/Audit.lean` (requirements and specs; 761 theorems as of
   2026-12-11) and fails on any axiom other than `propext`, `Classical.choice`, `Quot.sound`.
 - `docs/function-audit.md` records the per-function coverage audit (HAS / TRANSITIVE / WORTH /
   SKIP); update its tables when a function gains or loses a spec.
@@ -115,4 +115,4 @@
 - The audit allows lean-zip's `bv_decide` axioms only for `gzip_roundtrip` (`BV_DECIDE_OK` in
   `scripts/gen_audit.py`).
 - `Except` gets `DecidableEq` via `deriving instance` at the top of `Spec.lean`.
-- `scripts/smoke.sh` has 223 checks; behaviour fixes get a live check or a `-t` refusal check.
+- `scripts/smoke.sh` has 235 checks; behaviour fixes get a live check or a `-t` refusal check.
