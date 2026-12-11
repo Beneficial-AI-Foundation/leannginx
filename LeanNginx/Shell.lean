@@ -460,29 +460,33 @@ def runServe (o : Ops m) : SStep → m Final
     let r ← o.stat p
     runServe o (k r)
 
-/-- Serve one parsed request: `answerRequest` decides (421 for a misdirected request, internal
-redirects, `error_page`, at most `maxHops` hops, preconditions), this function only moves the
-bytes. -/
-def handle (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (body : ByteArray) : m Out := do
-  let head := req.method == b!"HEAD"
-  let ka := cx.http.keepaliveTimeout
-  let f ← runServe o
-    (answerRequest cx.http cx.port (c.scheme == b!"https") c.sni req
-      (requestVars cx.port (ofStr cx.peer) cx.client c.scheme req) (usersFor cx.users))
-  let f ← match f with
-    | .cycle uri => do
-      o.warn (toStr (cycleLogLine uri))
-      pure (cycleFinal cx.http)
-    | f => pure f
-  match f with
-  | .simple code ct b ex => sendSimple o cx c head (keepAfter ka req code true) code ct b ex
+/-- Send the answer `f` that `answerRequest` decided. -/
+def sendAnswer (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (body : ByteArray) :
+    Final → m Out
+  | .simple code ct b ex =>
+    sendSimple o cx c (req.method == b!"HEAD") (keepAfter cx.http.keepaliveTimeout req code true)
+      code ct b ex
   | .listing dir uri code ex => do
     let es ← o.listDir dir
-    sendSimple o cx c head (keepAfter ka req code true) code b!"text/html" (autoindexPage uri es) ex
+    sendSimple o cx c (req.method == b!"HEAD") (keepAfter cx.http.keepaliveTimeout req code true)
+      code b!"text/html" (autoindexPage uri es) ex
   | .file path size mtime eff err => sendFile o cx c req path size mtime eff err
   | .proxy up target method fwd adds sets pv =>
     proxyRequest o cx c req (if fwd then body else .empty) up target method adds sets pv
   | .close | .cycle _ => pure { status := 444, sent := 0, keep := false }
+
+/-- Serve one parsed request: `answerRequest` decides (421 for a misdirected request, internal
+redirects, `error_page`, at most `maxHops` hops, preconditions), this function only moves the
+bytes. -/
+def handle (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (body : ByteArray) : m Out := do
+  let f ← runServe o
+    (answerRequest cx.http cx.port (c.scheme == b!"https") c.sni req
+      (requestVars cx.port (ofStr cx.peer) cx.client c.scheme req) (usersFor cx.users))
+  match f with
+  | .cycle uri => do
+    o.warn (toStr (cycleLogLine uri))
+    sendAnswer o cx c req body (cycleFinal cx.http)
+  | f => sendAnswer o cx c req body f
 
 /-- After a request's head (and a `Content-Length` body) is read: the step to act on. A pending
 body gets `100 Continue` first if the client asked for it (RFC 9110 §10.1.1), then it is read and
