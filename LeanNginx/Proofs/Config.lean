@@ -632,6 +632,8 @@ theorem elabServer_ok (d : Directive) (sv : Server) (h : elabServer d = .ok sv) 
   obtain ⟨sv0, hf, h⟩ := h
   rw [ebind_ok] at h
   obtain ⟨_, _, h⟩ := h
+  rw [ebind_ok] at h
+  obtain ⟨_, _, h⟩ := h
   rw [epure_ok] at h
   refine ⟨body, ha, hblk, sv0, hf, ?_⟩
   unfold withDefaultListen at h
@@ -901,6 +903,8 @@ theorem elabServer_ret (d : Directive) (sv : Server) (h : elabServer d = .ok sv)
   obtain ⟨_, hblk⟩ := (blockBody_ok d body).mp hb
   rw [ebind_ok] at h
   obtain ⟨sv0, hf, h⟩ := h
+  rw [ebind_ok] at h
+  obtain ⟨_, _, h⟩ := h
   rw [ebind_ok] at h
   obtain ⟨_, _, h⟩ := h
   rw [epure_ok] at h

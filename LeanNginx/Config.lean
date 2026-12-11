@@ -268,7 +268,9 @@ def parseTime (b : Bytes) : Option Nat :=
     if mul == 0 then parseNat? b else (· * mul) <$> parseNat? b.dropLast
   | none => none
 
-/-- `8080`, `127.0.0.1:8080`, `*:8080`, `localhost:8080`, `[::]:8080`, plus `default_server`. -/
+/-- `8080`, `127.0.0.1:8080`, `*:8080`, `localhost:8080`, `[::]:8080`, plus `default_server`.
+`*` and `0.0.0.0` mean every IPv4 address (stored as `none`, like a bare port); any other
+address must be an IPv4 or IPv6 address. -/
 def parseListen (args : List Bytes) : Except String Listen := do
   match args with
   | [] => throw "invalid number of arguments in \"listen\" directive"
@@ -289,9 +291,17 @@ def parseListen (args : List Bytes) : Except String Listen := do
         | (h, some p) => (some h, p)
     let some port := parseNat? portB | throw s!"invalid port in \"{toStr a}\" of the \"listen\" directive"
     unless 0 < port && port < 65536 do throw s!"invalid port in \"{toStr a}\" of the \"listen\" directive"
-    let addr := match addr with
-      | some h => if h == b!"*" then none else if h == b!"localhost" then some "127.0.0.1" else some (toStr h)
+    let addrB : Option Bytes := match addr with
+      | some h => if h == b!"*" || h == b!"0.0.0.0" then none
+                  else if h == b!"localhost" then some b!"127.0.0.1" else some h
       | none => none
+    -- The address must be one the server can match a connection's local address against
+    -- (`listenAddr`): an IPv4 or IPv6 address. nginx would resolve a host name here; leannginx
+    -- cannot bind one either, so it is refused now rather than when binding.
+    let addr := addrB.map toStr
+    if let some hb := addrB then
+      unless (parseV4 hb).isSome || (parseV6 hb).isSome do
+        throw s!"host not found in \"{toStr a}\" of the \"listen\" directive (only IPv4/IPv6 addresses, \"*\" and \"localhost\" are supported)"
     pure { addr, port, default := dflt, ssl := opts.contains b!"ssl" }
 
 /-- `proxy_pass http://host[:port][/uri]` -/
@@ -843,10 +853,30 @@ def checkSelfProxy (sv : Server) : Except String Unit :=
     .error s!"\"proxy_pass http://{up.host}:{up.port}\" in location \"{toStr loc.uri}\" points back at this server (it listens on {at_}:{l.port}): every request would be forwarded to itself until connections run out (RFC 9110 §7.6). Point \"proxy_pass\" at the backend's own address and port"
   | none => .ok ()
 
+/-- A redirect `return` text of a server or one of its locations that uses `$server_name`. -/
+def serverNameRedirect (sv : Server) : Option Bytes :=
+  (sv.ret :: sv.locations.map (·.ret)).findSome? fun r =>
+    match r with
+    | some (c, some t) =>
+      if [301, 302, 303, 307, 308].contains c && (varRefs (t.length + 1) t).contains b!"server_name"
+      then some t else none
+    | _ => none
+
+/-- `nginx -t` refuses a redirect that writes `$server_name` in a server without a name: the
+variable is empty there, so `https://$server_name$request_uri` would have no host (for
+`GET //evil.com/x`, `https:////evil.com/x`, which browsers read as `evil.com`). -/
+def checkRedirectHost (sv : Server) : Except String Unit :=
+  if (sv.names.headD []).isEmpty then
+    match serverNameRedirect sv with
+    | some t => .error s!"\"return … {toStr t}\" uses $server_name, but this server has no (or an empty) first \"server_name\": the redirect would have no host. Name the server or write the host"
+    | none => .ok ()
+  else .ok ()
+
 def elabServer (d : Directive) : Except String Server := do
   let body ← blockBody d
   let sv ← foldBody serverStep {} body
   checkSelfProxy (withDefaultListen sv)
+  checkRedirectHost (withDefaultListen sv)
   pure (withDefaultListen sv)
 
 /-- `types { type ext…; }` entries in text order, as (extension, type). -/

@@ -9,6 +9,7 @@ import LeanNginx.SpecChunked
 import LeanNginx.SpecCond
 import LeanNginx.SpecReqLine
 import LeanNginx.SpecConn
+import LeanNginx.SpecVhost
 /-!
 # leannginx: the requirements
 
@@ -27,7 +28,8 @@ How to read a requirement:
   read without opening the specification.
 * **The proof** cites theorems of the specification (`LeanNginx/Spec.lean`, `SpecConfig.lean`,
   `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, `SpecAccess.lean`, `SpecProxy2.lean`,
-  `SpecRfc.lean`, `SpecChunked.lean`, `SpecCond.lean`, `SpecReqLine.lean`, `SpecConn.lean`, all in namespace
+  `SpecRfc.lean`, `SpecChunked.lean`, `SpecCond.lean`, `SpecReqLine.lean`, `SpecConn.lean`,
+  `SpecVhost.lean`, all in namespace
   `LeanNginx.Spec`, with
   their conformance vectors). If a definition changes so that a requirement no longer holds, the
   build fails here.
@@ -82,6 +84,27 @@ the parameters say `q=0`. `wildScore h s` – the length of `s`'s longest wildca
 `qsBody b` – `b` is a valid inside of an RFC 9110 quoted-string (`qdtext` and quoted-pairs only);
 `qsUnescape b` – what a recipient reads from it. `realmQuoted r` – the `auth_basic` realm as sent
 between the quotes of the challenge. `addHeaderCodes` – the statuses `add_header` applies to.
+
+*Virtual hosts and redirects.* `serversOn servers port` – the servers with a `listen` on `port`.
+`listenAddr l` – the address a `listen` names (`none`: every address, as `*`, `0.0.0.0`, `[::]`
+or a bare port; an IPv4-mapped IPv6 address read as IPv4). `la.unmapped` – the local address
+`la` of a connection (what `getsockname` reports; `unknown` if it could not be read), an
+IPv4-mapped IPv6 one read as IPv4. `l.onAddr la port`/`l.onAny port` – `l` names `la` on `port`,
+or every address on `port`. `localServers servers la port` – the servers a connection to `la` on
+`port` can reach, each with only its `listen`s there: those that name `la`, else those on every
+address (nginx's per-address server lists); the shell answers every connection with
+`cfg.atLocal la port`, whose servers are these. `serverNameRedirect sv` – a redirect `return`
+text of server `sv` or one of its locations that uses `$server_name`; `sv.primaryName` – its
+first name. `locByteOk c` – a byte a URL keeps (not a control byte, space or DEL);
+`isSlashB c` – `/` or `\` (browsers read both as `/`); `authEndB c` – `/`, `\`, `?` or `#`, which
+end a URL's authority. `splitScheme b` – `b` as `scheme ":" rest` (RFC 3986 scheme), if it has
+one. `redirectLocation abs e` – the `Location` made from an expanded text `e`: bytes a URL drops
+removed, leading `/` and `\` collapsed into one `/`, and a scheme kept only when `abs` and an
+authority follows (else the value becomes a path on this server); `literalScheme t` – the
+configured text `t` starts with a scheme or with `$scheme:` (only then may the value be
+absolute); `redirectTarget v t` – a `return` text `t` expanded with `v`, through
+`redirectLocation (literalScheme t)`; `dirRedirect np q` – the directory redirect (path plus `/`,
+percent-encoded, plus the query) through `redirectLocation false`.
 
 *Configuration.* `httpDirs`, `serverDirs b`, `locDirs b` – the `http`, `server`, `location`
 directives of a block, in text order. `authOf b` – the `auth_basic` value written in block `b`
@@ -174,8 +197,10 @@ What these requirements do **not** cover, so that nobody reads more into them th
    connect timeout); reading files (including reaching the start of a planned range by reading
    and discarding, since Lean 4.35 has no seek; the range's bounds are R20), the small-file
    cache, reading a directory for a listing (`listDir`), the TLS handshake (LeanTLS), worker
-   processes, and taking the peer address from the accepted socket (R39: behind a load balancer
-   that is the balancer, since `set_real_ip_from`/`real_ip_header` are refused).
+   processes, reading the connection's local address from the accepted socket (`getsockname`;
+   the servers it selects are `Config.atLocal`'s, R24), and taking the peer address from the
+   accepted socket (R39: behind a load balancer that is the balancer, since
+   `set_real_ip_from`/`real_ip_header` are refused).
 2. **The file system is modelled as a function of path bytes.** Symlinks inside a served
    directory are followed; a file can change between the `stat` and the read. On a
    case-insensitive file system the shell enforces exact names below configured `root`/`alias`
@@ -189,8 +214,10 @@ What these requirements do **not** cover, so that nobody reads more into them th
 4. **Not implemented, and not claimed:** preconditions on answers other than files, `return`
    texts and listings answered 200 (proxied answers are forwarded unevaluated, as RFC 9110 §13.2.1
    asks of a server that is not the origin); trailing
-   wildcard and regex server names (refused by `nginx -t`); listen-address based server
-   selection (port only); regex captures; request transfer codings other than `chunked` (501;
+   wildcard and regex server names (refused by `nginx -t`, not proved); `listen` with a host
+   name (refused by `nginx -t`: only IP addresses, `*` and `localhost`); a server with both
+   `.example.com` and `*.example.com` (nginx warns of a conflict and keeps the first; here the
+   longer `*.example.com` takes the subdomains); regex captures; request transfer codings other than `chunked` (501;
    R34). `client_max_body_size` is enforced only in `http`;
    inside `server`/`location` it is refused by `nginx -t` rather than ignored. An `error_page`
    hop is a GET (HEAD stays HEAD), so a proxied error page is fetched with GET and without the
@@ -227,7 +254,9 @@ open LeanNginx.Spec (rfcFileAnswer rfcStep3 rfcStep4 rfcStep5)
 /-! ## Requests (RFC 9112) -/
 
 /-- **R1. A request is accepted only if it is well-formed and its body boundary is unambiguous.**
-The method is a token, the version is HTTP/1.0 or 1.1, every field name is a token (stored in
+The method is a token, the version is HTTP/1.0 (minor 0) or HTTP/1.1–1.9 (minor 1: a higher
+minor version is treated as the highest one supported, RFC 9110 §2.5; `parseVersion` exactly,
+R41), every field name is a token (stored in
 lower case) and every value is made of legal field bytes. The request is exactly what its head
 says: the request line split at single spaces, then one field per line, in order, nothing
 dropped, merged or invented. A request with `Transfer-Encoding` is accepted only if it is
@@ -410,7 +439,7 @@ theorem R9_root_serves_named_file (h : HttpConf) (sv : Server) (req : Request) (
     (route h sv req v np).run o =
       match o (root ++ np.uri) with
       | some (.file size mtime) => .file (root ++ np.uri) size mtime
-      | some .dir => .redirect 301 (withQuery (percentEncode (np.uri ++ [47])) req.query)
+      | some .dir => .redirect 301 (dirRedirect np req.query)
       | none => .error 404 :=
   Spec.route_serves_root_file h sv req v raw np hn o l hl hsv hret hpx htf hal hm hd
 
@@ -430,7 +459,7 @@ theorem R10_alias_replaces_prefix (h : HttpConf) (sv : Server) (req : Request) (
     (route h sv req v np).run o =
       match o file with
       | some (.file size mtime) => .file file size mtime
-      | some .dir => .redirect 301 (withQuery (percentEncode (np.uri ++ [47])) req.query)
+      | some .dir => .redirect 301 (dirRedirect np req.query)
       | none => .error 404 :=
   Spec.route_serves_alias_file h sv req v raw np hn o l hl hsv hret hpx htf a hal hm hd p rest
     hsegs hne hpre
@@ -561,15 +590,17 @@ theorem R17_proxy_target (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
 /-! ## Responses (RFC 9110, RFC 9112) -/
 
 /-- **R18. No response splitting.** A rendered response head has exactly one line per header
-plus the status line and the empty line: header names are reduced to token bytes and values to
-legal field bytes, so no value from a client, a file name or the configuration can add a header
+plus the status line and the empty line: header names are reduced to token bytes (`tchar`) and
+values to legal field bytes (no NUL, CR or LF), so no value from a client, a file name or the configuration can add a header
 or end the head early.
 Source: RFC 9112 §4–§5; CWE-113. primary-spec -/
 theorem R18_no_response_splitting (code : Nat) (hs : List (Bytes × Bytes)) :
     (renderHead code hs).count 10 = hs.length + 2 ∧
     (∀ n, ∀ c ∈ cleanName n, c ≠ 0 ∧ c ≠ 10 ∧ c ≠ 13 ∧ c ≠ 32 ∧ c ≠ 58) ∧
+    (∀ n, ∀ c ∈ cleanName n, isTChar c = true) ∧
     (∀ v, ∀ c ∈ cleanValue v, c ≠ 0 ∧ c ≠ 10 ∧ c ≠ 13) :=
-  ⟨Spec.renderHead_lines code hs, Spec.renderHead_names_safe, Spec.renderHead_values_safe⟩
+  ⟨Spec.renderHead_lines code hs, Spec.renderHead_names_safe, Spec.cleanName_tchar,
+    Spec.renderHead_values_safe⟩
 
 /-- **R19. Every response says where it ends, and an error status is an error.** A response with
 an in-memory body (`return`, error pages, listings) and a bodyless status (1xx, 204, 304) is its
@@ -625,7 +656,10 @@ theorem R20_ranges_in_file (req : Request) (mime : Bytes) (size : Nat) (mtime no
 for GET or HEAD, and only when `If-None-Match` lists its entity tag (weak comparison: `W/` is
 ignored on both sides) or `*`, or, without `If-None-Match`, when the file was not modified after
 the `If-Modified-Since` date (any of the three HTTP-date formats; an invalid date is ignored).
-Equal ETags mean equal size and modification time, so a changed file never matches an old tag.
+Equal ETags mean equal size and equal modification time in whole seconds (a time before 1970
+counts as 0), so a file whose size changed, or that was modified in a later second, never matches
+an old tag; a change that keeps the size within the same second does (nginx's ETag has the same
+resolution).
 R37 gives the whole order of evaluation, including when a 304 is sent.
 Source: RFC 9110 §8.8.3, §13.1.2, §13.1.3, §13.2.2. -/
 theorem R21_not_modified :
@@ -684,12 +718,18 @@ theorem R23_listing_inert :
 
 /-! ## Virtual hosts and variables (nginx `server_name`) -/
 
-/-- **R24. The server block is chosen as nginx does, and only for hosts it names.** The chosen
-server is configured and listens on the request's port. If some server on that port names the
+/-- **R24. The server block is chosen as nginx does, and only for hosts it names.** A connection
+only reaches the servers of the address it was accepted on: the chosen server is a configured one,
+restricted to its `listen`s on the connection's port, each of which names the connection's local
+address or, when no server names that address on the port, every address; so a server that
+listens on `127.0.0.1` alone is never chosen for a connection to another address, whatever `Host`
+it sends. The chosen server is configured and listens on the request's port. If some server on that port names the
 host exactly, the chosen one does. A server chosen by wildcard has a `*.dom`/`.dom` name that
 matches the host (with the dot boundary: `*.example.com` does not match `evil-example.com`), and
-the longest matching wildcard wins. When no server names the host (or there is no host), the
-`default_server` on the port answers, else the first server on it.
+the longest matching wildcard wins. The order is nginx's and the choice is determined, not only
+valid: the first server that names the host exactly; else the first of the longest matching
+wildcards; else (no server names the host, or there is no host) the `default_server` on the port,
+else the first server on it. Trailing wildcards and regex names are refused by `nginx -t`.
 Source: nginx documentation, `server_name`, "How nginx processes a request". primary-spec -/
 theorem R24_server_choice (servers : List Server) (port : Nat) :
     (∀ host s, selectServer servers port host = some s →
@@ -706,20 +746,40 @@ theorem R24_server_choice (servers : List Server) (port : Nat) :
         (∀ s ∈ serversOn servers port, h ∉ s.names) ∧ bestWildcard h (serversOn servers port) = none) →
       selectServer servers port host =
         ((serversOn servers port).find? (·.listens.any fun l => l.port == port && l.default) <|>
-          (serversOn servers port).head?)) :=
+          (serversOn servers port).head?)) ∧
+    (∀ (la : ClientAddr) host s, selectServer (localServers servers la port) port host = some s →
+      ∃ s0 ∈ servers, s = { s0 with listens := s.listens } ∧ s.listens ≠ [] ∧
+        ∀ l ∈ s.listens, l ∈ s0.listens ∧ l.port = port ∧
+          ((la.unmapped ≠ .unknown ∧ listenAddr l = some la.unmapped) ∨
+           (listenAddr l = none ∧ ∀ s' ∈ servers, ∀ l' ∈ s'.listens, l'.port = port →
+              la.unmapped = .unknown ∨ listenAddr l' ≠ some la.unmapped))) ∧
+    (∀ h, (∃ s ∈ serversOn servers port, h ∈ s.names) →
+      selectServer servers port (some h) = (serversOn servers port).find? (·.names.contains h)) ∧
+    (∀ h s pre post, (∀ x ∈ serversOn servers port, h ∉ x.names) →
+      serversOn servers port = pre ++ s :: post → 0 < wildScore h s →
+      (∀ x ∈ pre, wildScore h x < wildScore h s) → (∀ x ∈ post, wildScore h x ≤ wildScore h s) →
+      selectServer servers port (some h) = some s) :=
   ⟨fun host s h => Spec.selectServer_port servers port host s h,
     fun h s hs hn => Spec.selectServer_exact servers port h s hs hn,
     fun h s hb => Spec.selectServer_wildcard servers port h s hb,
     fun h s hb => Spec.bestWildcard_longest h _ s hb,
     fun dom host h => Spec.nameMatches_wildcard dom host h,
-    fun host hno => Spec.selectServer_fallback servers port host hno⟩
+    fun host hno => Spec.selectServer_fallback servers port host hno,
+    fun la host s h => Spec.selectServer_local servers la port host s h,
+    fun h hex => Spec.selectServer_exact_first servers port h hex,
+    fun h s pre post hno hc hpos hpre hpost =>
+      Spec.selectServer_wildcard_first servers port h s pre post hno hc hpos hpre hpost⟩
 
 /-- **R25. `$server_name` comes from the configuration, and `$request_uri` never names a host.**
 `$server_name` is the `serverName` the server sets from the chosen `server` block (its first
 name). `$request_uri` is the `requestUri` the server sets from the request's `originTarget`, which
-always starts with `/`: for `GET http://evil.com/x HTTP/1.1` it is `/x`. So
-`return 301 https://$server_name$request_uri;` cannot be steered to a host the client names
-(open redirect, cache poisoning).
+always starts with `/`: for `GET http://evil.com/x HTTP/1.1` it is `/x`. It may start with `//`
+(`GET //evil.com/x`), so `$request_uri` alone is not a safe `Location`: R33 says how every
+redirect is made safe (`redirectTarget`), and `nginx -t` refuses `$server_name` in a redirect of
+a server without a name. So `return 301 https://$server_name$request_uri;` cannot be steered to a
+host the client names (open redirect, cache poisoning).
+Not covered: that the shell fills `serverName` and `requestUri` this way (`Main.lean`, outside
+this contract, item 1).
 Source: nginx `$server_name`, `$request_uri`; RFC 9112 §3.2.2; CWE-601. primary-spec -/
 theorem R25_server_name_from_config :
     (∀ v : Vars, v.lookup b!"server_name" = some v.serverName) ∧
@@ -793,7 +853,10 @@ block, and a configuration with one in any location is refused: an operator who 
 `satisfy any;` never gets a server that silently ignores it (`allow`/`deny` themselves are
 implemented, R39). Every effective `add_header` is a
 token name with a legal value and never a framing field (`Content-Length`, `Transfer-Encoding`,
-`Connection`), and every `error_page` code is one an error page can be shown for.
+`Connection`), and every `error_page` code is one an error page can be shown for. A `listen`
+address must be an IP address, `*` or `localhost` (a host name could be neither bound nor
+matched against the connection's address, R24; pinned by a vector, not proved for all texts), and a redirect that uses `$server_name` in a
+server without a name is refused (R33).
 Source: CWE-1188 (insecure default), CWE-284; nginx `nginx -t`. -/
 theorem R28_closed_world :
     (∀ ds cfg w, elabConfig ds = .ok (cfg, w) →
@@ -815,11 +878,12 @@ theorem R28_closed_world :
       ∀ sv ∈ cfg.http.servers, ∀ l, (l ∈ sv.locations ∨ l = defaultLocation) →
         (∀ e ∈ (effective cfg.http sv l).addHeaders.getD [],
           isToken e.1 = true ∧ validValue e.2 = true ∧ lowerB e.1 ∉ framingHeaders) ∧
-        (∀ p ∈ (effective cfg.http sv l).errorPages.getD [], errorPageCodeOk p.1 = true)) :=
+        (∀ p ∈ (effective cfg.http sv l).errorPages.getD [], errorPageCodeOk p.1 = true)) ∧
+    (parseListen [b!"admin.internal:8080"]).toOption.isNone = true :=
   ⟨Spec.elabConfig_closed_world, Spec.securityNames_not_ignored, Spec.classify_security,
     fun ds hd hb sb lb sd ld c h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 =>
       Spec.elabConfig_rejects_security_in_location ds hd hb sb lb sd ld c h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11,
-    Spec.elabConfig_headers_ok⟩
+    Spec.elabConfig_headers_ok, Spec.vector_listen_parse.2.2.2⟩
 
 /-! ## End to end: internal redirects and `error_page` -/
 
@@ -916,9 +980,12 @@ field and none the client names in `Connection`; one line per field, so no reque
 Back towards the client: no hop-by-hop, framing or proxy-set field of the upstream and none it
 names in `Connection`; a `Content-Length` exactly when the upstream body's length is known, and
 then exactly one, with that length; never `Transfer-Encoding` (`add_header` can add neither). The
-upstream's framing is accepted only when it is unambiguous (else 502); interim 1xx answers are
-never relayed; a chunked body is decoded exactly and nothing after its last chunk is relayed; a
-body of known length relays exactly that many bytes, whatever reads they arrive in. The
+upstream's framing is accepted only when it is unambiguous (else 502); an interim 1xx answer is
+never taken as the final one (`upstreamVerdict` gives a final answer only for 200–599; R35 says
+how interim answers are relayed); a well-formed chunked body is decoded exactly and nothing after
+its last chunk is relayed; a body of known length relays exactly that many bytes, whatever reads
+they arrive in (`relayCounted` models the relay on the chunks as they arrive; the shell's loop
+that performs it is not verified). The
 request the shell actually sends is `proxyHead` of `proxyPlan`'s fields: `upstreamFields` plus
 `proxy_set_header`, `Max-Forwards` and `Via`, for which R36 restates the `Host`,
 `Content-Length`, hop-by-hop and line-count promises (`Host` may then be the configured
@@ -1006,29 +1073,78 @@ theorem R32_errors_and_logs (h : HttpConf) (port : Nat) (req : Request) (vars : 
 
 /-- **R33. A `Location` comes only from the configuration or the directory slash, and stays on
 this server unless the configuration says otherwise.** Routing answers with a redirect only for a
-`return` with a redirect code (301, 302, 303, 307, 308), whose `Location` is its text with
-variables expanded (R25: neither `$server_name` nor `$request_uri` can name a host the client
-chose), or for a directory requested without its trailing slash, redirected to the same path plus
-`/` (percent-encoded; R3: it starts with exactly one `/`) with the request's own query. The
-`Location` header is that value as written: a path stays a relative reference (RFC 9110 §10.2.2),
-so nothing from the request's `Host` reaches a `Location` unless the configuration writes `$host`
-(as with nginx's `absolute_redirect off`; issue #8).
-Source: RFC 9110 §10.2.2, §15.4; nginx `return`, `absolute_redirect`; CWE-601. primary-spec -/
+`return` with a redirect code (301, 302, 303, 307, 308), whose `Location` is `redirectTarget` of
+its text, or for a directory requested without its trailing slash, redirected to the same path
+plus `/` (percent-encoded) with the request's own query (`dirRedirect`, which for every path
+`normalizePath` gives except `/` and a query of URL bytes is exactly that). Every such `Location`
+keeps only bytes a URL keeps and is a path with exactly one leading `/` (never `//` or `/\`,
+which a browser reads as another host), or `scheme://` with a non-empty host, or a relative path
+without a scheme; it is absolute only when the configured text starts with a scheme (or
+`$scheme:`), and then a host written out in the text is the `Location`'s host whatever the
+request. So `return 302 $request_uri;` answers `GET //evil.com/` with `/evil.com/`, and
+`https://$server_name$request_uri` cannot become `https:////evil.com/x` (`nginx -t` refuses it
+in a server without a name). For every configuration, request, credential and file system, every
+`Location` field of an in-memory answer the shell sends (`answerRequest`) is such a value, or the
+operator's own literal of the chosen server: an `error_page` URL or an `add_header` entry.
+Nothing from the request's `Host` reaches a `Location` unless the configuration writes `$host`
+(paths stay relative references, RFC 9110 §10.2.2, as with nginx's `absolute_redirect off`).
+Not covered: `Location` fields of proxied answers (the upstream's, relayed as R31 and R40d say)
+and of `add_header` on file answers (configuration literals).
+Source: RFC 9110 §10.2.2, §15.4; RFC 3986 §3; WHATWG URL; nginx `return`, `absolute_redirect`;
+CWE-601. primary-spec -/
 theorem R33_redirects :
     (∀ (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath)
       (o : Bytes → Option Kind) (c : Nat) (loc : Bytes),
       (route h sv req v np).run o = .redirect c loc →
       let l := (selectLocation sv.locations np.uri).getD defaultLocation
       (∃ t, (sv.ret = some (c, some t) ∨ (sv.ret = none ∧ l.ret = some (c, some t))) ∧
-        redirectCodes.contains c = true ∧ loc = expand v t) ∨
+        redirectCodes.contains c = true ∧ loc = redirectTarget v t) ∨
       (sv.ret = none ∧ l.ret = none ∧ c = 301 ∧
-        loc = withQuery (percentEncode (np.uri ++ [47])) req.query)) ∧
+        loc = dirRedirect np req.query)) ∧
     (∀ (c : ServeCtx) (np : NPath) (q : Option Bytes) (m : Bytes)
       (err : Option (Nat × List (Bytes × Bytes))) (code : Nat) (loc : Bytes),
       ∃ (body : Bytes) (hs : List (Bytes × Bytes)), hopOf c np q m err (.redirect code loc) =
-        .final (.simple code b!"text/html" body ((b!"Location", loc) :: hs))) :=
+        .final (.simple code b!"text/html" body ((b!"Location", loc) :: hs))) ∧
+    (∀ (abs : Bool) (e : Bytes),
+      (∀ c ∈ redirectLocation abs e, locByteOk c = true) ∧
+      ((∃ rest, redirectLocation abs e = 47 :: rest ∧ ∀ c, rest.head? = some c → isSlashB c = false) ∨
+       (∃ s a rest, splitScheme (redirectLocation abs e) = some (s, 47 :: 47 :: a :: rest) ∧
+          authEndB a = false) ∨
+       (splitScheme (redirectLocation abs e) = none ∧
+          ∀ c, (redirectLocation abs e).head? = some c → isSlashB c = false)) ∧
+      (∀ s r, splitScheme (redirectLocation abs e) = some (s, r) →
+        abs = true ∧ redirectLocation abs e = e.filter locByteOk)) ∧
+    (∀ (v : Vars) (t : Bytes), redirectTarget v t = redirectLocation (literalScheme t) (expand v t)) ∧
+    (∀ (v : Vars) (c : UInt8) (s a r : Bytes), isAlpha c = true →
+      (∀ x ∈ c :: s, schemeByte x = true) → a ≠ [] →
+      (∀ x ∈ a, authEndB x = false ∧ locByteOk x = true ∧ x ≠ 36) →
+      (∀ x, ((expand v r).filter locByteOk).head? = some x → authEndB x = true) →
+      ∃ rest, redirectTarget v (c :: s ++ b!"://" ++ a ++ r) = c :: s ++ b!"://" ++ a ++ rest ∧
+        ∀ x, rest.head? = some x → authEndB x = true) ∧
+    (∀ (np : NPath) (q : Option Bytes) (s : Bytes) (rest : List Bytes),
+      np.segs = s :: rest → s ≠ [] → 47 ∉ s → (∀ b, q = some b → ∀ c ∈ b, locByteOk c = true) →
+      dirRedirect np q = withQuery (percentEncode (np.uri ++ [47])) q) ∧
+    (∀ (h : HttpConf) (port : Nat) (tls : Bool) (sni : Option Bytes) (req : Request)
+      (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind)
+      (code : Nat) (ct body : Bytes) (ex : List (Bytes × Bytes)),
+      (answerRequest h port tls sni req vars users).run o = .simple code ct body ex →
+      ∀ fld ∈ ex, wireName fld.1 = b!"location" →
+        (∃ abs e, fld.2 = redirectLocation abs e) ∨
+        ∃ sv, selectServer h.servers port req.host = some sv ∧ ∃ np : NPath,
+          (∃ k, ((effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)).errorPages.getD
+            []).lookup k = some fld.2) ∨
+          fld ∈ (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)).addHeaders.getD
+            []) ∧
+    (∀ loc : Bytes, (∀ c ∈ loc, locByteOk c = true) → cleanValue loc = loc) ∧
+    (∀ ds cfg w, elabConfig ds = .ok (cfg, w) →
+      ∀ sv ∈ cfg.http.servers, ∀ t, serverNameRedirect sv = some t → sv.primaryName ≠ []) :=
   ⟨fun h sv req v np o c loc hr => Spec.route_redirect_origin h sv req v np o c loc hr,
-    Spec.hopOf_redirect_location⟩
+    Spec.hopOf_redirect_location,
+    fun abs e => ⟨(Spec.redirectLocation_shape abs e).1.1, (Spec.redirectLocation_shape abs e).1.2,
+      (Spec.redirectLocation_shape abs e).2⟩, fun _ _ => rfl,
+    fun v c s a r hc hs ha hac hr => Spec.redirectTarget_literal_host v c s a r hc hs ha hac hr,
+    Spec.dirRedirect_plain, Spec.answerRequest_locations, Spec.cleanValue_location,
+    Spec.elabConfig_redirect_host⟩
 
 /-! ## Access by client address -/
 
@@ -1285,6 +1401,8 @@ an absolute URI must name a host.** Every accepted request's target starts with 
 like a host with an optional port, and that authority is the request's host (the `Host` field is
 then ignored). Authority-form, asterisk-form and other schemes are never accepted. (An `https://`
 target is accepted as RFC 9112 §3.2.2 requires; one received without TLS is answered 421, R38.)
+An origin-form target may start with `//` (`GET //evil.com/x` is the path `/evil.com/x`, R3);
+it never names a host, and R33 keeps it from becoming one in a `Location`.
 Not covered: whether an absolute URI's authority names this server (it is routed by
 `server_name` like a `Host`).
 Source: RFC 9110 §4.2.1, §4.2.2, §7.1; RFC 9112 §3.2, §3.2.2. -/
@@ -1650,8 +1768,9 @@ theorem R37_preconditions :
 
 /-- **R38. The certificate's server answers, or the answer is 421; and four small rules.** On a
 TLS connection, when the server whose certificate was sent (the one the SNI name selects, or the
-port's default without SNI; the shell picks the certificate with the same `certServer`) is not the
-server the request's host selects, the answer is 421 Misdirected Request, whatever the file system
+port's default without SNI; the shell picks the certificate with the same `certServer`, or the
+first certificate among the servers on the port when that server has none, always among the
+servers of the connection's local address, R24) is not the server the request's host selects, the answer is 421 Misdirected Request, whatever the file system
 says; an `https://` target on a connection without TLS is 421 too. Plain HTTP is otherwise
 answered exactly as before (`serveRequest`, with the preconditions of R37). Every
 `Last-Modified` a file answer carries is `lastModified mtime now`: the file's time, or the
@@ -1729,9 +1848,11 @@ that line's status: so such a client is answered at once and not when `client_he
 runs out. In a server without `return`, a location with neither `return` nor `proxy_pass`
 answers a method other than GET and HEAD with 405 when it is one of the nine standard methods
 (`knownMethod`) and with 501 otherwise; method names are case-sensitive (`get` is 501).
+The version is `parseVersion` exactly: `HTTP/1.0` (minor 0) and `HTTP/1.1` … `HTTP/1.9` (minor
+1: RFC 9110 §2.5, a higher minor version is treated as the highest supported), nothing else.
 Not covered: that the bytes `earlyReject` reads are the bytes `frame` would later parse is not
 proved for the buffer (it is proved for the line and any continuation, as lists of bytes).
-Source: RFC 9110 §9.1, §15.5.6, §15.6.2; RFC 9112 §2.3, §3. primary-spec -/
+Source: RFC 9110 §2.5, §9.1, §15.5.6, §15.6.2; RFC 9112 §2.3, §3. primary-spec -/
 theorem R41_request_line_and_method :
     (∀ (line rest : Bytes) (e : Nat), (10 : UInt8) ∉ line →
       requestLineError (stripCR line) = some e → parseRequest (line ++ 10 :: rest) = .error e) ∧
@@ -1749,9 +1870,13 @@ theorem R41_request_line_and_method :
       (route h sv req v np).run o = .error (if knownMethod req.method then 405 else 501)) ∧
     (∀ m : Bytes, knownMethod m = true ↔
       m = b!"GET" ∨ m = b!"HEAD" ∨ m = b!"POST" ∨ m = b!"PUT" ∨ m = b!"DELETE" ∨
-      m = b!"CONNECT" ∨ m = b!"OPTIONS" ∨ m = b!"TRACE" ∨ m = b!"PATCH") :=
+      m = b!"CONNECT" ∨ m = b!"OPTIONS" ∨ m = b!"TRACE" ∨ m = b!"PATCH") ∧
+    (∀ (v : Bytes) (m : Nat), parseVersion v = .ok m ↔
+      (v = b!"HTTP/1.0" ∧ m = 0) ∨
+      (∃ d, isDigit d = true ∧ d ≠ 48 ∧ v = b!"HTTP/1." ++ [d] ∧ m = 1)) :=
   ⟨Spec.requestLineError_any_rest, Spec.parseRequest_ok_requestLine, Spec.earlyReject_spec,
-    Spec.vector_requestLineError.1, Spec.route_method_status, Spec.knownMethod_iff⟩
+    Spec.vector_requestLineError.1, Spec.route_method_status, Spec.knownMethod_iff,
+    Spec.parseVersion_ok⟩
 
 
 /-! ## The IO shell's loops and inputs (RFC 9112 §6.3, §9.3) -/
