@@ -1407,6 +1407,8 @@ theorem R39_access :
       selectServer h.servers port req.host = some sv → normalizePath req.path = some np →
       sv.ret = none →
       ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none →
+      gateAt (vars sv).gates
+        (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)).limitAsk maxHops = .go →
       accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
         (vars sv).client = true →
       (((effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)).errorPages.getD []).lookup 403) = none →
@@ -1444,8 +1446,8 @@ theorem R39_access :
     fun h sv req v np users authz hs hl ha =>
       Spec.routeAuth_access_denied h sv req v np users authz hs hl ha,
     fun h port req vars users o a hs => Spec.serveRequest_content_access h port req vars users o a hs,
-    fun h port req vars users o sv np hsv hnp hs hl ha hep =>
-      Spec.serveRequest_access_denied h port req vars users o sv np hsv hnp hs hl ha hep,
+    fun h port req vars users o sv np hsv hnp hs hl hg ha hep =>
+      Spec.serveRequest_access_denied h port req vars users o sv np hsv hnp hs hl hg ha hep,
     fun h sv req v np item r rest np' base segs o hs hl hp hm htf hn hf hother hden =>
       Spec.route_tryFiles_denied h sv req v np item r rest np' base segs o hs hl hp hm htf hn hf
         hother hden,

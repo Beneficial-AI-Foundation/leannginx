@@ -181,6 +181,9 @@ structure Vars where
   client : ClientAddr := .unknown
   /-- The request's header fields (names lower case), for `$http_NAME` and `$cookie_NAME`. -/
   headers : List (Bytes × Bytes) := []
+  /-- What the limiter decided so far for this request (`limit_req`, `limit_conn`); not a
+  `$variable`. -/
+  gates : Gates := {}
   deriving Repr, Inhabited
 
 def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=

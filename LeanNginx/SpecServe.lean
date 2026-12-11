@@ -161,7 +161,7 @@ theorem serveRequest_405_allow (h : HttpConf) (port : Nat) (req : Request) (vars
   · split
     · simp [SStep.run, errorFinal, Final.HasAllow]
     · exact serveLoop_inv _ o (fun e => ∀ ex, e = some (405, ex) → allowField ∈ ex) Final.HasAllow
-        (fun _ => trivial)
+        (fun _ => trivial) (fun _ _ => trivial)
         (fun np q m e a f hi hf => hopOf_allow _ np q m e a f hi hf)
         (fun np q m e a np' q' m' e' hi hf => hopOf_again_allow _ np q m e a np' q' m' e' hi hf)
         _ _ _ _ _ (by simp)
@@ -188,7 +188,7 @@ theorem serveRequest_errorPage_headers (h : HttpConf) (port : Nat) (req : Reques
         (fun f => ∀ p size mtime eff code ex, f = .file p size mtime eff (some (code, ex)) →
           ∃ np, ex = errorExtraHeaders (ServeCtx.eff ⟨h, sv, req, vars sv, port, users,
             header? req.headers b!"authorization"⟩ np) code)
-        (fun _ => by simp)
+        (fun _ => by simp) (fun _ _ => by simp)
         (fun np q m e a f hi hf => hopOf_file_errFrom _ np q m e a f hi hf)
         (fun np q m e a np' q' m' e' hi hf => hopOf_again_errFrom _ np q m e a np' q' m' e' hi hf)
         maxHops np₀ req.query req.method none (fun _ _ h => nomatch h)

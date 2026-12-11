@@ -162,6 +162,10 @@ structure Env where
   via : Bytes := b!"lnginx"
   /-- The number of the next multipart boundary to try (`multipartAnswer`; nginx counts from 1). -/
   boundarySeq : IO.Ref Nat
+  /-- The `limit_req`/`limit_conn` zones and the latest clock reading the limiter used (its clock
+  never goes back, so its calls are in time order, as `limRun_req_bound` assumes). Changed only by
+  `limitDecide` and `connFree`, under the mutex. -/
+  limiter : Std.Mutex (Limiter × Nat)
 
 def Env.http (e : Env) : HttpConf := e.cfg.http
 
@@ -735,16 +739,50 @@ partial def sendFile (env : Env) (c : Link) (req : Request) (path : Bytes) (size
       return { status := st, sent := n, keep := keepAfter ka req st (n == len) }
     | none => sendB c hdr; return { status := st, sent := 0, keep }
 
-/-- Serve one parsed request: `answerRequest` decides (421 for a misdirected request, internal
-redirects, `error_page`, at most `maxHops` hops, preconditions), this function only moves the
-bytes. -/
-def handle (env : Env) (port : Nat) (peer : String) (client : ClientAddr) (c : Link) (req : Request)
-    (body : ByteArray) : Async Out := do
-  let head := req.method == b!"HEAD"
-  let ka := env.http.keepaliveTimeout
+/-- The request's answer with `limit_req`/`limit_conn` applied: run `answerRequest` with the gates
+decided so far (`withGates`); on `Final.limit`, ask the limiter (`limitDecide`, under its mutex,
+with its never-decreasing clock), record the `limit_conn` places taken in `held`, wait the delay
+`limit_req` asked for, and run again. Each question decides at least one gate, so two questions
+suffice; a third is answered 500. -/
+partial def serveGated (env : Env) (port : Nat) (peer : String) (client : ClientAddr) (c : Link)
+    (req : Request) (held : IO.Ref (List LimitConn)) (g : Gates) (left : Nat) : Async Final := do
   let f ← runServe env.caseless
     (answerRequest env.http port (c.scheme == b!"https") c.sni req
-      (requestVars port (ofStr peer) client c.scheme req) (usersFor env.users))
+      (withGates g (requestVars port (ofStr peer) client c.scheme req)) (usersFor env.users))
+  match f with
+  | .limit ask hop =>
+    if left == 0 then return errorFinal env.http 500 []
+    let now ← IO.monoMsNow
+    let (rg, cg, delay, took) ← env.limiter.atomically do
+      let (lim, last) ← get
+      let t := max now last
+      let (lim', rg, cg, d, took) := limitDecide env.http.reqZones env.http.connZones lim client t ask g.req g.conn
+      set (lim', t)
+      return (rg, cg, d, took)
+    held.modify (· ++ took)
+    if delay > 0 then Std.Async.sleep (.ofNat delay)
+    serveGated env port peer client c req held (g.after hop rg cg) (left - 1)
+  | f => return f
+
+/-- Serve one parsed request: `answerRequest` decides (421 for a misdirected request, internal
+redirects, `error_page`, at most `maxHops` hops, preconditions, `limit_req`/`limit_conn` through
+`serveGated`), this function only moves the bytes. The `limit_conn` places the request took are
+given back when it is finished, however it ends (`connFree`). -/
+def handle (env : Env) (port : Nat) (peer : String) (client : ClientAddr) (c : Link) (req : Request)
+    (body : ByteArray) : Async Out := do
+  let held ← IO.mkRef ([] : List LimitConn)
+  try handleGated env port peer client c req body held
+  finally
+    let took ← held.get
+    unless took.isEmpty do
+      env.limiter.atomically (modify fun st => (connFree env.http.connZones st.1 client took, st.2))
+
+where
+  handleGated (env : Env) (port : Nat) (peer : String) (client : ClientAddr) (c : Link) (req : Request)
+      (body : ByteArray) (held : IO.Ref (List LimitConn)) : Async Out := do
+  let head := req.method == b!"HEAD"
+  let ka := env.http.keepaliveTimeout
+  let f ← serveGated env port peer client c req held {} 3
   let f ← match f with
     | .cycle uri => do eprintln (toStr (cycleLogLine uri)); pure (cycleFinal env.http)
     | f => pure f
@@ -756,7 +794,7 @@ def handle (env : Env) (port : Nat) (peer : String) (client : ClientAddr) (c : L
   | .file path size mtime eff err => sendFile env c req path size mtime eff err
   | .proxy up target method fwd adds sets pv =>
     proxyRequest env c req (if fwd then body else .empty) up target method adds sets pv
-  | .close | .cycle _ => return { status := 444, sent := 0, keep := false }
+  | .close | .cycle _ | .limit .. => return { status := 444, sent := 0, keep := false }
 
 /-- The connection loop: I/O around `connStep`, which makes every decision. It reads while the
 step says `readHead` (until `headTimeoutMs`) or `readBody`, answers `serve` and continues with
@@ -1013,9 +1051,12 @@ def main (args : List String) : IO UInt32 := do
     if ← caselessDir d then caseless := d :: caseless
   unless caseless.isEmpty || quiet do
     IO.eprintln s!"  case-insensitive file system under {caseless.map toStr}: file names must match exactly"
+  -- the limiter's hashing seed (which list of a zone a client lands in), random per start
+  let limitSeed := (← IO.getRandomBytes 8).foldl (fun n b => n * 256 + b.toNat) 0
   let env : Env := { cfg, log, idents, users, caseless, watches := ← Std.Mutex.new {}, active := ← IO.mkRef 0, nextId := ← IO.mkRef 0,
                      dateCache := ← IO.mkRef (0, []), fileCache := ← Std.Mutex.new {}, boundarySeq := ← IO.mkRef 1,
-                     via := ofStr via }
+                     via := ofStr via,
+                     limiter := ← Std.Mutex.new (Limiter.init limitSeed cfg.http.reqZones cfg.http.connZones, 0) }
   -- listeners: one socket per distinct address:port (TLS if any `listen` on it says `ssl`)
   let listens := cfg.http.servers.flatMap (·.listens)
   let uniq := listens.foldl (fun acc l =>

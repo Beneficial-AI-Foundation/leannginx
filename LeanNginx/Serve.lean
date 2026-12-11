@@ -270,6 +270,9 @@ inductive Final where
   /-- More than `maxHops` internal redirects (an `error_page` or `try_files` cycle): answer
   `cycleFinal` and log `cycleLogLine uri`. -/
   | cycle (uri : Bytes)
+  /-- Hop `hop` has limits `ask` that are not decided yet: the shell asks the limiter
+  (`limitDecide`) and runs the request again with the decision (`Vars.gates`). -/
+  | limit (ask : LimitAsk) (hop : Nat)
   deriving Inhabited
 
 /-- The action whose content a final answer hands out (a file, a listing, an upstream). -/
@@ -333,6 +336,26 @@ query and the request's own credentials. -/
 def ServeCtx.hop (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes) : Step :=
   routeAuth c.h c.sv { c.req with method, query } (c.vars np query method) np c.users c.authz
 
+/-- The limits a hop applies: its location's effective `limit_req`/`limit_conn` lists and
+statuses, none when a `return` answers (nginx runs `return` in the rewrite phase, before the
+limits, which run before `allow`/`deny` and `auth_basic`). -/
+def Settings.limitAsk (s : Settings) : LimitAsk :=
+  { reqs := s.limitReqs.getD [], reqStatus := s.limitReqStatus.getD 503,
+    conns := s.limitConns.getD [], connStatus := s.limitConnStatus.getD 503 }
+
+def ServeCtx.limits (c : ServeCtx) (np : NPath) : LimitAsk :=
+  if c.sv.ret.isNone && (c.loc np).ret.isNone then (c.eff np).limitAsk else {}
+
+/-- What hop `n` on path `np` does about limits. -/
+def ServeCtx.gate (c : ServeCtx) (np : NPath) (n : Nat) : GateAt := gateAt c.v0.gates (c.limits np) n
+
+/-- The routing program of hop `n`: the refusal status when its limit refused the request (no
+`allow`/`deny`, `auth_basic` or file is looked at), else `hop`. -/
+def ServeCtx.hopAt (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes) (n : Nat) : Step :=
+  match c.gate np n with
+  | .refuse code => .done (.error code)
+  | _ => c.hop np query method
+
 /-- After one hop: a final answer, or the next hop's path, query, method and pending error. -/
 inductive Hop where
   | final (f : Final)
@@ -378,7 +401,8 @@ def hopOf (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes)
 def serveLoop (c : ServeCtx) : Nat → NPath → Option Bytes → Bytes → Option (Nat × List (Bytes × Bytes)) → SStep
   | 0, np, _, _, _ => .done (.cycle np.uri)
   | fuel + 1, np, query, method, err =>
-    (c.hop np query method).andThen fun a =>
+    if c.gate np (fuel + 1) = .ask then .done (.limit (c.limits np) (fuel + 1))
+    else (c.hopAt np query method (fuel + 1)).andThen fun a =>
       match hopOf c np query method err a with
       | .final f => .done f
       | .again np' q m e => serveLoop c fuel np' q m e
@@ -548,6 +572,10 @@ def requestVars (port : Nat) (peer : Bytes) (client : ClientAddr) (scheme : Byte
   { uri := [], requestUri := req.originTarget, args := [], host := hostFor req sv,
     method := req.method, remoteAddr := peer, serverPort := decDigits port, scheme,
     serverName := sv.primaryName, client, headers := req.headers }
+
+/-- The request's variables with the limiter's decisions so far (`handle` runs the request
+again after each `Final.limit`). -/
+def withGates (g : Gates) (vars : Server → Vars) : Server → Vars := fun sv => { vars sv with gates := g }
 
 /-- The `auth_basic_user_file` table: each file the shell could read, keyed by its path as written
 in the configuration, with its entries in file order (`parseUsers` of its bytes). -/

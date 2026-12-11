@@ -250,7 +250,7 @@ def securityNames : List Bytes :=
   [b!"satisfy", b!"limit_except", b!"internal", b!"if", b!"rewrite",
    b!"set", b!"ssl_verify_client", b!"ssl_client_certificate", b!"ssl_verify_depth", b!"ssl_crl",
    b!"proxy_hide_header", b!"proxy_pass_header", b!"proxy_ssl_verify",
-   b!"auth_request", b!"auth_jwt", b!"limit_req", b!"limit_conn", b!"limit_rate",
+   b!"auth_request", b!"auth_jwt", b!"limit_rate",
    b!"valid_referers", b!"secure_link", b!"set_real_ip_from", b!"real_ip_header", b!"add_trailer",
    b!"more_set_headers", b!"more_clear_headers", b!"user", b!"include", b!"map", b!"geo", b!"upstream", b!"disable_symlinks"]
 

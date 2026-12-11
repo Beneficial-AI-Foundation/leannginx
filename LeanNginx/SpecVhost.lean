@@ -1165,12 +1165,17 @@ theorem serveLoop_locs (c : ServeCtx) (o : Bytes → Option Kind) :
   | 0, np, q, m, e, _ => True.intro
   | fuel + 1, np, q, m, e, hi => by
     simp only [serveLoop]
+    split
+    · exact True.intro
     rw [run_andThen]
-    generalize hb : (c.hop np q m).run o = b
+    generalize hb : (c.hopAt np q m (fuel + 1)).run o = b
     split
     · rename_i f hf
       exact hopOf_final_locs c np q m e b f hi
-        (fun code loc hr => hop_redirect c o np q m code loc (hb.trans hr)) hf
+        (fun code loc hr => by
+          rcases hopAt_cases c np q m (fuel + 1) with ⟨code', he⟩ | he
+          · rw [he] at hb; simp only [Step.run] at hb; subst hb; cases hr
+          · rw [he] at hb; exact hop_redirect c o np q m code loc (hb.trans hr)) hf
     · rename_i np' q' m' e' hf
       exact serveLoop_locs c o fuel np' q' m' e' (hopOf_again_noLoc c np q m e b np' q' m' e' hi hf)
 
@@ -1182,6 +1187,7 @@ theorem locs_mono (P Q : Bytes × Bytes → Prop) (hPQ : ∀ fld, P fld → Q fl
   | .close, _ => trivial
   | .proxy .., _ => trivial
   | .cycle _, _ => trivial
+  | .limit .., _ => trivial
 
 theorem condFinal_locs (h : HttpConf) (req : Request) (P : Bytes × Bytes → Prop) (f : Final)
     (hf : f.Locs P) : (condFinal h req f).Locs P := by
