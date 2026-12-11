@@ -75,20 +75,24 @@ theorem sat_sendSimple_bytes (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx :
   subst h2
   exact Sat.pure ⟨t, by simp⟩
 
-/-- The answer the shell sends for `f` (an internal-redirect cycle is a 500). -/
+/-- The answer the shell sends for `f` (an internal-redirect cycle is a 500, and so is a `limit`
+question left after the shell's question budget). -/
 def finalOf (cx : Shell.Ctx) : Final → Final
   | .cycle _ => cycleFinal cx.http
+  | .limit .. => errorFinal cx.http 500 []
   | f => f
 
 /-- What answering one request did on `ch`: an `Answered` response (keep-alive only when the
 request allows it, and the connection stays open only after a head saying so), the upstream side
 in `UpShape`, and the response is the one `answerRequest` decided for some answers to its file
-questions: an in-memory answer is exactly `simpleWire` of it, `return 444` writes nothing. -/
+questions, with the `limit_req`/`limit_conn` gates `g` the limiter decided (`withGates`; see
+`SpecShellLimit.lean` for the limiter's side): an in-memory answer is exactly `simpleWire` of it,
+`return 444` writes nothing. -/
 def Handled (cx : Shell.Ctx) (ch : Chan) (sc : Bytes) (sni : Option Bytes) (req : Request)
     (r : Except IO.Error Out) (A : List Ev) : Prop :=
   Answered ch req.minor (cx.http.keepaliveTimeout != 0 && req.keepAlive) (KeepOK r) A ∧ UpShape A ∧
-  ∃ f, (answerRequest cx.http cx.port (sc == b!"https") sni req
-      (requestVars cx.port (ofStr cx.peer) cx.client sc req) (usersFor cx.users)).Yields f ∧
+  ∃ g f, (answerRequest cx.http cx.port (sc == b!"https") sni req
+      (withGates g (requestVars cx.port (ofStr cx.peer) cx.client sc req)) (usersFor cx.users)).Yields f ∧
     (∀ code ct b ex, finalOf cx f = .simple code ct b ex → ∃ t,
       txData ch A = simpleWire (req.method == b!"HEAD") code
         (baseHeaders cx.http.serverTokens (httpDate t)) ct b
@@ -102,9 +106,9 @@ theorem answered_nil (ch : Chan) (minor : Nat) (canKeep : Bool) (r : Except IO.E
 
 /-- `sendAnswer` sends the answer `F = finalOf cx f` of a program that yields `f`. -/
 theorem sat_sendAnswer (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes)
-    (sni : Option Bytes) (req : Request) (body : ByteArray) (f F : Final)
+    (sni : Option Bytes) (req : Request) (body : ByteArray) (g : Gates) (f F : Final)
     (hy : (answerRequest cx.http cx.port (sc == b!"https") sni req
-      (requestVars cx.port (ofStr cx.peer) cx.client sc req) (usersFor cx.users)).Yields f)
+      (withGates g (requestVars cx.port (ofStr cx.peer) cx.client sc req)) (usersFor cx.users)).Yields f)
     (hF : finalOf cx f = F) :
     Sat (sendAnswer (mops S) cx (mLink ch sc sni) req body F) (Handled cx ch sc sni req) := by
   have hcan := fun code => keepAfter_canKeep (ka := cx.http.keepaliveTimeout) (req := req)
@@ -115,7 +119,7 @@ theorem sat_sendAnswer (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Byt
     refine Sat.mono (Sat.and (sat_sendSimple_ch S ch sc sni cx _ _ code ct b ex req.minor _ (hcan code))
       (sat_sendSimple_bytes S ch sc sni cx _ _ code ct b ex)) (fun r es h => ?_)
     obtain ⟨⟨hs, ha, -⟩, t, hb⟩ := h
-    refine ⟨ha, upShape_nil (upOnly_sends hc hs), f, hy, fun code' ct' b' ex' h' => ?_,
+    refine ⟨ha, upShape_nil (upOnly_sends hc hs), g, f, hy, fun code' ct' b' ex' h' => ?_,
       fun h' => by rw [hF] at h'; cases h'⟩
     rw [hF] at h'
     cases h'
@@ -126,47 +130,134 @@ theorem sat_sendAnswer (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Byt
     · subst h3
       refine Sat.mono (sat_sendSimple_ch S ch sc sni cx _ _ code _ _ ex req.minor _ (hcan code))
         (fun r es h => ?_)
-      exact ⟨by simpa using h.2.1, upShape_nil (by simpa using upOnly_sends hc h.1), f, hy,
+      exact ⟨by simpa using h.2.1, upShape_nil (by simpa using upOnly_sends hc h.1), g, f, hy,
         fun _ _ _ _ h' => (by rw [hF] at h'; cases h'), fun h' => by rw [hF] at h'; cases h'⟩
     · subst h3
-      exact ⟨answered_nil ch _ _ _ (fun o h => by cases h), upShape_nil rfl, f, hy,
+      exact ⟨answered_nil ch _ _ _ (fun o h => by cases h), upShape_nil rfl, g, f, hy,
         fun _ _ _ _ h' => (by rw [hF] at h'; cases h'), fun _ => rfl⟩
   | file path size mtime eff err =>
     unfold sendAnswer
     refine Sat.mono (sat_sendFile S ch sc sni cx req path size mtime eff err) (fun r es h => ?_)
-    exact ⟨h.2, upShape_nil (upOnly_sends hc h.1), f, hy,
+    exact ⟨h.2, upShape_nil (upOnly_sends hc h.1), g, f, hy,
       fun _ _ _ _ h' => (by rw [hF] at h'; cases h'), fun h' => by rw [hF] at h'; cases h'⟩
   | proxy up target method fwd adds sets pv =>
     unfold sendAnswer
     refine Sat.mono (sat_proxyRequest S cx ch hc sc sni req _ up target method adds sets pv)
       (fun r es h => ?_)
-    exact ⟨h.1, h.2.1, f, hy,
+    exact ⟨h.1, h.2.1, g, f, hy,
       fun _ _ _ _ h' => (by rw [hF] at h'; cases h'), fun h' => by rw [hF] at h'; cases h'⟩
   | close =>
     unfold sendAnswer
-    exact Sat.pure ⟨answered_nil ch _ _ _ (fun o h => by cases h; rfl), upShape_nil rfl, f, hy,
+    exact Sat.pure ⟨answered_nil ch _ _ _ (fun o h => by cases h; rfl), upShape_nil rfl, g, f, hy,
+      fun _ _ _ _ h' => (by rw [hF] at h'; cases h'), fun _ => rfl⟩
+  | limit a hop =>
+    unfold sendAnswer
+    exact Sat.pure ⟨answered_nil ch _ _ _ (fun o h => by cases h; rfl), upShape_nil rfl, g, f, hy,
       fun _ _ _ _ h' => (by rw [hF] at h'; cases h'), fun _ => rfl⟩
   | cycle uri =>
     unfold sendAnswer
-    exact Sat.pure ⟨answered_nil ch _ _ _ (fun o h => by cases h; rfl), upShape_nil rfl, f, hy,
+    exact Sat.pure ⟨answered_nil ch _ _ _ (fun o h => by cases h; rfl), upShape_nil rfl, g, f, hy,
       fun _ _ _ _ h' => (by rw [hF] at h'; cases h'), fun _ => rfl⟩
+
+theorem sat_answerFinal (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes)
+    (sni : Option Bytes) (req : Request) (body : ByteArray) (g : Gates) (f : Final)
+    (hy : (answerRequest cx.http cx.port (sc == b!"https") sni req
+      (withGates g (requestVars cx.port (ofStr cx.peer) cx.client sc req)) (usersFor cx.users)).Yields f) :
+    Sat (answerFinal (mops S) cx (mLink ch sc sni) req body f) (Handled cx ch sc sni req) := by
+  cases f with
+  | cycle uri =>
+    unfold answerFinal
+    refine Sat.bind (sat_warn S _) (fun _ es h => ?_) (fun e es h => by cases h.2)
+    obtain ⟨rfl, -⟩ := h
+    exact Sat.mono (sat_sendAnswer S cx ch hc sc sni req body g _ _ hy rfl) (fun r es h => by simpa using h)
+  | limit a hop =>
+    unfold answerFinal
+    exact sat_sendAnswer S cx ch hc sc sni req body g _ _ hy rfl
+  | simple code ct b ex => exact sat_sendAnswer S cx ch hc sc sni req body g _ _ hy rfl
+  | file p size mtime eff err => exact sat_sendAnswer S cx ch hc sc sni req body g _ _ hy rfl
+  | listing dir uri code ex => exact sat_sendAnswer S cx ch hc sc sni req body g _ _ hy rfl
+  | close => exact sat_sendAnswer S cx ch hc sc sni req body g _ _ hy rfl
+  | proxy up target method fwd adds sets pv => exact sat_sendAnswer S cx ch hc sc sni req body g _ _ hy rfl
+
+theorem sat_release (cx : Shell.Ctx) (held : List LimitConn) :
+    Sat (release (mops S) cx held) (fun r es => es = [] ∧ r = .ok ()) := by
+  unfold release
+  split
+  · exact Sat.pure ⟨rfl, rfl⟩
+  · refine Sat.bind (sat_limitCall S _) (fun _ es h => ?_) (fun e es h => by obtain ⟨_, x, hx⟩ := h; cases hx)
+    obtain ⟨rfl, -⟩ := h
+    exact Sat.pure ⟨rfl, rfl⟩
+
+/-- Giving back places writes nothing on the network: `withRelease held x` does what `x` does. -/
+theorem sat_withRelease (cx : Shell.Ctx) (held : List LimitConn) (x : M Out)
+    {Q : Except IO.Error Out → List Ev → Prop} (hx : Sat x Q) :
+    Sat (withRelease (mops S) cx held x) Q := by
+  unfold withRelease
+  refine Sat.bind (Q1 := Q) (Sat.tryCatch hx (fun a es h => h) (fun e es1 h1 => ?_))
+    (fun out es1 h1 => ?_) (fun e es1 h1 => h1)
+  · refine Sat.bind (sat_release S cx held) (fun _ es2 h2 => ?_) (fun e es2 h2 => by cases h2.2)
+    obtain ⟨rfl, -⟩ := h2
+    exact Sat.throw (by simpa using h1)
+  · refine Sat.bind (sat_release S cx held) (fun _ es2 h2 => ?_) (fun e es2 h2 => by cases h2.2)
+    obtain ⟨rfl, -⟩ := h2
+    exact Sat.pure (by simpa using h1)
+
+theorem sat_pause (d : Nat) : Sat (pause (mops S) d) (fun r es => es = [] ∧ r = .ok ()) := by
+  unfold pause
+  split
+  · exact sat_sleep S d
+  · exact Sat.pure ⟨rfl, rfl⟩
+
+theorem sat_gated (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes) (sni : Option Bytes)
+    (req : Request) (body : ByteArray) : ∀ (n : Nat) (g : Gates),
+    Sat (gated (mops S) cx (mLink ch sc sni) req body n g) (Handled cx ch sc sni req) := by
+  intro n
+  induction n with
+  | zero =>
+    intro g
+    unfold gated
+    refine Sat.bind (sat_runServe S _) (fun f es1 h1 => ?_) (fun e es1 h1 => by
+      obtain ⟨_, f, hf, _⟩ := h1; cases hf)
+    obtain ⟨rfl, f0, hf, hy⟩ := h1
+    cases hf
+    exact Sat.mono (sat_answerFinal S cx ch hc sc sni req body g f hy) (fun r es h => by simpa using h)
+  | succ n ih =>
+    intro g
+    unfold gated
+    refine Sat.bind (sat_runServe S _) (fun f es1 h1 => ?_) (fun e es1 h1 => by
+      obtain ⟨_, f, hf, _⟩ := h1; cases hf)
+    obtain ⟨rfl, f0, hf, hy⟩ := h1
+    cases hf
+    cases f with
+    | limit a hop =>
+      try dsimp only
+      refine Sat.bind (sat_monoMs S) (fun now es2 h2 => ?_) (fun e es2 h2 => by
+        obtain ⟨_, t, ht⟩ := h2; cases ht)
+      obtain ⟨rfl, -⟩ := h2
+      refine Sat.bind (sat_limitCall S _) (fun r es3 h3 => ?_) (fun e es3 h3 => by
+        obtain ⟨_, x, hx⟩ := h3; cases hx)
+      obtain ⟨rfl, -⟩ := h3
+      refine Sat.mono (sat_withRelease S cx _ _ ?_) (fun r es h => by simpa using h)
+      refine Sat.bind (sat_pause S _) (fun _ es4 h4 => ?_) (fun e es4 h4 => by cases h4.2)
+      obtain ⟨rfl, -⟩ := h4
+      exact Sat.mono (ih _) (fun r es h => by simpa using h)
+    | cycle uri =>
+      exact Sat.mono (sat_answerFinal S cx ch hc sc sni req body g _ hy) (fun r es h => by simpa using h)
+    | simple code ct b ex =>
+      exact Sat.mono (sat_answerFinal S cx ch hc sc sni req body g _ hy) (fun r es h => by simpa using h)
+    | file p size mtime eff err =>
+      exact Sat.mono (sat_answerFinal S cx ch hc sc sni req body g _ hy) (fun r es h => by simpa using h)
+    | listing dir uri code ex =>
+      exact Sat.mono (sat_answerFinal S cx ch hc sc sni req body g _ hy) (fun r es h => by simpa using h)
+    | close =>
+      exact Sat.mono (sat_answerFinal S cx ch hc sc sni req body g _ hy) (fun r es h => by simpa using h)
+    | proxy up target method fwd adds sets pv =>
+      exact Sat.mono (sat_answerFinal S cx ch hc sc sni req body g _ hy) (fun r es h => by simpa using h)
 
 theorem sat_handle (cx : Shell.Ctx) (ch : Chan) (hc : ClientCh ch) (sc : Bytes) (sni : Option Bytes)
     (req : Request) (body : ByteArray) :
-    Sat (handle (mops S) cx (mLink ch sc sni) req body) (Handled cx ch sc sni req) := by
-  unfold handle
-  refine Sat.bind (sat_runServe S _) (fun f es1 h1 => ?_) (fun e es1 h1 => by
-    obtain ⟨_, f, hf, _⟩ := h1; cases hf)
-  obtain ⟨rfl, f0, hf, hy⟩ := h1
-  cases hf
-  split
-  · rename_i uri
-    refine Sat.bind (sat_warn S _) (fun _ es h => ?_) (fun e es h => by cases h.2)
-    obtain ⟨rfl, -⟩ := h
-    exact Sat.mono (sat_sendAnswer S cx ch hc sc sni req body _ _ hy rfl) (fun r es h => by simpa using h)
-  · rename_i hnc
-    refine Sat.mono (sat_sendAnswer S cx ch hc sc sni req body f f hy ?_) (fun r es h => by simpa using h)
-    cases f <;> simp_all [finalOf]
+    Sat (handle (mops S) cx (mLink ch sc sni) req body) (Handled cx ch sc sni req) :=
+  sat_gated S cx ch hc sc sni req body 3 {}
 
 /-! ## The connection loop -/
 

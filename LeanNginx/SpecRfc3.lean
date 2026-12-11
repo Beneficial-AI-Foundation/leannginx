@@ -69,12 +69,15 @@ theorem routeAuth_headers (h : HttpConf) (sv : Server) (req : Request) (v : Vars
 
 theorem serveLoop_congr (c c' : ServeCtx)
     (hhop : ∀ np q m, c'.hop np q m = c.hop np q m)
-    (hof : ∀ np q m e a, hopOf c' np q m e a = hopOf c np q m e a) :
+    (hof : ∀ np q m e a, hopOf c' np q m e a = hopOf c np q m e a)
+    (hgate : ∀ np n, c'.gate np n = c.gate np n) (hlim : ∀ np, c'.limits np = c.limits np) :
     ∀ fuel np q m e, serveLoop c' fuel np q m e = serveLoop c fuel np q m e
   | 0, _, _, _, _ => rfl
   | fuel + 1, np, q, m, e => by
-    have ih := serveLoop_congr c c' hhop hof fuel
-    simp only [serveLoop, hhop, hof, ih]
+    have ih := serveLoop_congr c c' hhop hof hgate hlim fuel
+    have hat : ∀ np q m n, c'.hopAt np q m n = c.hopAt np q m n := fun np q m n => by
+      simp only [ServeCtx.hopAt, hgate, hhop]
+    simp only [serveLoop, hat, hof, ih, hgate, hlim]
 
 theorem condFinal_headers (h : HttpConf) (req : Request) (hs : List (Bytes × Bytes))
     (hp : ∀ m, preconditions m hs none none = preconditions m req.headers none none) :
@@ -105,7 +108,8 @@ theorem answerRequest_headers (h : HttpConf) (port : Nat) (tls : Bool) (sni : Op
       cases normalizePath req.path with
       | none => rfl
       | some np =>
-        exact serveLoop_congr _ _ (fun _ _ _ => rfl) (fun _ _ _ _ _ => rfl) _ _ _ _ _
+        exact serveLoop_congr _ _ (fun _ _ _ => rfl) (fun _ _ _ _ _ => rfl) (fun _ _ => rfl)
+          (fun _ => rfl) _ _ _ _ _
   unfold answerRequest
   rw [condFinal_headers h req hs hp, hsr]
   rfl

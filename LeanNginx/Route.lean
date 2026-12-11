@@ -181,6 +181,9 @@ structure Vars where
   client : ClientAddr := .unknown
   /-- The request's header fields (names lower case), for `$http_NAME` and `$cookie_NAME`. -/
   headers : List (Bytes × Bytes) := []
+  /-- What the limiter decided so far for this request (`limit_req`, `limit_conn`); not a
+  `$variable`. -/
+  gates : Gates := {}
   deriving Repr, Inhabited
 
 def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
@@ -399,15 +402,26 @@ def internalTarget (u : Bytes) : Option (NPath × Option Bytes) :=
   match splitTarget u with
   | (p, q) => (normalizeDecoded p).map (·, q.map encodeTargetBytes)
 
+/-- An absolute `index` name: an internal redirect to it, the request's query kept; a name that
+does not normalise (`nginx -t` refuses one) is a 500. -/
+def absIndex (idx : Bytes) : Step :=
+  match normalizeDecoded idx with
+  | some np => .done (.internal np none)
+  | none => .done (.error 500)
+
 /-- Directory request: first existing index file (internal redirect), else autoindex/403/404.
 The redirect goes to the directory's own segments plus the index name, so the file routed next
-is the one that was just found: nothing is re-parsed, decoded or split at `?`. -/
+is the one that was just found: nothing is re-parsed, decoded or split at `?`.
+An absolute name (`index /index.html;`) is, as in nginx, an internal redirect to that path with
+the request's query, made when the list reaches it and without a `stat` (`absIndex`): routing
+starts again there, so that location's access rules and `auth_basic` apply. -/
 def serveDir (eff : Settings) (np : NPath) (base : Bytes) (segs : List Bytes) : List Bytes → Step
   | idx :: rest =>
     if segOk idx then
       .stat (base ++ joinSegs (segs ++ [idx])) fun
         | some (.file _ _) => .done (.internal { segs := np.segs ++ [idx], dir := false } none)
         | _ => serveDir eff np base segs rest
+    else if idx.head? == some 47 then absIndex idx
     else serveDir eff np base segs rest
   | [] =>
     .stat (base ++ joinSegs segs) fun

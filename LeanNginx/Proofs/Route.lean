@@ -47,6 +47,28 @@ def Step.RedirectsSafe : Step → Prop
 
 namespace Proofs
 
+/-- A safe segment never starts with `/`, so `serveDir` never takes it for an absolute name. -/
+theorem segOk_head_ne (s : Bytes) (h : segOk s = true) : s.head? ≠ some 47 := by
+  have hall : s.all (fun c => c != 47 && c != 0) = true := by
+    unfold segOk at h; simp only [Bool.and_eq_true] at h; exact h.2
+  intro hs
+  cases s with
+  | nil => cases hs
+  | cons c t =>
+    simp only [List.head?_cons, Option.some.injEq] at hs
+    subst hs
+    have := List.all_eq_true.mp hall 47 List.mem_cons_self
+    simp at this
+
+/-- `absIndex` ends at once, in an internal redirect to the normalised name or a 500. -/
+theorem absIndex_cases (idx : Bytes) :
+    (∃ np, normalizeDecoded idx = some np ∧ absIndex idx = .done (.internal np none)) ∨
+      absIndex idx = .done (.error 500) := by
+  unfold absIndex
+  cases h : normalizeDecoded idx with
+  | some np => exact Or.inl ⟨np, rfl, rfl⟩
+  | none => exact Or.inr rfl
+
 theorem confined_run (P : Bytes → Prop) (o : Bytes → Option Kind) :
     ∀ s : Step, s.Confined P → (s.run o).Touches P
   | .done a, h => by cases a <;> simp_all [Step.run, Step.Confined, Action.Touches]
@@ -78,7 +100,9 @@ theorem serveDir_confined (eff : Settings) (np : NPath) (base : Bytes) (segs : L
         split
         · simp [Step.Confined]
         · exact serveDir_confined eff np base segs hs rest
-    · exact serveDir_confined eff np base segs hs rest
+    · split
+      · rcases absIndex_cases idx with ⟨np', _, he⟩ | he <;> rw [he] <;> simp [Step.Confined]
+      · exact serveDir_confined eff np base segs hs rest
 
 /-- What `aliasSplit` gives: the alias is its directory, `/`, and its last name, which is a safe
 segment; the alias has no trailing `/` and the location is a prefix location. -/
@@ -274,7 +298,11 @@ theorem serveDir_redirects (eff : Settings) (np : NPath) (base : Bytes) (segs : 
         | inl e => exact hnp s e
         | inr e => simp at e; subst e; exact hok
       · exact serveDir_redirects eff np base segs hnp rest
-    · exact serveDir_redirects eff np base segs hnp rest
+    · split
+      · rcases absIndex_cases idx with ⟨np', hn, he⟩ | he <;> rw [he]
+        · exact normalizeDecoded_safe _ _ hn
+        · simp [Step.RedirectsSafe, Action.RedirectSafe]
+      · exact serveDir_redirects eff np base segs hnp rest
 
 theorem serveStatic_redirects (l : Location) (eff : Settings) (np : NPath) (q : Option Bytes)
     (hnp : ∀ s ∈ np.segs, Safe s) : (serveStatic l eff np q).RedirectsSafe := by
@@ -372,7 +400,9 @@ theorem serveDir_noProxy (eff : Settings) (np : NPath) (base : Bytes) (segs : Li
       intro r; split
       · simp [Step.NoProxy]
       · exact serveDir_noProxy eff np base segs rest
-    · exact serveDir_noProxy eff np base segs rest
+    · split
+      · rcases absIndex_cases idx with ⟨np', _, he⟩ | he <;> rw [he] <;> simp [Step.NoProxy]
+      · exact serveDir_noProxy eff np base segs rest
 
 theorem serveStatic_noProxy (l : Location) (eff : Settings) (np : NPath) (q : Option Bytes) :
     (serveStatic l eff np q).NoProxy := by

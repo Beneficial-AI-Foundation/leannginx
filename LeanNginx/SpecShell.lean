@@ -148,6 +148,15 @@ theorem sat_stat (p : Bytes) : Sat ((mops S).stat p) (fun r es => es = [] ∧ �
   intro w hw
   exact ⟨hw, [], (List.append_nil _).symm, rfl, _, rfl⟩
 
+theorem sat_limitCall (c : LimCall) :
+    Sat ((mops S).limit c) (fun r es => es = [] ∧ ∃ x, r = .ok x) := by
+  intro w hw
+  exact ⟨hw, [], (List.append_nil _).symm, rfl, _, rfl⟩
+
+theorem sat_sleep (n : Nat) : Sat ((mops S).sleep n) (fun r es => es = [] ∧ r = .ok ()) := by
+  intro w hw
+  exact ⟨hw, [], (List.append_nil _).symm, rfl, rfl⟩
+
 theorem sat_listDir (p : Bytes) : Sat ((mops S).listDir p) (fun _ es => es = []) := by
   intro w hw
   show Inv (mList S p w).2 ∧ ∃ es, (mList S p w).2.tr = w.tr ++ es ∧ es = []

@@ -778,7 +778,8 @@ theorem redirectTarget_written_host (v : Vars) (c : UInt8) (s a r : Bytes)
     leadingVar_plain _ (by intro x hx; simp at hx; subst hx; exact (hac a0 List.mem_cons_self).2.2)
   obtain ⟨ht1, ht2⟩ := takeWhile_append_stop authLitByte (a0 :: a') r hlit hrl
   have hat : authText (a0 :: a' ++ r) = (a0 :: a', r) := by
-    unfold authText; rw [hlv]; simp only [List.nil_append]; rw [ht1, ht2]
+    unfold authText portAfterHost; rw [hlv]; simp only [List.nil_append, List.isEmpty_nil, ite_true]
+    rw [ht1, ht2]
   have h36 : 36 ∉ a0 :: a' := fun hm => (hac 36 hm).2.2 rfl
   unfold redirectTarget
   rw [hsp]
@@ -834,7 +835,7 @@ theorem redirectTarget_accepted_host (v : Vars) (t s rest : Bytes) (he : redirec
   obtain ⟨c, s0, rfl, hc, hall, ht⟩ := splitScheme_parts t s _ (schemePrefix_some t s rest hp)
   have hlv := leadingVar_empty rest hv
   have hat : authText rest = (rest.takeWhile authLitByte, rest.dropWhile authLitByte) := by
-    unfold authText; rw [hv, hlv]; rfl
+    unfold authText portAfterHost; rw [hv, hlv]; simp
   unfold redirectTextError at he
   rw [hp] at he
   dsimp only at he
@@ -1165,12 +1166,17 @@ theorem serveLoop_locs (c : ServeCtx) (o : Bytes → Option Kind) :
   | 0, np, q, m, e, _ => True.intro
   | fuel + 1, np, q, m, e, hi => by
     simp only [serveLoop]
+    split
+    · exact True.intro
     rw [run_andThen]
-    generalize hb : (c.hop np q m).run o = b
+    generalize hb : (c.hopAt np q m (fuel + 1)).run o = b
     split
     · rename_i f hf
       exact hopOf_final_locs c np q m e b f hi
-        (fun code loc hr => hop_redirect c o np q m code loc (hb.trans hr)) hf
+        (fun code loc hr => by
+          rcases hopAt_cases c np q m (fuel + 1) with ⟨code', he⟩ | he
+          · rw [he] at hb; simp only [Step.run] at hb; subst hb; cases hr
+          · rw [he] at hb; exact hop_redirect c o np q m code loc (hb.trans hr)) hf
     · rename_i np' q' m' e' hf
       exact serveLoop_locs c o fuel np' q' m' e' (hopOf_again_noLoc c np q m e b np' q' m' e' hi hf)
 
@@ -1182,6 +1188,7 @@ theorem locs_mono (P Q : Bytes × Bytes → Prop) (hPQ : ∀ fld, P fld → Q fl
   | .close, _ => trivial
   | .proxy .., _ => trivial
   | .cycle _, _ => trivial
+  | .limit .., _ => trivial
 
 theorem condFinal_locs (h : HttpConf) (req : Request) (P : Bytes × Bytes → Prop) (f : Final)
     (hf : f.Locs P) : (condFinal h req f).Locs P := by
@@ -1341,12 +1348,15 @@ theorem argsError_expanding (d : Directive) (h : argsError d = none)
     · rw [if_pos (by simp [hn]), ht] at h
       simpa using h
 
-/-- **No variable in a directive that is not expanded**, and no absolute `index` file: for the
-directives whose arguments are used as written (`alias`, `root`, `index`, `error_page`,
-`add_header`, `proxy_pass`, …), an accepted directive refers to no variable at all. -/
+/-- **No variable in a directive that is not expanded**, and an absolute `index` file only last:
+for the directives whose arguments are used as written (`alias`, `root`, `index`, `error_page`,
+`add_header`, `proxy_pass`, …), an accepted directive refers to no variable at all; in an accepted
+`index`, only the last name may be absolute (nginx: "only the last index … should be absolute"),
+and an absolute name is a path that normalises. -/
 theorem argsError_literal (d : Directive) (h : argsError d = none)
     (hd : literalDirectives.contains d.name = true) :
-    argRefs d.args = [] ∧ (d.name = b!"index" → ∀ a ∈ d.args, a.head? ≠ some 47) := by
+    argRefs d.args = [] ∧ (d.name = b!"index" → (∀ a ∈ d.args.dropLast, a.head? ≠ some 47) ∧
+      ∀ a ∈ d.args, a.head? = some 47 → (normalizeDecoded a).isSome = true) := by
   have hdis : ∀ n, literalDirectives.contains n = true → expandingDirectives.contains n = false := by
     intro n hn
     simp only [literalDirectives, List.contains_cons, List.contains_nil, Bool.or_false,
@@ -1358,25 +1368,45 @@ theorem argsError_literal (d : Directive) (h : argsError d = none)
   split at h
   · simp at h
   · rename_i hh
-    refine ⟨List.head?_eq_none_iff.mp hh, fun hn a ha hs => ?_⟩
-    rw [if_pos (by simp only [hn, beq_self_eq_true, Bool.true_and, List.any_eq_true]; exact ⟨a, ha, by simp [hs]⟩)] at h
-    simp at h
+    refine ⟨List.head?_eq_none_iff.mp hh, fun hn => ?_⟩
+    split at h
+    · simp at h
+    · rename_i hc
+      constructor
+      · intro a ha hs
+        apply hc
+        rw [hn, beq_self_eq_true, Bool.true_and, Bool.or_eq_true]
+        exact Or.inl (List.any_eq_true.mpr ⟨a, ha, by simp [hs]⟩)
+      · intro a ha hs
+        cases hn' : normalizeDecoded a with
+        | some _ => rfl
+        | none =>
+          exfalso; apply hc
+          rw [hn, beq_self_eq_true, Bool.true_and, Bool.or_eq_true]
+          exact Or.inr (List.any_eq_true.mpr ⟨a, ha, by simp [hs, hn']⟩)
 
 /-- **Accepted directives pass `argsError`** (part of `Accepted`, which `nginx -t` checks for every
 directive of every block, R28). -/
 theorem accepted_args (ctx : Ctx) (d : Directive) (h : Accepted ctx d) : argsError d = none := h.2.1
 
 /-- **The re-review's unknown variables are refused**: `return 200 "cap=$1"`, `return 200 "[$foo]"`,
-`alias /srv/$host/`, `error_page 404 /e/$uri`, `proxy_pass http://h/$uri`, `index /index.html`
-and the redirects `https://example.com@evil.com/`, `https://$args/`, `http://:80/` are refused;
-`$arg_a`, `$http_user_agent`, `$cookie_c` and `https://$host$request_uri` are accepted. -/
+`alias /srv/$host/`, `error_page 404 /e/$uri`, `proxy_pass http://h/$uri`, `index /index.html a.html`
+(absolute but not last), `index /../x.html`, and the redirects `https://example.com@evil.com/`, `https://$args/`, `http://:80/` are refused;
+`http://example.com:$server_port/` and `http://$host$server_port/` are refused;
+`$arg_a`, `$http_user_agent`, `$cookie_c`, `https://$host$request_uri`, `index a.html /index.html`
+and `http://$host:$server_port$uri$is_args$args` are accepted. -/
 theorem vector_args_refused :
     (argsError (.mk b!"return" [b!"200", b!"cap=$1"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"200", b!"[$foo]"] none)).isSome = true ∧
     (argsError (.mk b!"alias" [b!"/srv/$host/"] none)).isSome = true ∧
     (argsError (.mk b!"error_page" [b!"404", b!"/e/$uri"] none)).isSome = true ∧
     (argsError (.mk b!"proxy_pass" [b!"http://h/$uri"] none)).isSome = true ∧
-    (argsError (.mk b!"index" [b!"/index.html"] none)).isSome = true ∧
+    (argsError (.mk b!"index" [b!"/index.html", b!"a.html"] none)).isSome = true ∧
+    (argsError (.mk b!"index" [b!"/../x.html"] none)).isSome = true ∧
+    argsError (.mk b!"index" [b!"a.html", b!"/index.html"] none) = none ∧
+    argsError (.mk b!"return" [b!"301", b!"http://$host:$server_port$uri$is_args$args"] none) = none ∧
+    (argsError (.mk b!"return" [b!"301", b!"http://example.com:$server_port/"] none)).isSome = true ∧
+    (argsError (.mk b!"return" [b!"301", b!"http://$host$server_port/"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"302", b!"https://example.com@evil.com/"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"302", b!"https://$args/"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"302", b!"http://:80/"] none)).isSome = true ∧

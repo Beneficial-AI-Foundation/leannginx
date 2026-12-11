@@ -143,6 +143,10 @@ structure Env where
   via : Bytes := b!"lnginx"
   /-- The number of the next multipart boundary to try (`multipartAnswer`; nginx counts from 1). -/
   boundarySeq : IO.Ref Nat
+  /-- The `limit_req`/`limit_conn` zones and the latest clock reading the limiter used (`LimState`).
+  Changed only by `limTrans` (the shell's `Ops.limit` calls), under the mutex, so the calls of all
+  connections are one sequence in time order, as `limit_req_window` assumes. -/
+  limiter : Std.Mutex (Limiter × Nat)
 
 def Env.http (e : Env) : HttpConf := e.cfg.http
 
@@ -397,6 +401,8 @@ def ioOps (env : Env) : Shell.Ops Async where
   connect up := connectLink env up
   boundarySeq := (env.boundarySeq.get : BaseIO _)
   setBoundarySeq k := (env.boundarySeq.set k : BaseIO _)
+  limit call := (env.limiter.atomically (modifyGet (limTrans env.cfg.http.reqZones env.cfg.http.connZones call)) : BaseIO _)
+  sleep ms := Std.Async.sleep (.ofNat ms)
 
 /-- The TLS identity for an SNI name on `port` (`pickIdentityBy`): `certServer`'s, else the first
 on the port that has one. -/
@@ -606,9 +612,12 @@ def main (args : List String) : IO UInt32 := do
     if ← caselessDir d then caseless := d :: caseless
   unless caseless.isEmpty || quiet do
     IO.eprintln s!"  case-insensitive file system under {caseless.map toStr}: file names must match exactly"
+  -- the limiter's hashing seed (which list of a zone a client lands in), random per start
+  let limitSeed := (← IO.getRandomBytes 8).foldl (fun n b => n * 256 + b.toNat) 0
   let env : Env := { cfg, log, idents, users, caseless, watches := ← Std.Mutex.new {}, active := ← IO.mkRef 0, nextId := ← IO.mkRef 0,
                      dateCache := ← IO.mkRef (0, httpDate 0), fileCache := ← Std.Mutex.new {},
-                     boundarySeq := ← IO.mkRef 1, via := ofStr via }
+                     boundarySeq := ← IO.mkRef 1, via := ofStr via,
+                     limiter := ← Std.Mutex.new (Limiter.init limitSeed cfg.http.reqZones cfg.http.connZones, 0) }
   -- listeners: one socket per distinct address:port (TLS if any `listen` on it says `ssl`)
   let listens := cfg.http.servers.flatMap (·.listens)
   let uniq := listens.foldl (fun acc l =>

@@ -132,18 +132,25 @@ theorem serveLoop_source_safe (c : ServeCtx) (o : Bytes → Option Kind) (a : Ac
     simp only [serveLoop, SStep.run] at hf; subst hf; simp [Final.source] at hs
   | fuel + 1, np, q, m, e, f, hnp, hf, hs => by
     simp only [serveLoop] at hf
+    split at hf
+    · simp only [SStep.run] at hf; subst hf; simp [Final.source] at hs
     rw [run_andThen] at hf
-    generalize hb : (c.hop np q m).run o = b at hf
+    generalize hb : (c.hopAt np q m (fuel + 1)).run o = b at hf
     have hsafe : b.RedirectSafe := by
       rw [← hb]
-      exact redirectsSafe_run o _ (routeAuth_confined c.h c.sv _ _ np c.users c.authz hnp).2
+      exact redirectsSafe_run o _ (hopAt_confined c np q m (fuel + 1) hnp).2
     split at hf
     · rename_i f' hh
       simp only [SStep.run] at hf; subst hf
       rcases hopOf_final_source c np q m e b f' hh with h0 | h1
       · rw [h0] at hs; simp at hs
       · rw [h1] at hs; simp only [Option.some.injEq] at hs; subst hs
-        refine ⟨np, q, m, hnp, hb, ?_⟩
+        have hb' : (c.hop np q m).run o = b := by
+          rcases hopAt_cases c np q m (fuel + 1) with ⟨code, he⟩ | he
+          · rw [he] at hb; simp only [Step.run] at hb; subst hb
+            exact absurd h1 (source_ne_error f' code)
+          · rw [he] at hb; exact hb
+        refine ⟨np, q, m, hnp, hb', ?_⟩
         intro p size mtime eff err hfile
         subst hfile
         exact (hopOf_final_file c np q m e b p size mtime eff err hh).2.1
@@ -190,12 +197,34 @@ theorem serveRequest_file_exact (h : HttpConf) (port : Nat) (req : Request)
 answered that code, and the headers are that path's location's (`errorExtraHeaders`). -/
 def ErrHop (c : ServeCtx) (o : Bytes → Option Kind) (e : Option (Nat × List (Bytes × Bytes))) : Prop :=
   ∀ code ex, e = some (code, ex) → ∃ np q m, (∀ s ∈ np.segs, Safe s) ∧
-    (c.hop np q m).run o = .error code ∧ ex = errorExtraHeaders (c.eff np) code
+    ((c.hop np q m).run o = .error code ∨ ∃ n, c.v0.gates.refusedAt n = some code) ∧
+    ex = errorExtraHeaders (c.eff np) code
+
+/-- An error of hop `n`'s program is the error of `hop`, or the refusal its limit decided. -/
+theorem hopAt_run_error (c : ServeCtx) (np : NPath) (q : Option Bytes) (m : Bytes) (n : Nat)
+    (o : Bytes → Option Kind) (code : Nat) (h : (c.hopAt np q m n).run o = .error code) :
+    (c.hop np q m).run o = .error code ∨ ∃ n, c.v0.gates.refusedAt n = some code := by
+  unfold ServeCtx.hopAt at h
+  cases hg : c.gate np n with
+  | refuse c' =>
+    rw [hg] at h
+    simp only [Step.run, Action.error.injEq] at h
+    subst h
+    right
+    refine ⟨n, ?_⟩
+    unfold ServeCtx.gate gateAt at hg
+    split at hg
+    · rename_i c'' hc
+      cases hg
+      exact hc
+    · split at hg <;> cases hg
+  | ask => rw [hg] at h; exact .inl h
+  | go => rw [hg] at h; exact .inl h
 
 theorem hopOf_again_errHop (c : ServeCtx) (o : Bytes → Option Kind) (np : NPath) (q : Option Bytes)
     (m : Bytes) (e : Option (Nat × List (Bytes × Bytes))) (a : Action) (np' : NPath)
     (q' : Option Bytes) (m' : Bytes) (e' : Option (Nat × List (Bytes × Bytes)))
-    (ha : (c.hop np q m).run o = a) (hnp : ∀ s ∈ np.segs, Safe s)
+    (n : Nat) (ha : (c.hopAt np q m n).run o = a) (hnp : ∀ s ∈ np.segs, Safe s)
     (hi : ErrHop c o e) (h : hopOf c np q m e a = .again np' q' m' e') : ErrHop c o e' := by
   cases a with
   | internal n qq => simp only [hopOf, Hop.again.injEq] at h; rw [← h.2.2.2]; exact hi
@@ -210,7 +239,7 @@ theorem hopOf_again_errHop (c : ServeCtx) (o : Bytes → Option Kind) (np : NPat
           intro code' ex hex
           simp only [Option.some.injEq, Prod.mk.injEq] at hex
           obtain ⟨hc, hx⟩ := hex; subst hc hx
-          exact ⟨np, q, m, hnp, ha, rfl⟩
+          exact ⟨np, q, m, hnp, hopAt_run_error c np q m n o _ ha, rfl⟩
         · simp at h
     · simp at h
     · simp at h
@@ -225,17 +254,20 @@ theorem serveLoop_errHop (c : ServeCtx) (o : Bytes → Option Kind) :
     ∀ fuel np q m e, (∀ s ∈ np.segs, Safe s) → ErrHop c o e →
       ∀ p size mtime eff code ex,
         (serveLoop c fuel np q m e).run o = .file p size mtime eff (some (code, ex)) →
-        ∃ np' q' m', (∀ s ∈ np'.segs, Safe s) ∧ (c.hop np' q' m').run o = .error code ∧
+        ∃ np' q' m', (∀ s ∈ np'.segs, Safe s) ∧
+          ((c.hop np' q' m').run o = .error code ∨ ∃ n, c.v0.gates.refusedAt n = some code) ∧
           ex = errorExtraHeaders (c.eff np') code
   | 0, np, q, m, e, _, _, p, size, mtime, eff, code, ex, hf => by
     simp [serveLoop, SStep.run] at hf
   | fuel + 1, np, q, m, e, hnp, hi, p, size, mtime, eff, code, ex, hf => by
     simp only [serveLoop] at hf
+    split at hf
+    · simp [SStep.run] at hf
     rw [run_andThen] at hf
-    generalize hb : (c.hop np q m).run o = b at hf
+    generalize hb : (c.hopAt np q m (fuel + 1)).run o = b at hf
     have hsafe : b.RedirectSafe := by
       rw [← hb]
-      exact redirectsSafe_run o _ (routeAuth_confined c.h c.sv _ _ np c.users c.authz hnp).2
+      exact redirectsSafe_run o _ (hopAt_confined c np q m (fuel + 1) hnp).2
     split at hf
     · rename_i f' hh
       simp only [SStep.run] at hf; subst hf
@@ -244,7 +276,7 @@ theorem serveLoop_errHop (c : ServeCtx) (o : Bytes → Option Kind) :
     · rename_i np' q' m' e' hh
       exact serveLoop_errHop c o fuel np' q' m' e'
         (hopOf_again_safe c np q m e b np' q' m' e' hh hsafe)
-        (hopOf_again_errHop c o np q m e b np' q' m' e' hb hnp hi hh) p size mtime eff code ex hf
+        (hopOf_again_errHop c o np q m e b np' q' m' e' (fuel + 1) hb hnp hi hh) p size mtime eff code ex hf
 
 /-- **R32, the error's own location.** An `error_page` file sent for an error carries the extra
 headers of the location that raised it: some hop on a path of safe segments, of the request's
@@ -254,7 +286,8 @@ theorem serveRequest_errorPage_hop (h : HttpConf) (port : Nat) (req : Request)
     (p : Bytes) (size : Nat) (mtime : Int) (eff : Settings) (code : Nat) (ex : List (Bytes × Bytes))
     (hr : (serveRequest h port req vars users).run o = .file p size mtime eff (some (code, ex))) :
     ∃ sv np req' v', selectServer h.servers port req.host = some sv ∧ (∀ s ∈ np.segs, Safe s) ∧
-      (routeAuth h sv req' v' np users (header? req.headers b!"authorization")).run o = .error code ∧
+      ((routeAuth h sv req' v' np users (header? req.headers b!"authorization")).run o = .error code ∨
+        ∃ n, (vars sv).gates.refusedAt n = some code) ∧
       ex = errorExtraHeaders
         (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)) code := by
   unfold serveRequest at hr

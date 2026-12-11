@@ -41,7 +41,9 @@ theorem serveDir_autoindex (eff : Settings) (np : NPath) (base : Bytes) (segs : 
       intro h
       rcases r with _ | ⟨_, _⟩ | _ <;> simp only [Step.run] at h
       all_goals first | exact serveDir_autoindex eff np base segs o rest p h | cases h
-    · exact serveDir_autoindex eff np base segs o rest p h
+    · split at h
+      · rcases absIndex_cases idx with ⟨np', _, he⟩ | he <;> rw [he] at h <;> cases h
+      · exact serveDir_autoindex eff np base segs o rest p h
 
 theorem tryFiles_autoindex (l : Location) (eff : Settings) (v : Vars) (q : Option Bytes)
     (own guarded : NPath → Bool) (o : Bytes → Option Kind) :
@@ -383,7 +385,9 @@ theorem serveDir_ne_file (eff : Settings) (np : NPath) (base : Bytes) (segs : Li
       intro h
       rcases r with _ | ⟨_, _⟩ | _ <;> simp only [Step.run] at h
       all_goals first | exact serveDir_ne_file eff np base segs o rest p size mtime h | cases h
-    · exact serveDir_ne_file eff np base segs o rest p size mtime h
+    · split at h
+      · rcases absIndex_cases idx with ⟨np', _, he⟩ | he <;> rw [he] at h <;> cases h
+      · exact serveDir_ne_file eff np base segs o rest p size mtime h
 
 theorem retAction_ne_file (v : Vars) (r : Nat × Option Bytes) (p : Bytes) (size : Nat)
     (mtime : Int) : (Step.done (retAction v r)).run o ≠ .file p size mtime := by

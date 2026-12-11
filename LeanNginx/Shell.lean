@@ -81,6 +81,11 @@ structure Ops (m : Type → Type) where
   counts from 1), shared by the connections of a worker. -/
   boundarySeq : m Nat
   setBoundarySeq : Nat → m Unit
+  /-- The worker's limiter (`limit_req`/`limit_conn`), shared by its connections: apply
+  `limTrans` of the call to its state as one atomic step and return the reply. -/
+  limit : LimCall → m LimReply
+  /-- Wait this many milliseconds (a `limit_req` delay). -/
+  sleep : Nat → m Unit
 
 /-- What a connection's loops need to know besides the effects. -/
 structure Ctx where
@@ -587,20 +592,67 @@ def sendAnswer (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (body : ByteA
   | .file path size mtime eff err => sendFile o cx c req path size mtime eff err
   | .proxy up target method fwd adds sets pv =>
     proxyRequest o cx c req (if fwd then body else .empty) up target method adds sets pv
-  | .close | .cycle _ => pure { status := 444, sent := 0, keep := false }
+  | .close | .cycle _ | .limit .. => pure { status := 444, sent := 0, keep := false }
 
-/-- Serve one parsed request: `answerRequest` decides (421 for a misdirected request, internal
-redirects, `error_page`, at most `maxHops` hops, preconditions), this function only moves the
-bytes. -/
-def handle (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (body : ByteArray) : m Out := do
-  let f ← runServe o
-    (answerRequest cx.http cx.port (c.scheme == b!"https") c.sni req
-      (requestVars cx.port (ofStr cx.peer) cx.client c.scheme req) (usersFor cx.users))
-  match f with
+/-- Send the answer `f`: an internal-redirect cycle is logged and answered 500 (`cycleFinal`); a
+`limit` question still open when the shell's question budget is spent is answered 500. -/
+def answerFinal (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (body : ByteArray) :
+    Final → m Out
   | .cycle uri => do
     o.warn (toStr (cycleLogLine uri))
     sendAnswer o cx c req body (cycleFinal cx.http)
+  | .limit .. => sendAnswer o cx c req body (errorFinal cx.http 500 [])
   | f => sendAnswer o cx c req body f
+
+/-- Give back the `limit_conn` places `held` (`LimCall.free`); nothing to do for none. -/
+def release (o : Ops m) (cx : Ctx) (held : List LimitConn) : m Unit :=
+  if held.isEmpty then pure ()
+  else do
+    let _ ← o.limit (.free cx.client held)
+    pure ()
+
+/-- Wait `d` ms (`limit_req`'s delay), if it is not 0. -/
+def pause (o : Ops m) (d : Nat) : m Unit := if d > 0 then o.sleep d else pure ()
+
+/-- Run `x`, then give back the places `held`, whether `x` returned or threw. -/
+def withRelease (o : Ops m) (cx : Ctx) (held : List LimitConn) (x : m Out) : m Out := do
+  let out ← tryCatch x (fun e => do
+    release o cx held
+    throw e)
+  release o cx held
+  pure out
+
+/-- The request's answer with `limit_req`/`limit_conn` applied: run `answerRequest` with the gates
+decided so far (`withGates`); on `Final.limit`, ask the limiter (`LimCall.ask` with a clock
+reading; `limTrans` decides), wait the delay it decided, run again with its gates (`Gates.after`),
+and give back the `limit_conn` places it took when that is finished, however it ends
+(`withRelease`). Each question decides at least one gate (`limitDecide_progress`), so two
+questions suffice; the budget is three, and a question after that is answered 500. -/
+def gated (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (body : ByteArray) :
+    Nat → Gates → m Out
+  | 0, g => do
+    let f ← runServe o
+      (answerRequest cx.http cx.port (c.scheme == b!"https") c.sni req
+        (withGates g (requestVars cx.port (ofStr cx.peer) cx.client c.scheme req)) (usersFor cx.users))
+    answerFinal o cx c req body f
+  | n + 1, g => do
+    let f ← runServe o
+      (answerRequest cx.http cx.port (c.scheme == b!"https") c.sni req
+        (withGates g (requestVars cx.port (ofStr cx.peer) cx.client c.scheme req)) (usersFor cx.users))
+    match f with
+    | .limit ask hop => do
+      let now ← o.monoMs
+      let r ← o.limit (.ask cx.client now ask g.req g.conn)
+      withRelease o cx r.took (do
+        pause o r.delay
+        gated o cx c req body n (g.after hop r.rg r.cg))
+    | f => answerFinal o cx c req body f
+
+/-- Serve one parsed request: `answerRequest` decides (421 for a misdirected request, internal
+redirects, `error_page`, at most `maxHops` hops, preconditions, `limit_req`/`limit_conn` through
+`gated`), this function only moves the bytes. -/
+def handle (o : Ops m) (cx : Ctx) (c : Link m) (req : Request) (body : ByteArray) : m Out :=
+  gated o cx c req body 3 {}
 
 /-- After a request's head (and a `Content-Length` body) is read: the step to act on. A pending
 body gets `100 Continue` first if the client asked for it (RFC 9110 §10.1.1), then it is read and

@@ -278,7 +278,7 @@ check "-t refuses named location" 1 "$(printf 'http{server{listen 127.0.0.1:%d;l
 check "-t refuses nested location" 1 "$(printf 'http{server{listen 127.0.0.1:%d;location /a/ {location /a/b {}}}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
 check "-t refuses regex server_name" 1 "$(printf 'http{server{listen 127.0.0.1:%d;server_name ~^w+$;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
 check "-t refuses error_page =code" 1 "$(printf 'http{server{listen 127.0.0.1:%d;error_page 404 =200 /x;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
-check "-t refuses limit_req_zone" 1 "$(printf 'http{limit_req_zone $binary_remote_addr zone=z:1m rate=1r/s;server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
+check "-t refuses limit_req_zone with worker_processes 2" 1 "$(printf 'worker_processes 2;http{limit_req_zone $binary_remote_addr zone=z:1m rate=1r/s;server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
 check "proxy URI part: off-by-slash refused" 400 "$(code --path-as-is $B/apix../admin)"
 check "proxy URI part: normal path"  "from upstream" "$(curl -s $B/apix/u.txt)"
 check "chunked upstream re-chunked" 1 "$(curl -s -D - -o /dev/null $B/api/chunked | grep -ci '^transfer-encoding: chunked')"
@@ -452,7 +452,7 @@ fi
 # $arg_/$http_/$cookie_, a variable after a written host, server_name "", empty absolute path,
 # HEAD with Range, If-Range dates, alias continued by the URI
 check "-t: unknown variables refused" "1 1 1 1 1" "$(rejconf 'return 200 "cap=$1";') $(rejconf 'return 200 "[$foo]";') $(rejconf 'location /a/ { alias /srv/$host/; }') $(rejconf 'error_page 404 /e/$uri;') $(rejconf 'add_header X-U $uri;')"
-check "-t: absolute index refused" 1 "$(rejconf 'index /index.html;')"
+check "-t: absolute index only last" "1 0" "$(rejconf 'index /index.html a.html;') $(rejconf 'index a.html /index.html;')"
 check "-t: redirect userinfo/host refused" "1 1 1 1 0" "$(rejconf 'return 302 https://example.com@evil.com/;') $(rejconf 'return 302 https://$args/;') $(rejconf 'return 302 http://:80/;') $(rejconf 'return 302 https://example.com$args;') $(rejconf 'return 301 https://$host$request_uri;')"
 check "-t: mixed ssl on one port refused" 1 "$(printf 'http{server{listen 127.0.0.1:%d ssl; ssl_certificate %s; ssl_certificate_key %s;} server{listen 127.0.0.1:%d;}}\n' "$PORT" "$TMP/ec.crt" "$TMP/ec.key" "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?)"
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
@@ -485,5 +485,45 @@ touch -t 203001010000 "$TMP/rr/h/f.txt"
 LM=$(curl -s -I $B/h/f.txt | tr -d '\r' | awk -F': ' 'tolower($1)=="last-modified"{print $2}')
 check "If-Range: date in the current second is weak" 200 "$(code -r 0-3 -H "If-Range: $LM" $B/h/f.txt)"
 check "alias continued by the URI" "in img|in imgx|in imga" "$(curl -s $B/img/a.txt)|$(curl -s $B/imgx/a.txt)|$(curl -s $B/al/a)"
+
+# limit_req / limit_conn, absolute index, $host:$server_port, refusals (R55-R59)
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+mkdir -p "$TMP/lim/lim" "$TMP/lim/limb" "$TMP/lim/cl"
+for d in lim limb cl; do echo "$d" > "$TMP/lim/$d/a.txt"; done
+echo "abs index" > "$TMP/lim/home.html"; echo "secret" > "$TMP/lim/secret.html"
+cat > "$TMP/lim.conf" <<EOF
+worker_processes 1;
+http { access_log off;
+  limit_req_zone \$binary_remote_addr zone=one:1m rate=1r/m;
+  limit_req_zone \$binary_remote_addr zone=b2:1m rate=1r/m;
+  limit_req_zone \$binary_remote_addr zone=r1s:1m rate=1r/s;
+  limit_conn_zone \$binary_remote_addr zone=c1:1m;
+  server { listen 127.0.0.1:$PORT;
+    location /lim/ { limit_req zone=one; root $TMP/lim; }
+    location /limb/ { limit_req zone=b2 burst=2 nodelay; limit_req_status 429; root $TMP/lim; }
+    location /cl/ { limit_req zone=r1s burst=5; limit_conn c1 1; root $TMP/lim; }
+    location /d/ { root $TMP/lim; index /home.html; }
+    location /d2/ { root $TMP/lim; index /secret.html; }
+    location = /home.html { root $TMP/lim; }
+    location = /secret.html { deny all; root $TMP/lim; }
+    location /retabs/ { return 301 http://\$host:\$server_port\$uri\$is_args\$args; }
+  }
+}
+EOF
+"$BIN" -c "$TMP/lim.conf" 2>/dev/null & SRV=$!
+i=0; until curl -s -o /dev/null "$B/d/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
+check "limit_req: second request refused (503)" "200 503" "$(code $B/lim/a.txt) $(code $B/lim/a.txt)"
+check "limit_req burst=2 nodelay, limit_req_status 429" "200 200 200 429" "$(code $B/limb/a.txt) $(code $B/limb/a.txt) $(code $B/limb/a.txt) $(code $B/limb/a.txt)"
+code $B/cl/a.txt > "$TMP/cl1"; ( code $B/cl/a.txt > "$TMP/cl2" ) & CL=$!; sleep 0.3
+check "limit_conn 1: a request while one is held is refused" "200 503" "$(cat "$TMP/cl1") $(code $B/cl/a.txt)"
+wait $CL
+check "limit_req delay: the held request is answered" 200 "$(cat "$TMP/cl2")"
+check "absolute index: internal redirect with the query" "abs index" "$(curl -s "$B/d/?q=1")"
+check "absolute index: the target location's deny applies" 403 "$(code $B/d2/)"
+check "redirect to \$host:\$server_port" "http://127.0.0.1:$PORT/retabs/x?a=1" "$(curl -s -D - -o /dev/null "$B/retabs/x?a=1" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
+limconf() { printf 'worker_processes 1;http{%s server{listen 127.0.0.1:%d;%s}}\n' "$1" "$PORT" "$2" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?; }
+check "-t: limit zones with one worker; undeclared zone, other key, limit 0 refused" "0 1 1 1" "$(limconf 'limit_req_zone $binary_remote_addr zone=z:1m rate=1r/s; limit_conn_zone $binary_remote_addr zone=c:1m;' 'location / { limit_req zone=z burst=5 nodelay; limit_conn c 2; }') $(limconf '' 'limit_req zone=nope;') $(limconf 'limit_req_zone $remote_addr zone=z:1m rate=1r/s;' '') $(limconf 'limit_conn_zone $binary_remote_addr zone=c:1m;' 'limit_conn c 0;')"
+check "-t: regex server name, nested location, error_page =code refused" "1 1 1" "$(rejconf 'server_name ~^www;') $(rejconf 'location /a { location /a/b { } }') $(rejconf 'error_page 404 =200 /x;')"
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 
 [ $fail = 0 ] && echo "all smoke checks passed" || { echo "some smoke checks FAILED"; exit 1; }

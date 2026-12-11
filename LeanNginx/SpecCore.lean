@@ -351,13 +351,21 @@ theorem vector_expand_plain :
 
 /-- **The whole directory rule.** For a directory request, the first `index` name (in order) that
 is a safe segment and exists as a regular file is served, by an internal redirect to that file's
-path; if there is none, the directory is listed when `autoindex` is on and forbidden (403) when
-it is off; if the directory itself does not exist, 404. -/
+path; an absolute name (`/index.html`) reached in the list is, as in nginx, an internal redirect
+to that path with the request's query (a 500 if it does not normalise, which `nginx -t`
+refuses); if there is neither, the directory is listed when `autoindex` is on and forbidden (403)
+when it is off; if the directory itself does not exist, 404. -/
 theorem serveDir_rule (eff : Settings) (np : NPath) (base : Bytes) (segs idxs : List Bytes)
     (o : Bytes → Option Kind) :
     (serveDir eff np base segs idxs).run o =
-      match idxs.find? (fun i => segOk i && statFile (o (base ++ joinSegs (segs ++ [i])))) with
-      | some i => .internal ⟨np.segs ++ [i], false⟩ none
+      match idxs.find? (fun i => segOk i && statFile (o (base ++ joinSegs (segs ++ [i]))) ||
+          i.head? == some 47) with
+      | some i =>
+        if i.head? == some 47 then
+          (match normalizeDecoded i with
+           | some np' => .internal np' none
+           | none => .error 500)
+        else .internal ⟨np.segs ++ [i], false⟩ none
       | none =>
         match o (base ++ joinSegs segs) with
         | some .dir => if eff.autoindex.getD false then .autoindex (base ++ joinSegs segs) else .error 403

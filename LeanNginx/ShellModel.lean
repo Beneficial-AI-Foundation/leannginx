@@ -19,6 +19,8 @@ server did on the network.
   function `S.gzip` of its bytes and the level (the server computes it with lean-zip, whose
   round trip is `gzip_roundtrip`; the model does not depend on it).
 * **The clocks** are arbitrary readings (`ms`, `secs`).
+* **The limiter** `lim` is any state (other connections share it); each call applies `limTrans`
+  and is recorded in `lio` with its reply, as are the waits.
 * **The trace** `tr` records every network event, in order: reads with their results, writes with
   their bytes, closes, upstream connections. Logging, `stat` and file reads leave no event.
 
@@ -69,6 +71,11 @@ inductive Hs where
   | err
   deriving DecidableEq
 
+/-- What the shell did with the limiter: a call with the reply it got, or a wait. -/
+inductive LimIO where
+  | call (c : LimCall) (r : LimReply)
+  | sleep (ms : Nat)
+
 structure World where
   crx : List Rx := []
   urx : List Rx := []
@@ -88,6 +95,13 @@ structure World where
   nup : Nat := 0
   /-- The multipart boundary counter (any number). -/
   bseq : Nat := 1
+  /-- The `limit_req_zone`s and `limit_conn_zone`s the limiter was made for. -/
+  rz : List ReqZone := []
+  cz : List ConnZone := []
+  /-- The limiter's state (any state: other connections of the worker share it). -/
+  lim : LimState := (default, 0)
+  /-- The limiter calls (with their replies) and the waits, in order. -/
+  lio : List LimIO := []
   tr : List Ev := []
 
 /-- The bytes of each file and the entries of each directory. -/
@@ -269,6 +283,11 @@ def mList (S : Snap) (p : Bytes) : M (List Entry) := mk fun w =>
   | none => (.error (IO.userError "opendir failed"), w)
   | some es => (.ok es, w)
 
+/-- A limiter call: `limTrans` of the call on the world's limiter, recorded with its reply. -/
+def mLimit (c : LimCall) : M LimReply := mk fun w =>
+  (.ok (limTrans w.rz w.cz c w.lim).1,
+    { w with lim := (limTrans w.rz w.cz c w.lim).2, lio := w.lio ++ [.call c (limTrans w.rz w.cz c w.lim).1] })
+
 /-- The model's effects. -/
 def mops (S : Snap) : Ops M where
   monoMs := mk fun w => (.ok (w.ms.headD 0), { w with ms := w.ms.tail })
@@ -287,6 +306,8 @@ def mops (S : Snap) : Ops M where
   connect := mConnect
   boundarySeq := mGet (·.bseq)
   setBoundarySeq k := mk fun w => (.ok (), { w with bseq := k })
+  limit c := mLimit c
+  sleep ms := mk fun w => (.ok (), { w with lio := w.lio ++ [.sleep ms] })
 
 /-- The TLS handshake: its outcome; a TLS connection is channel `.tls`. -/
 def mAccept : M (Accepted M) := mk fun w =>

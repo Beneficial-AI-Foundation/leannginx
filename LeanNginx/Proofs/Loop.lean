@@ -152,6 +152,25 @@ theorem final_touches_of_source (P : Bytes → Prop) (f : Final) (a : Action)
   · trivial
   · exact ha
 
+/-- Hop `n`'s routing program is the refusal of its limit or `hop`. -/
+theorem hopAt_cases (c : ServeCtx) (np : NPath) (q : Option Bytes) (m : Bytes) (n : Nat) :
+    (∃ code, c.hopAt np q m n = .done (.error code)) ∨ c.hopAt np q m n = c.hop np q m := by
+  unfold ServeCtx.hopAt
+  split
+  · rename_i code _; exact .inl ⟨code, rfl⟩
+  · exact .inr rfl
+
+theorem hopAt_confined (c : ServeCtx) (np : NPath) (q : Option Bytes) (m : Bytes) (n : Nat)
+    (hnp : ∀ s ∈ np.segs, Safe s) :
+    (c.hopAt np q m n).Confined (Under (baseOf (c.loc np) (c.eff np))) ∧ (c.hopAt np q m n).RedirectsSafe := by
+  rcases hopAt_cases c np q m n with ⟨code, he⟩ | he
+  · rw [he]; simp [Step.Confined, Step.RedirectsSafe, Action.RedirectSafe]
+  · rw [he]
+    exact routeAuth_confined c.h c.sv { c.req with method := m, query := q } (c.vars np q m) np c.users c.authz hnp
+
+theorem source_ne_error (f : Final) (code : Nat) : f.source ≠ some (.error code) := by
+  cases f <;> simp [Final.source]
+
 /-- **Confinement over the loop.** Every path the loop `stat`s, serves or lists is in the tree of
 the location selected by a path of safe segments. -/
 theorem serveLoop_confined (c : ServeCtx) :
@@ -159,11 +178,12 @@ theorem serveLoop_confined (c : ServeCtx) :
   | 0, np, q, m, e, _ => by simp [serveLoop, SStep.Confined, Final.Touches, Final.source]
   | fuel + 1, np, q, m, e, hnp => by
     simp only [serveLoop]
+    split
+    · simp [SStep.Confined, Final.Touches, Final.source]
     have hmono : ∀ p, Under (baseOf (c.loc np) (c.eff np)) p → c.InTree p :=
       fun p hp => ⟨np, hnp, hp⟩
-    obtain ⟨hc, hr⟩ := routeAuth_confined c.h c.sv { c.req with method := m, query := q }
-      (c.vars np q m) np c.users c.authz hnp
-    refine andThen_confined c.InTree _ ?_ (c.hop np q m) (confined_mono _ _ hmono _ hc) hr
+    obtain ⟨hc, hr⟩ := hopAt_confined c np q m (fuel + 1) hnp
+    refine andThen_confined c.InTree _ ?_ (c.hopAt np q m (fuel + 1)) (confined_mono _ _ hmono _ hc) hr
     intro a ha hsafe
     split
     · rename_i f hf
@@ -183,15 +203,22 @@ theorem serveLoop_source (c : ServeCtx) (o : Bytes → Option Kind) (a : Action)
     simp only [serveLoop, SStep.run] at hf; subst hf; simp [Final.source] at hs
   | fuel + 1, np, q, m, e, f, hf, hs => by
     simp only [serveLoop] at hf
+    split at hf
+    · simp only [SStep.run] at hf; subst hf; simp [Final.source] at hs
     rw [run_andThen] at hf
-    generalize hb : (c.hop np q m).run o = b at hf
+    generalize hb : (c.hopAt np q m (fuel + 1)).run o = b at hf
     split at hf
     · rename_i f' hh
       simp only [SStep.run] at hf; subst hf
       rcases hopOf_final_source c np q m e b f' hh with h0 | h1
       · rw [h0] at hs; simp at hs
       · rw [h1] at hs; simp only [Option.some.injEq] at hs; subst hs
-        refine ⟨np, q, m, hb, ?_⟩
+        have hb' : (c.hop np q m).run o = b := by
+          rcases hopAt_cases c np q m (fuel + 1) with ⟨code, he⟩ | he
+          · rw [he] at hb; simp only [Step.run] at hb; subst hb
+            exact absurd h1 (source_ne_error f' code)
+          · rw [he] at hb; exact hb
+        refine ⟨np, q, m, hb', ?_⟩
         intro p size mtime eff err hfile
         subst hfile
         exact (hopOf_final_file c np q m e b p size mtime eff err hh).2.1
@@ -223,19 +250,22 @@ a hop can give while the invariant holds, is a property of the loop's answer. -/
 theorem serveLoop_inv (c : ServeCtx) (o : Bytes → Option Kind)
     (I : Option (Nat × List (Bytes × Bytes)) → Prop) (Q : Final → Prop)
     (hcycle : ∀ u, Q (.cycle u))
+    (hlimit : ∀ a n, Q (.limit a n))
     (hfin : ∀ np q m e a f, I e → hopOf c np q m e a = .final f → Q f)
     (hagain : ∀ np q m e a np' q' m' e', I e → hopOf c np q m e a = .again np' q' m' e' → I e') :
     ∀ fuel np q m e, I e → Q ((serveLoop c fuel np q m e).run o)
   | 0, np, q, m, e, _ => by simp only [serveLoop, SStep.run]; exact hcycle _
   | fuel + 1, np, q, m, e, hi => by
     simp only [serveLoop]
+    split
+    · simp only [SStep.run]; exact hlimit _ _
     rw [run_andThen]
-    generalize hb : (c.hop np q m).run o = b
+    generalize hb : (c.hopAt np q m (fuel + 1)).run o = b
     split
     · rename_i f hf
       exact hfin np q m e b f hi hf
     · rename_i np' q' m' e' hf
-      exact serveLoop_inv c o I Q hcycle hfin hagain fuel np' q' m' e' (hagain np q m e b np' q' m' e' hi hf)
+      exact serveLoop_inv c o I Q hcycle hlimit hfin hagain fuel np' q' m' e' (hagain np q m e b np' q' m' e' hi hf)
 
 end LeanNginx.Proofs
 

@@ -17,6 +17,8 @@ import LeanNginx.SpecAccessExact
 import LeanNginx.SpecRfc2
 import LeanNginx.SpecFeat
 import LeanNginx.SpecRfc3
+import LeanNginx.SpecFeat2
+import LeanNginx.SpecShellLimit
 /-!
 # leannginx: the requirements
 
@@ -130,7 +132,8 @@ removed, leading `/` and `\` collapsed into one `/`, and a scheme kept only when
 host follows (`hasAuthority`: not `/ \ ? #`, `:` or `@`; else the value becomes a path on this
 server); `schemePrefix t` – the text `t` as `scheme://` (written, or `$scheme://`) and the rest;
 `leadingVar b` – a variable reference at the start of `b`; `authText b` – the authority text at
-the start of `b` (a leading variable, then bytes up to `/ \ ? #` or `$`) and what follows;
+the start of `b` (a leading variable, then bytes up to `/ \ ? #` or `$`, then `$server_port` when
+a `:` ends what follows a leading variable) and what follows;
 `authBad c` – `/ \ ? #` or `@`; `authEncode b` – `b` with `authBad` bytes percent-encoded;
 `pathStart e` – `e` with a `/` in front unless it is empty or starts with `/ \ ? #`;
 `schemeOf v` – `https` for `v.scheme = https`, else `http`; `redirectTarget v t` – a `return`
@@ -145,7 +148,7 @@ directives of a block, in text order. `authOf b` – the `auth_basic` value writ
 (`none` if it has none). `Forall2 R xs ys` – equal lengths, `R` relates the elements position by
 position. `Accepted ctx d` – directive `d` may stand in a block of kind `ctx`: it is not refused
 for security, its arguments pass `argsError` (variables only where they are expanded and only
-known ones, no absolute `index`, a safe host in a redirect), and it is either implemented and
+known ones, an absolute `index` name only last, a safe host in a redirect), and it is either implemented and
 allowed there, or a listed no-effect knob without a block. `securityNames`, `securityRejected` – access-control and header-rewriting directives of
 stock nginx that are not implemented (`satisfy`, `limit_except`, `if`, `rewrite`,
 `set_real_ip_from`, `proxy_hide_header`, `ssl_verify_client`, …). `framingHeaders` –
@@ -226,8 +229,36 @@ contiguous piece of `y`. `chunkWire d`, `lastChunk` – one chunk of `d` and the
 `pageReason`, `hasPage`, `errorBody`, `ctypeField` – nginx's page titles, which statuses have a
 page, the page and its type, the `Content-Type` field when there is one. `proxyPathOk p` – no
 segment of `p`, raw or decoded, is `.`/`..`-like; `proxyTo up p q` – the forward, or 400.
-`authRun users u` – the salt, rounds, hash and padding rounds of one check (one run).
+`authRun users u` – the salt, rounds and expected encoding of one check (one run); `checkRun users u p`
+– that run padded to a fixed work count, with its result and cost (`AuthCost`).
 `ignoredDirectives`, `ignoredWarning n` – directives accepted without effect and their warning.
+`Unsupported c` – directive `c` is a `server_name` with an argument starting with `~` (a regex
+name) or an `error_page` with a code written `=code`. `absIndex`'s answer: an absolute `index` name
+`i` is an internal redirect to `normalizeDecoded i` (a 500 if it does not normalise).
+
+*Limits (`limit_req`, `limit_conn`).* `ReqZone`/`ConnZone` – a zone (name, `sets` lists, and for
+`limit_req` the `rate` in milli-requests per second: `Nr/s` is `N·1000`); `Table α` – a zone's
+lists of at most `zoneWays` (8) (key, state) pairs; `t.lookup seed k`, `t.bucket seed k` – key
+`k`'s state and list; `ReqNode` – a key's `(excess, last)` (milli-requests, ms); `reqTry rate seed
+t k now burst` – one zone's decision (`some (level, table)` let through, `none` refused);
+`limitDelayMs rate e d` – the delay of a request let through at level `e` (`none` = `nodelay`);
+`connAcquire`, `connCount seed t k` – take a place, the places key `k` holds. `Limiter` – all
+zones' tables; `Limiter.init seed rz cz` – empty tables. `LimEvent` – one call the shell makes:
+`ask k now a rg cg` (`limitDecide`: decide the request's limit lines `a` at `now`) or `free k now
+held` (`connFree`: the request finished); `limAfter rz cz lim evs` – the limiter after the calls
+`evs`; `reqPassed rz cz z k t0 t1 lim evs` – the requests of `k` that zone `z` let through at
+times in `[t0, t1]`; `connHeld rz cz z k lim evs 0` – the places of `k` in `z` taken and not freed;
+`ZonesOk rz cz lim` – every table has its configured number of lists and none is longer than
+`zoneWays`. `Gates` – what was decided for a request (`pending`/`passed`/`refused code`, and at
+which hop); `gateAt g a n` – what hop `n` does: `ask` the limiter, `refuse code` or `go`;
+`ServeCtx.gate`, `ServeCtx.limits`, `ServeCtx.hopAt` – the same for a hop of `serveLoop`, the limit
+lines of its location, and the hop with its gate. `Final.limit a n` – the loop stops to ask the
+limiter.
+`checkRun users u p` – the password check's result and its cost (`AuthCost`: SHA-256
+compressions, entries visited, bytes compared); `basicOkCost users authz` – the cost of a
+request's check; `uniformPasswordLen` (64), `maxPasswordLen` (511); `workBound`, `fileRounds` – the
+fixed compression count and the user file's largest `rounds`; `ctEq a b` – the comparison of the
+encodings.
 
 *The shell over a model of the world (R43–R45; `ShellModel.lean`, `SpecShell*.lean`).* The shell's
 code (`Shell.serveConn`, `Shell.proxyRequest`, `Shell.proxyOn`, `Shell.sendFileRange`, …) is
@@ -282,6 +313,15 @@ level when none is written): what the server runs. `hackmeConf` – the deployed
 configuration text (`__HOST__` = `hackme.click`, TLS lines on, `include mime.types` left out);
 `serverView pfx cfg` – per server: names, ports with TLS, server `return`, and per location:
 modifier (`""` prefix, `=`, `^~`, `~`), URI, effective `auth_basic`, user file, `root`, `alias`.
+
+*The limiter's I/O (R67).* `LimIO` – what the shell did with the limiter in a model run: a call
+with its reply, or a wait (`World.lio` records them). `LimLog k L` – the records of one request of
+client `k`: nothing, or an `ask` with its reply `r`, then `pauseLog r.delay` (one wait of exactly
+`r.delay` ms, none when it is 0), then the records of the rest of the request (again a `LimLog`),
+then `FreeLog k r.took F` (none when the reply took no `limit_conn` places, else exactly one `free`
+of exactly those places). `limTrans rz cz c s` – one call applied to the limiter's state (zones,
+last time): an `ask` at time `max now last`. `limTransRun rz cz s cs` – the state after the calls
+`cs` and the `LimEvent`s they are (with the limiter's times).
 
 *Dates (R47).* `ImfFixdate b` – RFC 9110 §5.6.7's IMF-fixdate grammar, written out from the RFC.
 
@@ -341,16 +381,20 @@ What these requirements do **not** cover, so that nobody reads more into them th
 4. **Not implemented, and not claimed:** preconditions on answers other than files, `return`
    texts and listings answered 200 (proxied answers are forwarded unevaluated, as RFC 9110 §13.2.1
    asks of a server that is not the origin); trailing
-   wildcard and regex server names (refused by `nginx -t`, not proved); `listen` with a host
+   wildcard and regex server names (refused by `nginx -t`; for regex names proved, R59); `listen` with a host
    name (refused by `nginx -t`: only IP addresses, `*` and `localhost`); a server with both
    `.example.com` and `*.example.com` (nginx warns of a conflict and keeps the first; here the
    longer `*.example.com` takes the subdomains); regex captures; request transfer codings other than `chunked` (501;
    R34). `client_max_body_size` is enforced only in `http`;
    inside `server`/`location` it is refused by `nginx -t` rather than ignored. An `error_page`
    hop is a GET (HEAD stays HEAD), so a proxied error page is fetched with GET and without the
-   request body. No rate or concurrency limit on requests or `auth_basic` attempts
-   (`limit_req`/`limit_conn` are refused by `nginx -t`): R16 bounds the work of one check, not
-   the number of checks. Directives accepted with a `-t` warning (R54) have no effect: the
+   request body. `limit_req`/`limit_conn` (R55–R57) need a single worker (`nginx -t` refuses a
+   zone with `worker_processes` other than 1), key only on `$binary_remote_addr`, and a full list
+   of a zone with no state to drop refuses a new key instead of evicting the least recently used
+   one as nginx does. The shell's limiter I/O (asking, waiting the delay, giving places back on
+   every exit path) is proved over the model (R67); trusted: that `Main.ioOps.limit` applies
+   `limTrans` under the mutex (one call at a time) and that `sleep` waits. Regex captures (`$1`…`$9`) are not
+   implemented and refused by `nginx -t`. Directives accepted with a `-t` warning (R54) have no effect: the
    built-in deadlines and LeanTLS's protocol version and cipher suites apply.
 5. **Regex.** R6 proves the matcher exact for the compiled regex (`Re`) and proves the
    translation from nginx/PCRE syntax for anchors (with PCRE's `$` before a final newline),
@@ -393,6 +437,8 @@ open LeanNginx.Model (Sat World Snap mops clientLink mAccept mLink run Chan Ev R
 open LeanNginx.Spec (ConnTrace PlainOnTls Clean txData ProxyTrace ProxyOnTrace reqBytes)
 open LeanNginx.Spec (Exchange continueEv rxData tlsPlan closeNotify)
 open LeanNginx.Spec (argOf LocHeadText hackmeConf serverView ImfFixdate)
+open LeanNginx.Spec (Unsupported)
+open LeanNginx.Spec (LimLog FreeLog pauseLog limTransRun)
 
 /-! ## Requests (RFC 9112) -/
 
@@ -756,13 +802,10 @@ than `maxPasswordLen` (511) are refused before any hashing; for an accepted pass
 setup's two repeated buffers (the password repeated its own length times, the salt repeated at
 most 16 + 255 times) are under 256 KiB and 5 KiB (no allocation-based denial of service). The
 compiled check (`basicOkTimed`, equal to `basicOk` by `@[csimp]`) makes exactly one SHA-256-crypt
-run for every user name, known, unknown or with an unusable hash (`authRun`: one setup), whose
-rounds plus padding rounds are `fileRounds`, the file's largest `rounds` (at least 1000), with a
-salt of at most 16 bytes; so neither the runs nor the rounds hashed tell which users exist.
-Wall-clock time is not modelled: a round's cost still depends on the salt's length (16 bytes for
-the padding salt and for hashes made by `openssl passwd -5`), and the comparison is not constant
-time. This bounds the work of one check, not the number of checks: there is no rate limit on
-attempts (`limit_req` is not implemented). Which entries the shell hands in for a
+run (`checkRun`) for every user name, known, unknown or with an unusable hash (`authRun`), with a
+salt of at most 16 bytes and at most `fileRounds` rounds, the file's largest `rounds` (at least
+1000); its work is then padded to a fixed count and compared in fixed steps (R60). The number of
+checks is bounded by `limit_req` (R55, R57). Which entries the shell hands in for a
 location is R42d: the entries `parseUsers` reads from the bytes of its `auth_basic_user_file`
 (read once at startup, looked up by path), or none when the file could not be read.
 Source: RFC 7617; nginx `auth_basic_user_file`; U. Drepper, "Unix crypt using SHA-256 and
@@ -785,15 +828,14 @@ theorem R16_basic_auth :
     (∀ (users : List (Bytes × Bytes)) (authz : Option Bytes) (u p : Bytes),
       authz.bind basicCreds = some (u, p) →
       basicOkTimed users authz =
-        if maxPasswordLen < p.length then false else runMatches p (authRun users u)) ∧
+        if maxPasswordLen < p.length then false else (checkRun users u p).1) ∧
     (∀ (users : List (Bytes × Bytes)) (u : Bytes),
-      (authRun users u).2.1 + (authRun users u).2.2.2 = fileRounds users ∧
-      (authRun users u).1.length ≤ 16) :=
+      (authRun users u).1.length ≤ 16 ∧ (authRun users u).2.1 ≤ fileRounds users) :=
   ⟨Spec.basicOk_exact, Spec.parseCrypt5_glibc_bounds, Spec.verifyCrypt_refuses_unparsed,
     Spec.verifyCrypt_drepper_rounds1000,
     fun h pw hl => Spec.verifyCrypt_long_password h pw hl,
     fun pw hl => Spec.cryptWork_bounded pw hl, Spec.saltWork_bounded, Spec.parseUsers_append,
-    Spec.parseUsers_line, Spec.basicOkTimed_runs, Spec.authRun_rounds⟩
+    Spec.parseUsers_line, Spec.basicOkTimed_runs, Spec.authRun_bounds⟩
 
 /-! ## Reverse proxy (nginx `proxy_pass`) -/
 
@@ -1101,7 +1143,7 @@ limits apply instead, …). No unknown or misplaced directive is skipped. Its ar
 `argsError` (part of `Accepted`): in `return` and `try_files` only variables routing knows
 (`Spec.lookup_isSome_iff`; regex captures `$1`… and unknown names are refused), in directives used
 as written (`alias`, `root`, `index`, `error_page`, `add_header`, `proxy_pass`, …) no variable at
-all, no absolute `index` file, and a `return` redirect only with a safe host (R33)
+all, an absolute `index` name only as the last one and only a path that normalises, and a `return` redirect only with a safe host (R33)
 (`Spec.argsError_expanding`, `Spec.argsError_literal`). The access-control and header-rewriting directives of stock nginx that are not
 implemented (`satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`, `set_real_ip_from`,
 `auth_request`, `proxy_hide_header`, …) are on no no-effect list, are refused in every
@@ -1294,8 +1336,9 @@ theorem R31_proxy_heads :
 sends carries `Allow: GET, HEAD`, also when an `error_page` answers it with a listing or a page;
 an `error_page` file sent for an error carries that error's own headers from the location that
 raised it (`WWW-Authenticate` for a 401 from `auth_basic`, `Allow` for a 405), as nginx does:
-some hop of the request, on a path of safe segments, was answered with that error by `routeAuth`,
-and the headers are that path's location's. In
+some hop of the request, on a path of safe segments, was answered with that error by `routeAuth`
+or refused with it by its `limit_req`/`limit_conn` limit (the status the limiter's gates
+recorded, R57), and the headers are that path's location's. In
 the logs, every request byte is escaped to printable ASCII without `"`, so an access-log line is
 exactly one line whatever the request line, `Referer` and `User-Agent` carry, and the
 redirection-cycle error message is one printable line.
@@ -1311,7 +1354,8 @@ theorem R32_errors_and_logs (h : HttpConf) (port : Nat) (req : Request) (vars : 
       (serveRequest h port req vars users).run o = .file p size mtime eff (some (code, ex)) →
       ∃ sv, ∃ np : NPath, ∃ req' v', selectServer h.servers port req.host = some sv ∧
         (∀ s ∈ np.segs, Safe s) ∧
-        (routeAuth h sv req' v' np users (header? req.headers b!"authorization")).run o = .error code ∧
+        ((routeAuth h sv req' v' np users (header? req.headers b!"authorization")).run o = .error code ∨
+          ∃ n, (vars sv).gates.refusedAt n = some code) ∧
         ex = errorExtraHeaders
           (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)) code) ∧
     (∀ b, ∀ c ∈ logEscape b, 32 ≤ c ∧ c < 127 ∧ c ≠ 34) ∧
@@ -1340,8 +1384,9 @@ keeps only printable bytes (no space or control byte) and is a path with exactly
 non-empty host (its first byte not `:`), or a relative path without a scheme; it is absolute only
 when the configured text writes `scheme://` (or `$scheme://`). An absolute `Location` never
 carries userinfo (`@`) and its authority never ends early: whatever the request, the authority is
-the text's own (`authText`, a written host or `$host`/`$server_name`, with `@ / \ ? #` of a
-value percent-encoded) and what follows it starts a path, query or fragment (a variable right
+the text's own (`authText`, a written host or `$host`/`$server_name`, optionally followed by
+`:$server_port`, with `@ / \ ? #` of a value percent-encoded) and what follows it starts a path,
+query or fragment (a variable right
 after the host gets a `/`: `https://example.com$args` with `?@evil.com/x` gives
 `https://example.com/@evil.com/x`). A host written out in the text is the `Location`'s host for
 every request, and `nginx -t` accepts a redirect text only if its host is `$host`,
@@ -1500,6 +1545,8 @@ theorem R39_access :
       selectServer h.servers port req.host = some sv → normalizePath req.path = some np →
       sv.ret = none →
       ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none →
+      gateAt (vars sv).gates
+        (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)).limitAsk maxHops = .go →
       accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
         (vars sv).client = true →
       (((effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)).errorPages.getD []).lookup 403) = none →
@@ -1537,8 +1584,8 @@ theorem R39_access :
     fun h sv req v np users authz hs hl ha =>
       Spec.routeAuth_access_denied h sv req v np users authz hs hl ha,
     fun h port req vars users o a hs => Spec.serveRequest_content_access h port req vars users o a hs,
-    fun h port req vars users o sv np hsv hnp hs hl ha hep =>
-      Spec.serveRequest_access_denied h port req vars users o sv np hsv hnp hs hl ha hep,
+    fun h port req vars users o sv np hsv hnp hs hl hg ha hep =>
+      Spec.serveRequest_access_denied h port req vars users o sv np hsv hnp hs hl hg ha hep,
     fun h sv req v np item r rest np' base segs o hs hl hp hm htf hn hf hother hden =>
       Spec.route_tryFiles_denied h sv req v np item r rest np' base segs o hs hl hp hm htf hn hf
         hother hden,
@@ -2732,8 +2779,8 @@ theorem R51_nginx_compat :
 /-- **R52. What a common nginx configuration needs but leannginx does not implement is refused by
 `nginx -t`.** A named location (`location @name`) is refused with an explanation, never accepted
 and ignored (R28's closed world: a location form not implemented is an error). The statement
-covers named locations only; that nested locations, regex server names, `error_page … =code`
-and `limit_req` are refused too is checked by smoke checks, not proved here. Multipart ranges,
+covers named locations; that nested locations, regex server names and `error_page … =code` are
+refused in every configuration is R59; `limit_req`/`limit_conn` are implemented (R55–R57). Multipart ranges,
 the HTTP/1.1 upstream and the compatibility items above are implemented (R48–R51).
 Source: nginx `location`, `server_name`. -/
 theorem R52_refused_forms :
@@ -2781,6 +2828,159 @@ theorem R54_no_silent_knobs :
         b!"ssl_protocols", b!"ssl_ciphers", b!"ssl_prefer_server_ciphers", b!"ssl_session_tickets",
         b!"http2"], n ∈ ignoredDirectives) :=
   ⟨Spec.elabConfig_warns_ignored, Spec.vector_directive_classes.1, Spec.vector_directive_classes.2⟩
+
+/-- **R55. `limit_req` lets a client through at the configured rate, plus the burst.** nginx:
+"the leaky bucket method … requests are processed at a defined rate … excessive requests are
+delayed until their number exceeds the maximum burst size in which case the request is terminated
+with an error" (503 by default, `limit_req_status`). Over every sequence of the shell's limiter
+calls from a fresh limiter, in clock order, the requests of one client address that a zone with
+rate `r` (milli-requests per second) lets through during any window `[t0, t1]` (ms) satisfy
+`10^6 · count ≤ r · (t1 − t0) + 10^6 · (B + 1)`, `B` the largest `burst` of the lines naming the
+zone, whatever the other clients do (`+ 1`: nginx lets through the request that finds the bucket
+empty). The bound is reached: with `burst=0` a client's first request passes and a second one in
+the same millisecond is refused. A request let through waits nginx's delay: none with `nodelay`,
+`(e − d·1000)·1000 / r` ms above `delay=d`.
+Source: nginx `ngx_http_limit_req_module` (`limit_req`, `limit_req_zone`, `limit_req_status`);
+CWE-770, CWE-307. -/
+theorem R55_limit_req :
+    (∀ (seed : Nat) (rz : List ReqZone) (cz : List ConnZone) (j : Nat) (z : ReqZone), rz[j]? = some z →
+      ∀ (evs : List LimEvent) (k : ClientAddr) (t0 t1 B : Nat),
+        List.Pairwise (fun a b => a.time ≤ b.time) evs →
+        (∀ now a rg cg r, LimEvent.ask k now a rg cg ∈ evs → reqAskOf a.reqs z = some r → r.burst ≤ B) →
+        1000000 * reqPassed rz cz z k t0 t1 (Limiter.init seed rz cz) evs ≤
+          z.rate * (t1 - t0) + 1000000 * (B + 1)) ∧
+    (∀ (rate seed : Nat) (t : Table ReqNode) (k : ClientAddr) (now : Nat), 0 < t.size →
+      t.lookup seed k = none → (t.bucket seed k).length < zoneWays →
+      ∃ t1, reqTry rate seed t k now 0 = some (0, t1) ∧ reqTry rate seed t1 k now 0 = none) ∧
+    (∀ (rate seed : Nat) (t : Table ReqNode) (k : ClientAddr) (now burst e : Nat) (t' : Table ReqNode),
+      0 < t.size → reqTry rate seed t k now burst = some (e, t') → ∀ n, t.lookup seed k = some n →
+        e = (n.excess + 1000) - rate * (now - n.last) / 1000 ∧ e ≤ burst * 1000 ∧
+        t'.lookup seed k = some ⟨e, if now - n.last = 0 then n.last else now⟩) ∧
+    (∀ rate e d : Nat, limitDelayMs rate e none = 0 ∧
+      (e ≤ d * 1000 → limitDelayMs rate e (some d) = 0) ∧
+      (d * 1000 < e → limitDelayMs rate e (some d) = (e - d * 1000) * 1000 / max 1 rate)) :=
+  ⟨Spec.limit_req_window, Spec.limit_req_first_then_refused,
+    fun rate seed t k now burst e t' hs h n hn => Spec.reqTry_spec rate seed t k now burst e t' hs h n hn,
+    Spec.limitDelayMs_spec⟩
+
+/-- **R56. `limit_conn` caps the requests in progress per client.** nginx: "limit the number of
+connections per the defined key … only connections with a request being processed are counted"
+(503 by default, `limit_conn_status`). Over every sequence of the shell's limiter calls from a
+fresh limiter, the count a zone keeps for a client address is exactly the number of its requests
+that took a place and have not finished, and it never exceeds the largest `limit_conn` number of
+the lines naming the zone; a request that finds the count at the limit is refused.
+Source: nginx `ngx_http_limit_conn_module` (`limit_conn`, `limit_conn_zone`, `limit_conn_status`);
+CWE-770. -/
+theorem R56_limit_conn :
+    (∀ (seed : Nat) (rz : List ReqZone) (cz : List ConnZone) (j : Nat) (z : ConnZone), cz[j]? = some z →
+      ∀ (k : ClientAddr) (M : Nat) (evs : List LimEvent),
+        (∀ now a rg cg c, LimEvent.ask k now a rg cg ∈ evs → connAskOf a.conns z = some c → c.max ≤ M) →
+        ∃ t, (limAfter rz cz (Limiter.init seed rz cz) evs).conns[j]? = some t ∧
+          connCount seed t k = connHeld rz cz z k (Limiter.init seed rz cz) evs 0 ∧
+          connHeld rz cz z k (Limiter.init seed rz cz) evs 0 ≤ M) ∧
+    (∀ (seed : Nat) (t : Table Nat) (k : ClientAddr) (m : Nat), m ≤ connCount seed t k →
+      connAcquire seed t k m = none) :=
+  ⟨Spec.limit_conn_bound, Spec.connAcquire_at_limit⟩
+
+/-- **R57. Limits come before access control and authentication, each is decided once, and a
+zone's memory is bounded.** nginx runs `limit_req` and `limit_conn` in the pre-access phase,
+before `allow`/`deny` and `auth_basic` (access phase), once per request. A hop whose limits are
+undecided stops before any `stat`, access rule or password check to ask the limiter; a refusal
+is answered by the hop that asked, whatever the credentials, user files and access rules; the
+limiter's answer leaves the hop nothing more to ask, so the shell asks at most twice per request
+(once for `limit_req`, once for `limit_conn`). After any sequence of calls every zone has exactly
+its configured number of lists (`size/64/8` for `limit_req_zone`, `size/32/8` for
+`limit_conn_zone`) of at most 8 states each, so no client can make the server keep more state
+than the configuration sized.
+Source: nginx phases (`NGX_HTTP_PREACCESS_PHASE` before `NGX_HTTP_ACCESS_PHASE`),
+`limit_req_zone`/`limit_conn_zone` `size`; CWE-770, CWE-400. -/
+theorem R57_limit_order_memory :
+    (∀ (seed : Nat) (rz : List ReqZone) (cz : List ConnZone) (evs : List LimEvent),
+      ZonesOk rz cz (limAfter rz cz (Limiter.init seed rz cz) evs)) ∧
+    (∀ (c : ServeCtx) (fuel : Nat) (np : NPath) (q : Option Bytes) (m : Bytes)
+      (e : Option (Nat × List (Bytes × Bytes))), c.gate np (fuel + 1) = .ask →
+      serveLoop c (fuel + 1) np q m e = .done (.limit (c.limits np) (fuel + 1))) ∧
+    (∀ (c : ServeCtx) (np : NPath) (q : Option Bytes) (m : Bytes) (n code : Nat),
+      c.gate np n = .refuse code → c.hopAt np q m n = .done (.error code)) ∧
+    (∀ (rz : List ReqZone) (cz : List ConnZone) (lim : Limiter) (k : ClientAddr) (now : Nat)
+      (a : LimitAsk) (g : Gates) (n : Nat), limitAsks a g.req g.conn = true →
+      gateAt (g.after n (limitDecide rz cz lim k now a g.req g.conn).2.1
+        (limitDecide rz cz lim k now a g.req g.conn).2.2.1) a n ≠ .ask) :=
+  ⟨Spec.limit_zone_memory, Spec.serveLoop_limit_ask, Spec.hopAt_refused,
+    fun rz cz lim k now a g n h => Spec.limitDecide_progress rz cz lim k now a g n h⟩
+
+/-- **R58. An absolute `index` file is an internal redirect, like any other.** nginx: "The last
+element of the list can be a file with an absolute path" and "using an index file causes an
+internal redirect". For a directory request, the first `index` name that is a safe segment and
+exists is served by an internal redirect to it; an absolute name reached in the list is an
+internal redirect to that path with the request's query, without a `stat`; then a listing, 403
+or 404. Routing starts again at the target, so every guarantee of internal redirects holds for it
+(R14, R29: the target location's `allow`/`deny` and `auth_basic`, confinement under its root).
+`nginx -t` accepts an absolute name only as the last of its directive and only when it normalises.
+Source: nginx `ngx_http_index_module`; RFC 3986 §5.2.4. -/
+theorem R58_absolute_index :
+    (∀ (eff : Settings) (np : NPath) (base : Bytes) (segs idxs : List Bytes) (o : Bytes → Option Kind),
+      (serveDir eff np base segs idxs).run o =
+        match idxs.find? (fun i => segOk i && statFile (o (base ++ joinSegs (segs ++ [i]))) ||
+            i.head? == some 47) with
+        | some i =>
+          if i.head? == some 47 then
+            (match normalizeDecoded i with
+             | some np' => .internal np' none
+             | none => .error 500)
+          else .internal ⟨np.segs ++ [i], false⟩ none
+        | none =>
+          match o (base ++ joinSegs segs) with
+          | some .dir => if eff.autoindex.getD false then .autoindex (base ++ joinSegs segs) else .error 403
+          | _ => .error 404) ∧
+    (∀ d : Directive, argsError d = none → literalDirectives.contains d.name = true →
+      argRefs d.args = [] ∧ (d.name = b!"index" → (∀ a ∈ d.args.dropLast, a.head? ≠ some 47) ∧
+        ∀ a ∈ d.args, a.head? = some 47 → (normalizeDecoded a).isSome = true)) :=
+  ⟨fun eff np base segs idxs o => Spec.serveDir_rule eff np base segs idxs o,
+    fun d h hd => Spec.argsError_literal d h hd⟩
+
+/-- **R59. Nested locations, regex server names and `error_page … =code` are refused in every
+configuration.** leannginx implements none of them, so `nginx -t` refuses them wherever they
+stand instead of accepting a configuration that would behave differently: for every
+configuration it accepts, no directive of `http`, of a `server` or of a `location` is a regex
+`server_name` (`~…`) or an `error_page` with `=code`, and no directive of a location is a
+`location`.
+Source: nginx `location`, `server_name`, `error_page`; CWE-1188. -/
+theorem R59_unsupported_refused :
+    ∀ ds cfg w, elabConfig ds = .ok (cfg, w) →
+      ∃ hd hb, httpDirs ds = [hd] ∧ hd.block = some hb ∧ (∀ c ∈ hb, ¬ Unsupported c) ∧
+        ∀ sd ∈ serverDirs hb, ∃ sb, sd.block = some sb ∧ (∀ c ∈ sb, ¬ Unsupported c) ∧
+          ∀ ld ∈ locDirs sb, ∃ lb, ld.block = some lb ∧
+            ∀ c ∈ lb, ¬ Unsupported c ∧ c.name ≠ b!"location" :=
+  Spec.elabConfig_refuses_unsupported
+
+/-- **R60. The work of a password check does not depend on the user name or the password.** For
+every user file, the check of a request's Basic credentials costs the same for every user name
+(known, unknown, or with an unusable hash) and every password of at most 64 bytes: a fixed number
+of SHA-256 compressions (`workBound 64 R + 1`, `R` the file's largest `rounds`), one visit of each
+entry of the file and 43 compared encoding bytes; between 65 and 511 bytes it depends on the
+password's length only. The comparison of the encodings runs 43 steps without an early exit and
+is equality, and the check the binary runs decides as `checkRun`. The cost model counts the
+operations named; the time each takes on the machine (the compiled SHA-256, the allocator) is
+trusted.
+Source: CWE-208 (observable timing discrepancy), CWE-203; RFC 7617 §4. -/
+theorem R60_auth_cost :
+    (∀ (users : List (Bytes × Bytes)) (u u' pw pw' : Bytes),
+      pw.length ≤ uniformPasswordLen → pw'.length ≤ uniformPasswordLen →
+      (checkRun users u pw).2 = (checkRun users u' pw').2 ∧
+        (checkRun users u pw).2 = ⟨workBound uniformPasswordLen (fileRounds users) + 1, users.length, 43⟩) ∧
+    (∀ (users : List (Bytes × Bytes)) (u u' pw pw' : Bytes), pw.length = pw'.length →
+      pw.length ≤ maxPasswordLen → (checkRun users u pw).2 = (checkRun users u' pw').2) ∧
+    (∀ (users : List (Bytes × Bytes)) (authz authz' : Option Bytes) (u u' pw pw' : Bytes),
+      authz.bind basicCreds = some (u, pw) → authz'.bind basicCreds = some (u', pw') →
+      pw.length ≤ uniformPasswordLen → pw'.length ≤ uniformPasswordLen →
+      basicOkCost users authz = basicOkCost users authz') ∧
+    (∀ a b : List UInt8, a.length = 43 → (ctEq a b = true ↔ a = b)) ∧
+    (∀ (users : List (Bytes × Bytes)) (u p : Bytes) (authz : Option Bytes),
+      authz.bind basicCreds = some (u, p) → p.length ≤ maxPasswordLen →
+      basicOk users authz = (checkRun users u p).1) :=
+  ⟨Spec.authCost_uniform, Spec.authCost_length_only, Spec.basicOkCost_uniform, Spec.ctEq_is_eq,
+    Spec.basicOk_runs_checkRun⟩
 
 /-! ## RFC rows of the second round -/
 
@@ -2889,5 +3089,46 @@ theorem R64_tls_records :
       LeanTLS.Record.openRecord key iv seq (r.extract 0 5) (r.extract 5 r.size) =
         some (⟨closeNotify.toArray⟩, 21)) :=
   ⟨fun cx sc sni p es h => Spec.tls_records cx sc sni p es h, Spec.tlsContract_close⟩
+
+/-! ## The limiter's I/O -/
+
+/-- **R67. A `limit_req` delay is waited exactly, and `limit_conn` places are given back on every
+exit path.** The shell's request code (`Shell.handle`, which `lnginx` runs for every request; it
+runs `answerRequest`, asks the worker's limiter when a hop's limits are undecided, waits, runs
+again and answers) over the model, in every world (any limiter state shared with other
+connections, any clock, files, network; failed writes, upstream failures and exceptions
+included): the limiter calls and waits it makes are a `LimLog` of the connection's client: every
+wait directly follows the question that decided it and lasts exactly the delay that question's
+reply gave (nginx: "excessive requests are delayed"), and every question whose reply took
+`limit_conn` places is matched by exactly one `free` of exactly those places, after everything the
+request did after the question (the answer, the file, the proxy's relay), whether that returned or
+threw (nginx: "only connections with a request being processed are counted"); the answer itself
+never touches the limiter. The limiter's clock never goes back (`limTrans` uses `max now last`),
+so the calls of all connections, in the order the mutex takes them, are `LimEvent`s in time
+order whose limiter is `limAfter` of them; hence R55's window bound holds for the shell's calls
+with no assumption on the connections' clocks or interleaving.
+Trusted: that `Main.ioOps.limit` applies `limTrans` to the shared state under one mutex and that
+`Main.ioOps.sleep` waits the given milliseconds (`Std.Async.sleep`).
+Source: nginx `ngx_http_limit_req_module`, `ngx_http_limit_conn_module`; CWE-770. primary-spec -/
+theorem R67_limiter_io (S : Snap) (cx : Shell.Ctx) (ch : Chan) (sc : Bytes) (sni : Option Bytes) :
+    (∀ (req : Request) (body : ByteArray) (w : World), ∃ L,
+      (run (Shell.handle (mops S) cx (mLink ch sc sni) req body) w).2.lio = w.lio ++ L ∧
+      LimLog cx.client L) ∧
+    (∀ (rz : List ReqZone) (cz : List ConnZone) (c : LimCall) (s : LimState),
+      s.2 ≤ (limTrans rz cz c s).2.2) ∧
+    (∀ (rz : List ReqZone) (cz : List ConnZone) (cs : List LimCall) (s : LimState),
+      List.Pairwise (fun a b => a.time ≤ b.time) (limTransRun rz cz s cs).2 ∧
+      (limTransRun rz cz s cs).1.1 = limAfter rz cz s.1 (limTransRun rz cz s cs).2) ∧
+    (∀ (seed : Nat) (rz : List ReqZone) (cz : List ConnZone) (j : Nat) (z : ReqZone),
+      rz[j]? = some z → ∀ (cs : List LimCall) (k : ClientAddr) (t0 t1 B : Nat),
+      (∀ now a rg cg r, LimEvent.ask k now a rg cg ∈ (limTransRun rz cz (Limiter.init seed rz cz, 0) cs).2 →
+        reqAskOf a.reqs z = some r → r.burst ≤ B) →
+      1000000 * reqPassed rz cz z k t0 t1 (Limiter.init seed rz cz)
+          (limTransRun rz cz (Limiter.init seed rz cz, 0) cs).2 ≤
+        z.rate * (t1 - t0) + 1000000 * (B + 1)) :=
+  ⟨fun req body w => Spec.handle_limLog S cx ch sc sni req body w,
+    fun rz cz c s => (Spec.limTrans_times rz cz c s).1,
+    fun rz cz cs s => Spec.limTransRun_events rz cz cs s,
+    fun seed rz cz j z hz cs k t0 t1 B hB => Spec.limTrans_window seed rz cz j z hz cs k t0 t1 B hB⟩
 
 end LeanNginx.Requirements

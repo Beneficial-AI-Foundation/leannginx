@@ -36,11 +36,14 @@
   shell's inputs, R42), `SpecVhost.lean` (local address, nginx's server order, `Location`,
   `parseVersion`), `SpecFeat.lean` (ranges and multipart answers, the HTTP/1.1 upstream and re-chunked relay,
   dates and tag lists, nginx compatibility, `proxy_pass` URI confinement, `-t` warnings, R48–R54),
+  `SpecFeat2.lean` (`limit_req`/`limit_conn`, the order of the checks, zone memory, refusals by
+  `-t`, the cost of `auth_basic`, R55–R60; supporting `Proofs/Limit.lean`, `Proofs/AuthCost.lean`),
   `SpecRouting.lean` (location choice equal to nginx's documented algorithm,
   regex locations over protected prefixes, user-file order, finite regex states; supporting
   `Proofs/RegexStates.lean`), `SpecShell.lean`/`SpecShellProxy.lean`/`SpecShellConn.lean` (the
   shell's own code over the model `ShellModel.lean`: whole connections, the proxy, file bytes;
-  R43–R45), `SpecConfigText.lean` (location heads, `root`, `alias`, user file, `-p` prefix; the
+  R43–R45), `SpecShellLimit.lean` (the limiter's I/O over the model: waits, places given back,
+  the limiter's clock; R67), `SpecConfigText.lean` (location heads, `root`, `alias`, user file, `-p` prefix; the
   deployed hackme.click configuration; R46), `SpecAccessExact.lean` (exact witnesses for R12, R14,
   R29, R32), `SpecRfc2.lean` (IMF-fixdate grammar, Range units, proxied preconditions; R47), `SpecRfc3.lean`
   (non-interference of fields the server does not read, forwarded conditionals, upstream status
@@ -80,6 +83,13 @@
   once a second (`cancelRecv`). Do not go back to a timer per read or to `Selectable.one`: all
   socket I/O goes through one libuv loop, and every extra loop operation per request costs
   throughput (Selectable: ~4x, timer per read: ~25%, measured).
+- `limit_req`/`limit_conn`: routing stops with `Final.limit` when a hop's limits are undecided
+  (`gateAt`); `Shell.gated` calls the limiter (`Ops.limit`: `Main.ioOps` applies `limTrans`, i.e.
+  `limitDecide` at the clock `max now last`, under the limiter mutex), waits the delay (`pause`),
+  reruns with the answer (`Gates.after`) and gives the places back in `withRelease` (also on an
+  exception). R67 proves this over the model (`SpecShellLimit.lean`). Keep every limit decision in
+  `limitDecide`, and every limiter effect in `gated`: `answerFinal_noLim` needs the answer code to
+  stay free of `Ops.limit`/`Ops.sleep`.
 - Small files and their gzip encodings are cached in `Env.fileCache`, keyed by path and checked
   against the size and mtime of the router's `stat`; files changed in the last 2 s are not cached.
 - Optimising LeanTLS crypto: keep the simple function as the spec, add a fast one, prove them
@@ -88,8 +98,8 @@
   the new binary (exit 137, stale code signature).
 
 ## Specs, not tests
-- `LeanNginx/Requirements.lean` is the contract: 58 requirements (R1–R54 and R61–R64, R40 as R40a–R40d and
-  R42 as R42a–R42d: 64 theorems; keep the numbers
+- `LeanNginx/Requirements.lean` is the contract: 65 requirements (R1–R64 and R67, R40 as R40a–R40d and
+  R42 as R42a–R42d: 71 theorems; keep the numbers
   stable, strengthen in place, add new ones at the end), each a plain sentence with its source
   (RFC section, nginx docs, CWE) and a Lean statement written out in full (no `Spec.` names in it;
   terms go in the module doc's vocabulary), proved by citing theorems of the `Spec*.lean` files.

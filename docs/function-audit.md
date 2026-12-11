@@ -170,7 +170,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | Function | Label | Theorems |
 |---|---|---|
 | `basicOk` | HAS | `basicOk_exact` (R16, iff), `basicOk_sound`, `basicOk_client`, `basicOk_none` |
-| `basicOkTimed`, `authRun`, `fileRounds`, `runMatches`, `cryptPadded` | HAS | `basicOk_eq_timed` (`@[csimp]`, in `Auth.lean`), `authRun_rounds`, `basicOkTimed_runs` (R16: one run, rounds plus padding = `fileRounds`), `fileRounds_bounds`, `runMatches_pad`, `runMatches_some`, `cryptPadded_fst`, `saltWork_bounded` |
+| `basicOkTimed`, `authRun`, `fileRounds`, `runMatches`, `cryptPadded` | HAS | `basicOk_eq_timed` (`@[csimp]`, in `Auth.lean`), `authRun_bounds`, `basicOkTimed_runs` (R16: one run, rounds plus padding = `fileRounds`), `fileRounds_bounds`, `runMatches_pad`, `runMatches_some`, `cryptPadded_fst`, `saltWork_bounded` |
 | `basicCreds`, `b64Decode`, `b64Encode`, `b64Val`, `b64Groups`, `b64Char` | HAS | `basicCreds_encode`, `basicCreds_user_no_colon`, `b64_roundtrip`, `b64_len_mod4_refused` |
 | `parseUsers` | HAS | `parseUsers_fields`, `parseUsers_append` (file order), `parseUsers_line` (one entry per line) (R16, R42d), `vector_parseUsers` |
 | `parseCrypt5` | HAS | `parseCrypt5_glibc_bounds`, `verifyCrypt_refuses_unparsed` (R16) |
@@ -310,11 +310,29 @@ the shell is listed under "Outside this contract", item 1.
 | `sendRelayChunk`, `sendPiece`, `relayEof` (Shell) | HAS | `sat_sendRelayChunk`, `sat_sendPiece`, `sat_relayEof`, `sat_relayLoop` (R45: `relayRunE`) |
 | `Env.boundarySeq` (Main) | OK-IO | the boundary counter's storage (`Ops.boundarySeq`; any seed is proved safe, R50) |
 
+## Feature stream 2 (R55–R60, 2026-12-11)
+
+| Function | Status | Evidence |
+|---|---|---|
+| `reqTry`, `reqLevel`, `leak`, `reqNodeAfter`, `reqStale`, `limitDelayMs` | HAS | `reqTry_spec`, `reqTry_spec_fresh`, `limit_req_first_then_refused`, `limitDelayMs_spec` (R55) |
+| `Table.put`, `Table.lookup`, `Table.bucket`, `bucketPut`, `keySet`, `zoneSets` | HAS | `table_put_self`, `table_put_other`, `table_put_bounded` (Proofs/Limit), `limit_zone_memory` (R57) |
+| `limitDecide`, `reqAll`, `connAll`, `connFree`, `connAcquire`, `connRelease`, `Limiter.init` | HAS | `limit_req_window` (R55, over every call sequence), `limit_conn_bound`, `connAcquire_at_limit` (R56), `limitDecide_progress`, `limit_zone_memory` (R57) |
+| `gateAt`, `Gates.after`, `ServeCtx.gate`, `ServeCtx.hopAt`, `ServeCtx.limits` | HAS | `serveLoop_limit_ask`, `hopAt_refused`, `serveRequest_limit_first`, `serveRequest_limit_refused` (R57) |
+| `rateArg`, `zoneSpec`, `reqZoneArgs`, `connZoneArgs`, `limitReqArgs`, `limitConnArgs`, `checkLimitZones`, `limitWorkers` | HAS / TRANSITIVE | `rateArg_vectors` (R55), `elabConfig_limitWorkers`, `elabHttp_zones` (Proofs/Config); argument parsers pinned by smoke `-t` checks |
+| `absIndex`, `serveDir` | HAS | `serveDir_rule` (R58), `serveDir_redirects`, `serveDir_confined` |
+| `portAfterHost`, `authText` | HAS | `redirectTarget_accepted_host`, `vector_args_refused` (R33: `$host:$server_port`) |
+| `argsError` (index, `error_page =code`, regex `server_name`) | HAS | `argsError_literal` (R58), `accepted_supported`, `elabConfig_refuses_unsupported` (R59) |
+| `checkRun`, `basicOkCost`, `ctEq`, `shaBlocks`, `workBound` | HAS | `authCost_uniform`, `authCost_length_only`, `basicOkCost_uniform`, `ctEq_is_eq`, `shaBlocks_is_pad`, `basicOk_runs_checkRun` (R60) |
+| `serveGated`, `Env.limiter`, the `finally` around `handleGated` (Main) | OK-IO | the clock (`max now last`), sleeping the delay, at most 3 reruns, freeing the places `limitDecide` took |
+
 ## Open gaps (WORTH)
 
 1. `parseUpstream`: a round-trip or shape theorem for `proxy_pass http://host[:port][/uri]`.
 2. `hostFor` and `upstreamHost`: the hosts written into `Location` and the upstream `Host` are
    free of CR/LF and come from the request's (R2-clean) host or the configuration.
-3. Regex: the remaining syntax (groups, `.`, `?`, `+`) against a PCRE semantics rather than
+3. Regex captures (`$1`…`$9`) are not implemented: the derivative matcher (R6) has no groups;
+   a capture-aware matcher with PCRE's priority semantics and R6's work bound is the missing
+   piece (a backtracking matcher would lose the bound).
+4. Regex: the remaining syntax (groups, `.`, `?`, `+`) against a PCRE semantics rather than
    vectors. (The work bound for a whole URI is now proved, `regex_finite_states`; the bound is a
    constant of the pattern that can be exponential in its size.)
