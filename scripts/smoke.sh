@@ -381,7 +381,7 @@ check "return If-None-Match *"  "304 412 200" "$(code -H 'If-None-Match: *' $B/h
 FUT=$(curl -s -D - -o /dev/null $B/q/future.txt | tr -d '\r')
 check "future mtime: LM <= Date" ok "$(python3 -c "import email.utils,sys; lm,d=[email.utils.parsedate_to_datetime(x) for x in sys.argv[1:3]]; print('ok' if lm<=d else 'late')" "$(echo "$FUT" | awk -F': ' 'tolower($1)=="last-modified"{print $2}')" "$(echo "$FUT" | awk -F': ' 'tolower($1)=="date"{print $2}')")"
 check "205 no body, CL 0"      "205 0 200" "$(printf 'GET /reset HTTP/1.1\r\nHost: localhost\r\n\r\nGET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | awk '/^HTTP\/1.1/{printf "%s ", $2} tolower($1)=="content-length:" && !done {printf "%s ", $2; done=1}' | sed 's/ $//')"
-check "HEAD + Range 200"       200 "$(curl -s -I -o /dev/null -w '%{http_code}' -r 0-3 $B/files/hello.txt)"
+check "HEAD + Range 206 (as GET)" 206 "$(curl -s -I -o /dev/null -w '%{http_code}' -r 0-3 $B/files/hello.txt)"
 check "long request line 414"  414 "$(python3 -c "print('GET /' + 'a'*40000 + ' HTTP/1.1\r\nHost: a\r\n\r\n', end='')" | nc -w 2 127.0.0.1 $PORT | head -1 | cut -d' ' -f2)"
 check "https absolute-form"    "hello from leannginx" "$(curl -s --cacert "$TMP/ec.crt" --request-target "https://localhost:$TLSPORT/files/hello.txt" $T/files/hello.txt)"
 check "https target on http 421" 421 "$(code --request-target "https://localhost/files/hello.txt" $B/files/hello.txt)"
@@ -423,5 +423,43 @@ check "listen address: own vhost" "admin" "$(curl -s -H 'Host: pub' http://127.0
 else
   echo "skip listen-address checks (127.0.0.2 is not a local address here)"
 fi
+
+# re-review fixes: unknown variables, absolute index, userinfo and mixed ssl refused at -t;
+# $arg_/$http_/$cookie_, a variable after a written host, server_name "", empty absolute path,
+# HEAD with Range, If-Range dates, alias continued by the URI
+check "-t: unknown variables refused" "1 1 1 1 1" "$(rejconf 'return 200 "cap=$1";') $(rejconf 'return 200 "[$foo]";') $(rejconf 'location /a/ { alias /srv/$host/; }') $(rejconf 'error_page 404 /e/$uri;') $(rejconf 'add_header X-U $uri;')"
+check "-t: absolute index refused" 1 "$(rejconf 'index /index.html;')"
+check "-t: redirect userinfo/host refused" "1 1 1 1 0" "$(rejconf 'return 302 https://example.com@evil.com/;') $(rejconf 'return 302 https://$args/;') $(rejconf 'return 302 http://:80/;') $(rejconf 'return 302 https://example.com$args;') $(rejconf 'return 301 https://$host$request_uri;')"
+check "-t: mixed ssl on one port refused" 1 "$(printf 'http{server{listen 127.0.0.1:%d ssl; ssl_certificate %s; ssl_certificate_key %s;} server{listen 127.0.0.1:%d;}}\n' "$PORT" "$TMP/ec.crt" "$TMP/ec.key" "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?)"
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+mkdir -p "$TMP/rr/img" "$TMP/rr/imgx" "$TMP/rr/h"
+echo "in img" > "$TMP/rr/img/a.txt"; echo "in imgx" > "$TMP/rr/imgx/a.txt"; echo "in imga" > "$TMP/rr/imga"
+echo "0123456789" > "$TMP/rr/h/f.txt"; touch -t 202001010000 "$TMP/rr/h/f.txt"
+cat > "$TMP/rr.conf" <<EOF
+http { access_log off;
+  server { listen 127.0.0.1:$PORT; server_name named.example;
+    location = / { return 200 "root:\$args\n"; }
+    location /r1 { return 302 https://example.com\$request_uri; }
+    location /vars { return 200 "[\$arg_a][\$http_x_t][\$cookie_c]\n"; }
+    location /img { alias $TMP/rr/img; }
+    location /al/ { alias $TMP/rr/img; }
+    location /h/ { root $TMP/rr; }
+  }
+  server { listen 127.0.0.1:$PORT; server_name ""; return 200 "noname\n"; }
+}
+EOF
+"$BIN" -c "$TMP/rr.conf" 2>/dev/null & SRV=$!
+i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
+check "written host, then \$request_uri" "https://example.com/r1?@evil.com/x" "$(curl -s -D - -o /dev/null "$B/r1?@evil.com/x" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
+check "\$arg_ \$http_ \$cookie_" "[1][v][w]" "$(curl -s -H 'X-T: v' -b 'c=w' "$B/vars?a=1")"
+check "no Host: server_name \"\"" "noname 302" "$(curl -s -0 -H 'Host:' $B/ | tr -d '\n') $(code $B/r1)"
+check "absolute form, empty path" "root:q" "$(curl -s --request-target 'http://named.example?q' $B/)"
+check "HEAD with Range: 206, part length" "206 4" "$(curl -s -I -r 0-3 $B/h/f.txt | tr -d '\r' | awk 'NR==1{c=$2} tolower($1)=="content-length:"{l=$2} END{print c, l}')"
+LM=$(curl -s -I $B/h/f.txt | tr -d '\r' | awk -F': ' 'tolower($1)=="last-modified"{print $2}')
+check "If-Range: old Last-Modified date" 206 "$(code -r 0-3 -H "If-Range: $LM" $B/h/f.txt)"
+touch -t 203001010000 "$TMP/rr/h/f.txt"
+LM=$(curl -s -I $B/h/f.txt | tr -d '\r' | awk -F': ' 'tolower($1)=="last-modified"{print $2}')
+check "If-Range: date in the current second is weak" 200 "$(code -r 0-3 -H "If-Range: $LM" $B/h/f.txt)"
+check "alias continued by the URI" "in img|in imgx|in imga" "$(curl -s $B/img/a.txt)|$(curl -s $B/imgx/a.txt)|$(curl -s $B/al/a)"
 
 [ $fail = 0 ] && echo "all smoke checks passed" || { echo "some smoke checks FAILED"; exit 1; }
