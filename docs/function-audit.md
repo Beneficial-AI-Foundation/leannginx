@@ -3,7 +3,7 @@
 This records how the specs of leannginx were checked for coverage in the second review
 (30 November 2026), and the result, updated for the third review (11 December 2026). The contract
 is `LeanNginx/Requirements.lean` (R1–R42); the theorems below are in `LeanNginx/Spec*.lean`
-(namespace `LeanNginx.Spec`). Every theorem is pinned by the axiom audit (`./audit.sh`, 717
+(namespace `LeanNginx.Spec`). Every theorem is pinned by the axiom audit (`./audit.sh`, 761
 theorems on 2026-12-11).
 
 ## Method
@@ -62,7 +62,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | Function | Label | Theorems |
 |---|---|---|
 | `parseRequest` | HAS | R1, R2: `parseRequest_head_lines`, `_fields`, `_names_lower`, `_singletons`, `_http11_host`, `_content_length`, `_no_content_length`, `_no_transfer_encoding`, `_chunked` (R34), `_values_no_crlf`, `_host_safe`, `_query_ok`, `_target_bound` |
-| `parseVersion`, `parseTarget`, `absoluteRest`, `parseField`, `headLines` | HAS | `parseRequest_head_lines` (R1), `vector_minor_versions`, `vector_https_absolute_form` (R38), `absoluteRest_some`, `parseTarget_forms`, `parseRequest_target_forms` (R40a), `parseField_trimmed` (R40b) |
+| `parseVersion`, `parseTarget`, `splitAuthority`, `absoluteRest`, `parseField`, `headLines`, `parseHost` | HAS | `parseRequest_head_lines` (R1), `vector_minor_versions`, `vector_https_absolute_form`, `vector_absolute_empty_path`, `parseTarget_absolute` (R38), `parseRequest_host_field`, `parseHost_ok_vals`, `splitAuthority_snd_sub`, `absoluteRest_some`, `parseTarget_forms`, `parseRequest_target_forms` (R40a), `parseField_trimmed` (R40b) |
 | `parseVersion` (exact) | HAS | `parseVersion_ok` (R41: `HTTP/1.0` and `HTTP/1.d` only) |
 | `requestLineError`, `knownMethod` | HAS | `requestLineError_parseRequest`, `requestLineError_any_rest`, `parseRequest_ok_requestLine`, `vector_requestLineError`; `knownMethod_iff`, `route_method_status`, `vector_method_status` (R41) |
 | `parseContentLength`, `parseHost`, `hostOk'`, `singletonsOk`, `stripCR`, `fieldByteOk`, `hasDotDot` | TRANSITIVE | the `parseRequest_*` theorems |
@@ -100,7 +100,9 @@ name in passing (for example a type in a binder) does not count as HAS.
 |---|---|---|
 | `lex`, `takeQuoted`, `unescape`, `lexAux`, `takeWord` | HAS | `vector_lex_escapes`, `takeQuoted_escaped`, `lex_roundtrip` (R27) |
 | `parseDirectives`, `parseBlock`, `takeArgs` | HAS | `parseDirectives_roundtrip`, `vector_parse_shape`, `vector_unterminated` |
-| `elabConfig`, `mainStep`, `elabHttp`, `httpStep`, `eventsStep` | HAS | `elabConfig_auth_faithful` (R27), `elabConfig_closed_world`, `_headers_ok`, `_rejects_security_in_location` (R28) |
+| `elabConfig`, `mainStep`, `elabHttp`, `httpStep`, `eventsStep`, `sslConflict` | HAS | `elabConfig_auth_faithful` (R27), `elabConfig_closed_world`, `_headers_ok`, `_rejects_security_in_location` (R28), `elabConfig_ssl_consistent`, `vector_ssl_conflict` (R38) |
+| `argsError`, `argRefs`, `routeVarKnown`, `redirectTextError`, `returnRedirectText`, `schemePrefix`, `leadingVar`, `authText` | HAS | `argsError_expanding`, `argsError_literal`, `accepted_args`, `vector_args_refused` (R28), `redirectTarget_accepted_host` (R33) |
+| `Vars.lookup`, `argValue`, `cookieValue`, `httpVarField` | HAS | `lookup_isSome_iff`, `vector_request_vars` |
 | `elabServer`, `serverStep`, `addLocation`, `locKey` | HAS | `elabServer_locations`, `elabServer_authBasic`, `elabServer_return_first` (R27), `elabServer_no_self_proxy` |
 | `checkSelfProxy`, `selfProxy`, `proxyHitsListen`, `loopbackHost`, `loopHostNorm`, `withDefaultListen` | HAS | `elabConfig_no_self_proxy` (R35), `vector_proxy_config` |
 | `proxySetArgs`, `proxySetRefused`, `proxyVarKnown`, `varRefs` | HAS | `vector_proxy_config` (vectors: refused names, duplicates, unknown variables); the proxy layer drops refused names whatever the configuration (`usableSets_not_refused`, R36) |
@@ -126,13 +128,13 @@ name in passing (for example a type in a binder) does not count as HAS.
 | Function | Label | Theorems |
 |---|---|---|
 | `selectLocation`, `matchesLoc`, `isPrefixLoc`, `regexHit`, `longest` | HAS | `selectLocation_eq_nginxSelect` (equal to nginx's documented algorithm), `selectLocation_total`, `selectLocation_sound`, `_exact`, `_longest`, `_regex`, `_prefix_no_regex`, `_noRegex_wins`, `mutants_refuted` (R4, R5) |
-| `selectServer`, `serversOn`, `bestWildcard`, `wildScore`, `nameMatches`, `isSuffixB` | HAS | `selectServer_port`, `_exact`, `_wildcard`, `_fallback`, `bestWildcard_longest`, `nameMatches_*`, `selectServer_exact_first`, `selectServer_wildcard_first`, `bestWildcard_first`, `vector_server_wildcard_step` (R24) |
+| `selectServer`, `serversOn`, `bestWildcard`, `wildScore`, `nameMatches`, `isSuffixB` | HAS | `selectServer_port`, `_exact`, `_wildcard`, `_fallback`, `bestWildcard_longest`, `nameMatches_*`, `selectServer_exact_first`, `selectServer_wildcard_first`, `bestWildcard_first`, `vector_server_wildcard_step`, `selectServer_no_host`, `vector_empty_server_name` (R24) |
 | `localServers`, `Server.keepListens`, `Listen.onAddr`, `Listen.onAny`, `listenAddr`, `ClientAddr.unmapped`, `HttpConf.atLocal`, `Config.atLocal` | HAS | `selectServer_local`, `localServers_mem`, `onAddr_iff`, `onAny_iff`, `atLocal_servers`, `vector_listen_address` (R24) |
 | `route`, `serveStatic`, `serveDir` | HAS | `route_confined`, `route_serves_under`, `route_serves_root_file`, `route_serves_alias_file`, `route_outside_irrelevant`, `route_lists_only_if_enabled`, `route_error_code`, `route_redirect_origin`, `serveDir_rule` (R7–R11, R19, R33), `route_proxy_origin` (R40d) |
-| `tryFiles`, `fsTarget`, `tryFilesCode` | HAS | `tryFiles_uri_serves_request_file` (R12), `tryFiles_crossLoc_noLeak`, `tryFilesCode_error` |
+| `tryFiles`, `fsTarget`, `aliasSplit`, `tryFilesCode` | HAS | `tryFiles_uri_serves_request_file` (R12), `tryFiles_crossLoc_noLeak`, `tryFilesCode_error`, `fsTarget_ok`, `aliasSplit_spec` (R7), `route_serves_alias_file` (R10), `fsTarget_alias_glued`, `vector_alias_glue` |
 | `internalTarget` | HAS | `internalTarget_segments_safe`, `internalTarget_query_ok` (R13) |
 | `retAction`, `redirectCodes` | HAS | `retAction_spec`, `route_redirect_origin` (R33) |
-| `redirectLocation`, `redirectTarget`, `splitScheme`, `hasAuthority`, `literalScheme`, `locByteOk`, `isSlashB`, `authEndB`, `schemeByte` | HAS | `redirectLocation_shape`, `redirectTarget_shape`, `redirectTarget_literal_host`, `vector_open_redirect` (R33) |
+| `redirectLocation`, `redirectTarget`, `splitScheme`, `hasAuthority`, `authEncode`, `pathStart`, `locByteOk`, `isSlashB`, `authEndB`, `schemeByte` | HAS | `redirectLocation_shape`, `redirectTarget_shape`, `redirectTarget_form`, `redirectTarget_authority`, `redirectTarget_written_host`, `redirectTarget_accepted_host`, `vector_open_redirect` (R33) |
 | `dirRedirect` | HAS | `dirRedirect_plain` (R33) |
 | `expand`, `expandAux`, `takeVarName`, `isVarChar` | HAS | `expand_plain`, `expand_from`, `vector_expand` |
 | `Vars.lookup` | HAS | `lookup_server_name` (R25); `request_uri` by unfolding in R25 |
@@ -146,9 +148,9 @@ name in passing (for example a type in a binder) does not count as HAS.
 |---|---|---|
 | `renderHead`, `renderField`, `cleanName`, `cleanValue` | HAS | `renderHead_lines`, `_names_safe`, `_values_safe`, `cleanName_tchar` (R18); `renderHead_status_line`, `renderField_shape`, `renderHead_no_ws_after_start` (R40c) |
 | `simpleWire`, `bodyless` | HAS | `simpleWire_bodyless`, `simpleWire_framed` (R19), `simpleWire_205` (R38) |
-| `fileResponse`, `rangeFor`, `rangeResponse`, `resolveRange` | HAS | `fileResponse_body_in_file`, `_partial`, `_content_headers`, `_status`, `_lastModified`, `rangeFor_get`, `rangeResponse_framed`, `resolveRange_in_file`, `_first_last_spec`, `_conform` (R19, R20, R37, R38) |
+| `fileResponse`, `rangeFor`, `rangeResponse`, `resolveRange` | HAS | `fileResponse_body_in_file`, `_partial`, `_content_headers`, `_status`, `_lastModified`, `rangeFor_get`, `rangeFor_head`, `rangeResponse_framed`, `resolveRange_in_file`, `_first_last_spec`, `_conform` (R19, R20, R37, R38) |
 | `fileAnswer`, `preconditions`, `Cond`, `FileAnswer` | HAS | `fileAnswer_rfc` (equal to RFC 9110 §13.2.2 step by step, `rfcFileAnswer`), `fileAnswer_304`, `_part_requires`, `_not_get`, `preconditions_none`, `vector_preconditions` (R21, R37) |
-| `etagMatches`, `ifMatchHolds`, `ifRangeHolds`, `strongMatch`, `weakMatch`, `opaqueTag`, `weakTag`, `tagList`, `etag` | HAS | `etagMatches_iff`, `ifMatchHolds_iff`, `etag_injective`, `etag_chars` (R21, R37) |
+| `etagMatches`, `ifMatchHolds`, `ifRangeHolds`, `strongMatch`, `weakMatch`, `opaqueTag`, `weakTag`, `tagList`, `etag` | HAS | `etagMatches_iff`, `ifMatchHolds_iff`, `ifRangeHolds_date`, `etag_injective`, `etag_chars` (R21, R37) |
 | `parseHttpDate`, `parseImfDate`, `parseRfc850Date`, `parseAsctimeDate`, `instantOf`, `instantAt`, `civilZ`, `zOfCivil`, `yoeOf`, `mpOf` | HAS | `parseHttpDate_httpDate` (round trip for every date 1970–9999), `zOfCivil_civilZ`, `vector_http_date_formats`, `rfc850Year_range` (R37) |
 | `lastModified` | HAS | `lastModified_le`, `fileResponse_lastModified` (R38) |
 | `num2?`, `num4?`, `digitVal?`, `monthNum?`, `longDayNames`, `rfc850Year` | TRANSITIVE | `parseHttpDate_httpDate`, `vector_http_date_formats` |
@@ -167,7 +169,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | Function | Label | Theorems |
 |---|---|---|
 | `basicOk` | HAS | `basicOk_exact` (R16, iff), `basicOk_sound`, `basicOk_client`, `basicOk_none` |
-| `basicOkTimed`, `dummyCrypt` | HAS | `basicOk_eq_timed` (`@[csimp]`, in `Auth.lean`), `verifyCrypt_dummy` |
+| `basicOkTimed`, `authRuns`, `fileRounds`, `runMatches` | HAS | `basicOk_eq_timed` (`@[csimp]`, in `Auth.lean`), `authRuns_rounds` (R16), `fileRounds_bounds`, `basicOkTimed_runs`, `runMatches_pad` |
 | `basicCreds`, `b64Decode`, `b64Encode`, `b64Val`, `b64Groups`, `b64Char` | HAS | `basicCreds_encode`, `basicCreds_user_no_colon`, `b64_roundtrip`, `b64_len_mod4_refused` |
 | `parseUsers` | HAS | `parseUsers_fields`, `parseUsers_append` (file order), `parseUsers_line` (one entry per line) (R16, R42d), `vector_parseUsers` |
 | `parseCrypt5` | HAS | `parseCrypt5_glibc_bounds`, `verifyCrypt_refuses_unparsed` (R16) |
@@ -206,7 +208,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `chunkNext`, `ChunkNext` | HAS | `chunkNext_spec`, `chunkLoop_feed`, `connStep_chunked_wire` (R42a, R34) |
 | `headTimeoutMs`, `clientHeaderTimeoutMs`, `clientBodyTimeoutMs`, `sendTimeoutMs` | HAS | R42b (the values; their enforcement by the sweeper is trusted) |
 | `clientOf`, `requestVars`, `userTable`, `usersFor`, `pickIdentityBy` | HAS | `clientOf_spec`, `requestVars_spec`, `serveRequest_vars`, `usersFor_userTable`, `pickIdentityBy_spec` (R42d, R39, R25, R16) |
-| `answerRequest`, `misdirected`, `certServer`, `SStep.mapFinal` | HAS | `answerRequest_locations` (R33), `answerRequest_misdirected`, `misdirected_tls`, `certServer_sni`, `misdirected_https_plain`, `answerRequest_plain`, `answerRequest_tls_same`, `sstep_mapFinal_run` (R38) |
+| `answerRequest`, `misdirected`, `certServer`, `SStep.mapFinal` | HAS | `answerRequest_locations` (R33), `answerRequest_misdirected`, `misdirected_tls`, `certServer_sni`, `certServer_none`, `certServer_port`, `misdirected_https_plain`, `answerRequest_plain`, `answerRequest_tls_same`, `sstep_mapFinal_run` (R38) |
 | `condFinal` | HAS | `condFinal_spec`, `preconditions_none` (R37) |
 | `tooLargeCode`, `lineEnd` | HAS | `tooLargeCode_spec`, `lineEnd_spec` (R38), `frame_head_bounded` (R40b), `frame_reject_sent` (R30) |
 | `logEscape`, `logEscapeByte`, `accessLine`, `cycleLogLine` | HAS | `logEscape_safe`, `logEscape_no_lf`, `accessLine_one_line`, `cycleLogLine_safe` (R32) |

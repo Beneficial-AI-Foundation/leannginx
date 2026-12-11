@@ -29,9 +29,15 @@ against the RFCs and nginx":
 3. **Not everything is verified code.** The IO shell (`Main.lean`: socket I/O, enforcing the
    deadlines (the sweeper), file reads (`readBinFile`), cache, workers, `include`; its loops are
    trusted to do what the proved step functions `connStep`, `chunkNext`, `upHeadStep` and
-   `RelaySt.feed` say, R42), the 114 lines of C in `c/reuseport.c`, LeanTLS (TLS 1.3: round-trip
-   and test-vector specs, no handshake or security proof, not constant-time), the compiled parts of
-   lean-zip, libuv, and the Lean compiler are trusted. See "Outside this contract" in
+   `RelaySt.feed` say, R42), and in it the decisions that are not in the pure layer: `absolutize`
+   (relative `root`/`alias` against `-p`, the default `html` root), the exact-name check on
+   case-insensitive file systems (`statPath`, `exactNames`, `caselessDir`), the listeners built per
+   address and port (`uniq`, which merges `ssl`), loading the TLS identities, choosing the
+   upstream's address (IPv4 first), `listDir` and the socket address reads; the 114 lines of C in
+   `c/reuseport.c`, LeanTLS (TLS 1.3: round-trip and test-vector specs, no handshake or security
+   proof, not constant-time), lean-zip's C (five files, 577 lines: four in lean-zip, `io_ffi.c` in its `zipCommon` package; its
+   proofs are about pure-Lean reference bodies, and lean-zip calls the C trusted to refine them),
+   libuv, the Lean runtime and the Lean compiler are trusted. See "Outside this contract" in
    `Requirements.lean`.
 
 So the honest summary is: *a small part of nginx, implemented in Lean, with 42 requirements
@@ -66,24 +72,25 @@ Large areas not implemented: FastCGI/uwsgi/SCGI/gRPC, upstream load balancing, c
 
 ## RFC 9110 and RFC 9112
 
-289 MUST-level statements (MUST and MUST NOT; the RFCs use no REQUIRED or SHALL outside the
-boilerplate). 121 bind roles leannginx does not play (user agent, cache, forward proxy, tunnel,
-CONNECT, PUT) or spec authors. Of the 168 that apply to an origin server and reverse proxy (8 more
-than before: the `If-Match`/`If-Unmodified-Since` rules apply now that they are implemented):
+<!-- rfc-counts -->
+289 MUST-level statements (MUST and MUST NOT; the RFCs use no REQUIRED or SHALL outside the boilerplate). 110 bind roles leannginx does not play (user agent, cache, forward proxy, tunnel, CONNECT, PUT) or spec authors. Of the 179 that apply to an origin server and reverse proxy:
 
 | Status | RFC 9110 | RFC 9112 | Both |
 |---|---:|---:|---:|
-| proved | 81 | 37 | 118 (70%) |
-| implemented, not proved | 37 | 12 | 49 (29%) |
-| not implemented (incl. partial) | 0 | 1 | 1 (1%) |
+| proved | 83 | 38 | 121 (68%) |
+| implemented, not proved | 37 | 15 | 52 (29%) |
+| not implemented (incl. partial) | 3 | 3 | 6 (3%) |
+<!-- /rfc-counts -->
 
-The one rule not followed is that the proxy talks HTTP/1.0 to its backend (nginx's default too).
-[`gaps.md`](gaps.md) explains it, and the places where a rule is followed only in part, in plain
-words. Most of the "implemented, not proved" rules need a model of the socket code and of what the
-shell sends (`Main.lean`), which is not specified (the connection loop's decisions are, R42); their notes in
+The rules not followed, or followed only in part, are listed in [`gaps.md`](gaps.md) in plain
+words: the proxy talks HTTP/1.0 to its backend, adds no `Via` to responses, sets `Host` from the
+configuration and re-encodes the path (as nginx does), keeps HTTP/1.0 keep-alive clients, and
+relays a chunked backend body without a length the client can check. Most of the "implemented, not
+proved" rules need a model of the socket code and of what the shell sends (`Main.lean`), which is
+not specified (the connection loop's decisions are, R42); their notes in
 [`rfc-musts.csv`](rfc-musts.csv) say so. The classification was made with an AI assistant and is
 one reading of the RFCs; see [`rfc-coverage.md`](rfc-coverage.md) for every statement and its
-evidence.
+evidence. The counts above are written by `scripts/gen_rfc_coverage.py`.
 
 ## Regenerating
 

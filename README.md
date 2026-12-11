@@ -35,25 +35,25 @@ rather than implemented).
 |---|---|
 | R1–R2 | A request is accepted only if well-formed and unambiguously framed (no duplicate `Host`/`Authorization`, exactly one `Host` in HTTP/1.1); nothing a client sends can start a new line |
 | R3 | A path is decoded exactly once, into safe segments; `$uri` is stable and same-origin; normalisation is faithful |
-| R4–R6 | The location is chosen exactly by nginx's documented algorithm: `selectLocation` equals `nginxSelect` (exact `=` ends the search; longest prefix remembered, used at once if `^~`; else the first matching regex in text order; else the remembered prefix) for every configuration and URI; exact wins; the regex matcher is exact, and the PCRE translation is proved for anchors (PCRE's `$`), alternation, literals, `~*`, classes; every regex has at most 10,000 nodes, and the matcher only ever holds one of an explicit finite list of states per pattern, so its work per byte is bounded by a constant of the pattern |
-| R7–R13 | No path traversal; files outside the tree cannot change the answer; `root`, `alias`, `autoindex`, `try_files` and internal redirects do what the nginx docs say |
-| R14–R16 | A file is served only by the location *chosen for the URI*, and only if that location's `auth_basic` passed; no content without access. nginx lets a regex location win over a plain prefix (`location /vault/ { auth_basic … }` + `location ~ \.png$ { }` serves `/vault/x.png` without a password, in nginx too): `nginx -t` warns about every such pair, and without a warning a regex location answering under a plain prefix refuses whatever that prefix refuses. Credentials are accepted exactly by nginx's rule for `$5$` hashes (the user file's first line for the user wins, the file read line by line in order; glibc's rounds bounds; any other hash format lets nobody in), SHA-256-crypt checked by the kernel on Drepper's vector, a bounded buffer |
+| R4–R6 | The location is chosen by nginx's documented algorithm as we transcribed it: `selectLocation` equals `nginxSelect` (exact `=` ends the search; longest prefix remembered, used at once if `^~`; else the first matching regex in text order; else the remembered prefix) for every configuration and URI; that `nginxSelect` is faithful to nginx is checked by reading and by testing against nginx, not by Lean, and nginx on a case-insensitive file system matches without regard to case; exact wins; the regex matcher is exact, and the PCRE translation is proved for anchors (PCRE's `$`), alternation, literals, `~*`, classes; every regex has at most 10,000 nodes, and the matcher only ever holds one of an explicit finite list of states per pattern, so its work per byte is bounded by a constant of the pattern |
+| R7–R13 | No path traversal; files outside the tree cannot change the answer; `root`, `alias`, `autoindex`, `try_files` and internal redirects do what the nginx docs say, except the deviations listed in [Not done yet](#not-done-yet) |
+| R14–R16 | A file is served only by the location *chosen for the URI*, and only if that location's `auth_basic` passed; no content without access. nginx lets a regex location win over a plain prefix (`location /vault/ { auth_basic … }` + `location ~ \.png$ { }` serves `/vault/x.png` without a password, in nginx too): `nginx -t` warns about every such pair, and without a warning a regex location answering under a plain prefix refuses whatever that prefix refuses. Credentials are accepted exactly by nginx's rule for `$5$` hashes (the user file's first line for the user wins, the file read line by line in order; glibc's rounds bounds; any other hash format lets nobody in), SHA-256-crypt pinned by kernel-checked computation to Drepper's `rounds=1000` vector (a vector, not a proof of equality with glibc's `crypt`), a bounded buffer |
 | R17 | The upstream gets the routed path, and no CR/LF/space can reach its request line |
-| R18–R23 | No response splitting; every response says where it ends (1xx/204/304 without a body, 416 with `Content-Length: 0`), routing errors are 4xx/5xx; ranges inside the file, 206 with the right `Content-Range`; 304 rules; gzip lossless and refused for `gzip;q=0`; listings inert |
+| R18–R23 | No response splitting; every response the server builds says where it ends (1xx/204/304 without a body, 416 with `Content-Length: 0`; a proxied upstream body that is chunked or ends at close goes out without a length and ends when the connection closes), routing errors are 4xx/5xx; ranges inside the file, 206 with the right `Content-Range`; 304 rules; gzip lossless and refused for `gzip;q=0`; listings inert |
 | R24–R26 | A connection reaches only the servers of the address it was accepted on (`listen 127.0.0.1:…` is not reachable from another address, whatever the `Host`); among them the server block is chosen in nginx's order and the choice is determined (first exact name, then the first of the longest wildcards, then `default_server`, then the first server); `$server_name` from the configuration and `$request_uri` always origin-form; small RFC MUSTs |
 | R27–R28 | The configuration means what its text says (`auth_basic` from the nearest block, servers and locations in text order, no duplicate locations, quoted strings decoded as nginx does); `nginx -t` accepts only what is implemented or a listed no-op, and refuses `satisfy`, `limit_except`, `if`, … instead of ignoring them |
 | R29 | `auth_basic` and confinement hold for the whole answer, across index files, `try_files` and `error_page` (at most 10 hops) |
-| R30 | Request framing matches a front proxy's (no desync); keep-alive decided in one place and announced truthfully |
+| R30 | Request framing follows RFC 9112: the head ends at its first empty line, the body length comes from one unambiguous `Content-Length` or `chunked`, so a front proxy that follows the same rules frames requests the same way (heads with bare-LF line ends are accepted, as the RFC allows, and a stricter front proxy may read those differently); keep-alive decided in one place and announced truthfully |
 | R31 | Proxy heads are unambiguous both ways: one `Host`, one `Content-Length`, no hop-by-hop fields, no 1xx taken as the final answer, chunked bodies decoded exactly, counted bodies relayed exactly |
 | R32 | Error answers keep `Allow`/`WWW-Authenticate` through `error_page`; access and error log lines cannot be forged |
-| R33 | Every `Location` the server builds keeps only URL bytes. It is one of three shapes: a path with exactly one leading `/` (so `GET //evil.com/` with `return 302 $request_uri` answers `/evil.com/`), an absolute URL whose host the configured text wrote, or a relative path. Every `Location` of an in-memory answer has one of those shapes or is the operator's own `error_page` URL or `add_header` entry. `nginx -t` refuses `$server_name` in a redirect of a nameless server |
-| R34 | Chunked request bodies: only on HTTP/1.1 with `chunked` alone and no `Content-Length`; a strict decoder that is sound and complete for the RFC 9112 grammar (bare LF refused, extensions and trailers parsed and dropped), so the end of the body is unambiguous; the body limit holds throughout; the proxy forwards the decoded body with `Content-Length`; an HTTP/1.0 upstream answer with `Transfer-Encoding` is 502 |
+| R33 | Every `Location` the server builds keeps only printable bytes (no space, no control byte; `\` and `@` are printable). It is one of three shapes: a path with exactly one leading `/` (so `GET //evil.com/` with `return 302 $request_uri` answers `/evil.com/`), an absolute URL whose host the configured text wrote, or a relative path. Every `Location` of an in-memory answer has one of those shapes or is the operator's own `error_page` URL or `add_header` entry. `nginx -t` refuses `$server_name` in a redirect of a nameless server |
+| R34 | Chunked request bodies: only on HTTP/1.1 with `chunked` alone and no `Content-Length`; a strict decoder that is sound and complete for the RFC 9112 grammar with limits (chunk sizes of 1–16 hex digits, extensions up to 4096 bytes, trailers up to 32 KiB; a valid 17-digit size is refused; bare LF refused, extensions and trailers parsed and dropped), so the end of the body is unambiguous; the body limit holds throughout; the proxy forwards the decoded body with `Content-Length`; an HTTP/1.0 upstream answer with `Transfer-Encoding` is 502 |
 | R35 | Proxy manners: no forwarding loops (`nginx -t` refuses a `proxy_pass` to the server itself; a request whose `Via` names this server gets 508), `Via` appended upstream, `Max-Forwards` for `OPTIONS`, `TRACE` never proxied, 1xx relayed to HTTP/1.1 clients only |
 | R36 | `proxy_set_header`: an empty value removes the field, any other value replaces the client's exactly once; the upstream head stays unambiguous |
 | R37 | Preconditions (`If-Match`, `If-Unmodified-Since`, `If-None-Match`, `If-Modified-Since`, `If-Range`) are evaluated exactly in RFC 9110 §13.2.2's order; HTTP dates read in all three formats; a 304 carries the `ETag`, `Last-Modified` and `Vary` its 200 would; `return` texts and listings have no validators |
-| R38 | 421 when the TLS certificate's server is not the one the `Host` selects, or for an `https://` target without TLS; `Last-Modified` never in the future; 205 without content; `Range` only for GET; 414 for a too-long request line (431 for too-long fields); `https://` absolute-form targets accepted |
+| R38 | 421 when the TLS certificate's server is not the one the `Host` selects, or for an `https://` target without TLS (`-t` refuses `ssl` and plain `listen`s on one address and port, so a plain server is never behind another's certificate); `Last-Modified` never in the future; 205 without content; `Range` only for GET and HEAD (a HEAD gets GET's head); 414 for a too-long request line (431 for too-long fields); `https://` absolute-form targets accepted |
 | R39 | `allow`/`deny`: the first matching rule decides (no match: allowed), the nearest level's list replaces inherited ones; a refused client gets 403 before `auth_basic`, and no content of that location through index, `try_files` or `error_page`; CIDR matching is "same first `len` bits"; the client is `clientOf` of the TCP peer (R42d) |
-| R40a–R40d | RFC 9110/9112 MUSTs of the pure layer: only origin-form and `http://`/`https://` absolute-form targets with a host; heads over 32 KiB refused (414 or 431); field values trimmed; empty list elements ignored; upstream heads with whitespace before a colon or obs-fold refused (502); generated heads well-formed (`HTTP/1.1`, no whitespace before colons, HEAD = GET head without `Range`, no `Content-Length` on 304, no duplicate fields in file answers, `Basic realm` a valid quoted-string); the head the proxy sends upstream says `HTTP/1.0`, starts with `Host`, has one `Connection: close`, `Content-Length` and no `Transfer-Encoding`, an origin-form target, and every other client field unchanged and in order unless `proxy_set_header` names it; responses relay the upstream's fields unchanged and in order |
+| R40a–R40d | RFC 9110/9112 MUSTs of the pure layer: only origin-form and `http://`/`https://` absolute-form targets with a host; heads over 32 KiB refused (414 or 431); field values trimmed; empty list elements ignored; upstream heads with whitespace before a colon or obs-fold refused (502); generated heads well-formed (`HTTP/1.1`, no whitespace before colons, HEAD = GET head without `Range`, no `Content-Length` on 304, no duplicate fields in file answers, `Basic realm` a valid quoted-string); the head the proxy sends upstream says `HTTP/1.0`, starts with `Host`, has one `Connection: close`, `Content-Length` and no `Transfer-Encoding`, an origin-form target, and every other client field unchanged and in order unless `proxy_set_header` names it; responses relay the upstream's other fields unchanged and in order (its `Date`, `Server`, `X-Accel-Redirect`, framing and hop-by-hop fields are dropped; `add_header` lines are appended on 2xx/3xx) |
 | R41 | A request line that cannot be used (not `method SP target SP version`, such as HTTP/0.9's `GET /path`; a bad method, version or target) is refused as soon as the line is complete, with the status the whole head would get whatever followed; no accepted request is refused early. A file location answers 405 to a standard method other than GET and HEAD and 501 to an unknown one (`get` is unknown: methods are case-sensitive) |
 | R42a–R42d | The connection loop's decisions are proved step functions (`connStep`, `chunkNext`): the requests answered on a connection are, in order, consecutive pieces of the byte stream, each ending where its own framing says, so a body is never read as a request; conflicting framing is 400 and closes. Head, body and upstream-head sizes and the deadline values are bounded. An upstream body is relayed by `RelaySt.feed` (exactly `n` bytes, or decoded by the strict chunked decoder), and the client connection is kept only when the response was completely framed. The client address (`clientOf`), the request's variables (`requestVars`), the user files (`usersFor`) and the TLS certificate (`pickIdentityBy`, among the servers of the local address) reach the proofs through named functions. Trusted: that the shell's loops do the I/O the steps say, and that the sweeper enforces the deadlines |
 
@@ -93,7 +93,7 @@ layer (R42a–R42d). It found and fixed:
 
 - R4 only said that the chosen location was a valid one: a `selectLocation` that never chose a
   plain prefix location (dropping every `location /admin/ { auth_basic … }`) satisfied it. R4 is
-  now equality with nginx's documented algorithm.
+  now equality with our step-by-step transcription of nginx's documented algorithm.
 - a regex location without `auth_basic` took URIs from a plain prefix location with it
   (`/vault/x.png`), silently, as in nginx; `nginx -t` now warns.
 - `GET //evil.com/` with `return 302 $request_uri;` sent `Location: //evil.com/`, which is
@@ -181,26 +181,39 @@ To install it, copy the binary somewhere on your `PATH`, for example
 | Area | Supported |
 |---|---|
 | Syntax | nginx block syntax, `#` comments, quoted strings, `include` (with `*` globs), `nginx -t`-style errors (`unknown directive`, `invalid number of arguments`, …) |
-| Main / events | `worker_processes` (Linux: SO_REUSEPORT workers), `events { worker_connections N; }` (open client connections per process, default 512; more are closed at once); `user`, `pid`, … accepted |
+| Main / events | `worker_processes` (Linux: SO_REUSEPORT workers), `events { worker_connections N; }` (open client connections per process, default 512; more are closed at once); `pid` and other tuning directives accepted; `user` refused by `-t` (leannginx does not drop privileges) |
 | `http` | `server`, `types`, `include`, `default_type`, `access_log` (path or `off`), `keepalive_timeout`, `server_tokens`, `client_max_body_size`, plus everything inheritable below |
-| `server` | `listen` (`port`, `addr:port` with an IPv4/IPv6 address, `*` or `localhost`, `[v6]:port`, `default_server`, `ssl`; the address restricts which connections reach the server), `server_name` (exact, `*.example.com`, `.example.com`), `location`, `return` |
+| `server` | `listen` (`port`, `addr:port` with an IPv4/IPv6 address, `*` or `localhost`, `[v6]:port`, `default_server`, `ssl`; the address restricts which connections reach the server; a single process cannot bind `127.0.0.1:p` and `*:p` together (EADDRINUSE), that works only with `worker_processes` > 1 on Linux), `server_name` (exact, `*.example.com`, `.example.com`), `location`, `return` |
 | `location` | `=` exact, `^~`, prefix, `~` and `~*` regex; nginx's order (exact, longest prefix, first matching regex unless the prefix is `^~`). `root`, `alias`, `index`, `autoindex`, `try_files` (incl. `=404`, `$uri/`, fallback URI), `return code [text\|URL]` (incl. `444`), `proxy_pass http://…`, `proxy_set_header`, `add_header`, `error_page` |
 | Access | `allow`/`deny` (`address`, `CIDR`, IPv4 and IPv6, `unix:`, `all`) in `http`, `server`, `location`: first match wins, 403 (with `error_page 403`) before `auth_basic` (nginx's default `satisfy all`); an IPv4-mapped IPv6 peer is checked as IPv4 when the list has IPv4 rules, as nginx does; a network with host bits set is masked with a warning. The address is the TCP peer: behind a load balancer it is the balancer's (`set_real_ip_from`/`real_ip_header` are refused) |
 | HTTPS | `listen … ssl`, `ssl_certificate`, `ssl_certificate_key` (ECDSA P-256 or RSA, PEM), SNI picks the server's certificate, TLS 1.3 with ChaCha20-Poly1305 and X25519/P-256, `$scheme`, nginx's 400 for plain HTTP on a TLS port. `ssl_protocols`, `ssl_ciphers`, `ssl_session_*` are accepted and ignored |
 | gzip | `gzip`, `gzip_types` (`text/html` always, `*` for all), `gzip_min_length`, `gzip_comp_level`, `gzip_vary`; weak ETags for compressed responses, never for ranges |
 | Regex | literals, `.`, `[…]`, `[^…]`, POSIX classes `[[:digit:]]`, `\d \w \s \D \W \S`, groups, `(?:…)`, `\|`, `* + ? {n} {n,} {n,m}`, `^`, `$` (also before a final newline, as in PCRE); `~*` folds ASCII case; unsupported escapes are refused |
-| Variables | `$uri`, `$document_uri`, `$request_uri`, `$args`, `$query_string`, `$is_args`, `$host`, `$server_name`, `$request_method`, `$remote_addr`, `$server_port`, `$scheme`, also as `${name}` |
+| Variables | `$uri`, `$document_uri`, `$request_uri`, `$args`, `$query_string`, `$is_args`, `$host`, `$server_name`, `$request_method`, `$remote_addr`, `$server_port`, `$scheme`, `$arg_NAME`, `$http_NAME`, `$cookie_NAME`, also as `${name}`, in `return` and `try_files` (and the `proxy_set_header` variables); any other variable, and any variable in other directives, is refused by `-t` (`lookup_isSome_iff`, `argsError_expanding`, `argsError_literal`) |
 | HTTP | HTTP/1.0 and 1.1, keep-alive, pipelining, `Expect: 100-continue`, `HEAD`, absolute-form targets, `405` for other standard methods on static files and `501` for unknown ones; a request line that cannot be used (HTTP/0.9's `GET /path` included) is refused as soon as it is complete |
-| Static files | MIME types, `Last-Modified` (never later than `Date`), nginx-format `ETag`, preconditions in RFC 9110 order (`If-Match`, `If-Unmodified-Since`, `If-None-Match`, `If-Modified-Since`, `If-Range`; dates in all three HTTP-date formats; `412`, `304` with the 200's `ETag` and `Vary`), single byte ranges for GET (`206`/`416`), streaming of large files |
+| Static files | MIME types, `Last-Modified` (never later than `Date`), nginx-format `ETag`, preconditions in RFC 9110 order (`If-Match`, `If-Unmodified-Since`, `If-None-Match`, `If-Modified-Since`, `If-Range`; dates in all three HTTP-date formats; `412`, `304` with the 200's `ETag` and `Vary`), single byte ranges for GET and HEAD (`206`/`416`; `If-Range` with a date only when `Last-Modified` is at least a second old, a strong validator), streaming of large files |
 | Errors | nginx's built-in error pages; `error_page` internal redirects (keeping the status code); at most 10 internal redirects |
 | Proxy | `proxy_pass http://host[:port][/uri]` with DNS, nginx's URI replacement rule, hop-by-hop header removal, `502`/`504`; `proxy_set_header` (inherited as in nginx; an empty value removes the field; `$proxy_host`, `$proxy_port`, `$proxy_add_x_forwarded_for`, `$http_<name>` and the variables above; framing, connection, `Via` and `Max-Forwards` fields are refused); `Via` on upstream requests with loop detection (508), `Max-Forwards` for `OPTIONS`, `TRACE` refused (405), 1xx relayed to HTTP/1.1 clients |
 
-Directives that only tune nginx internals (`sendfile`, `tcp_nopush`, hash sizes, timeouts, …)
-are accepted silently. Ones whose absence changes responses (`expires`, `charset`,
-`log_format`, `gzip_proxied`, …) are accepted with a warning. Access-control and
-header-rewriting directives that are not implemented (`satisfy`, `limit_except`, `if`,
-`rewrite`, `set_real_ip_from`, `proxy_hide_header`, `ssl_verify_client`, …), duplicate locations, and
-`client_max_body_size` outside `http` are refused by `lnginx -t` (R28).
+Directives that only tune nginx internals (`sendfile`, `tcp_nopush`, hash sizes, …) are accepted
+silently. So are the timeout and limit knobs `client_header_timeout`, `client_body_timeout`,
+`send_timeout`, `proxy_connect_timeout`, `proxy_read_timeout`, `proxy_send_timeout` and
+`keepalive_requests`: their values are ignored, and the built-in limits apply (60 s each for the
+request head, the request body, a stalled write, and connecting to and reading from the upstream;
+no limit on requests per connection). Ones whose absence changes responses (`expires`,
+`charset`, `log_format`, `gzip_proxied`, `absolute_redirect`, …) are accepted with a warning.
+`lnginx -t` refuses (R28): every directive it does not know or that is not allowed where it is
+written; access-control and header-rewriting directives that are not implemented (`satisfy`,
+`limit_except`, `if`, `rewrite`, `set_real_ip_from`, `proxy_hide_header`, `ssl_verify_client`,
+…); `user`; duplicate locations; `client_max_body_size` outside `http`; a variable it does not
+implement in `return` or `try_files` (regex captures `$1`…`$9` included), and any variable in a
+directive whose arguments are used as written (`alias`, `root`, `index`, `error_page`,
+`add_header`, `proxy_pass`, …); an absolute `index` file (`index /index.html`, an internal
+redirect in nginx); a `listen … ssl` and a plain `listen` on the same address and port; a
+redirect whose host is not `$host`, `$server_name` or written out (an empty host, a host starting
+with `:`, `@` in it, or a variable other than `$request_uri`/`$uri` right after it); a
+`proxy_pass` back to the server itself; and `$server_name` in a redirect of a server without a
+name.
 
 ## How it is built
 
@@ -233,8 +246,10 @@ the specs quantify over *all* possible answers, so they hold whatever is on disk
 
 Networking uses Lean's built-in `Std.Async` (libuv). The only hand-written C in leannginx is
 `c/reuseport.c` (~114 lines: an SO_REUSEPORT bind and a socket-abort for the send timeout, until
-`Std.Async` offers them); LeanTLS has none. lean-zip ships four small C primitives (fast byte
-copies), each with a pure-Lean reference and a proof that they agree.
+`Std.Async` offers them); LeanTLS has none. lean-zip brings five C files (577 lines: four in
+lean-zip, `io_ffi.c` in its `zipCommon` package) that the gzip path runs. Each primitive has a
+pure-Lean reference, and lean-zip's proofs are about those references; lean-zip itself calls the C
+trusted (and conformance-tested) to refine them, so it is part of what you trust here.
 
 The Lean version is 4.35.0 because that is what lean-zip's pinned commit builds with. When you
 update dependencies, use `lake update --keep-toolchain`, or Lake will move to LeanTLS's newer
@@ -243,7 +258,7 @@ toolchain, which lean-zip does not build with yet.
 ## What's proved
 
 In the fourteen `LeanNginx/Spec*.lean` files: 669 theorems, restated as the 42 requirements (48
-theorems) of [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 717 are pinned by
+theorems) of [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean); all 761 are pinned by
 the axiom audit.
 They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`),
 except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compiled checker that
@@ -274,7 +289,8 @@ except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compile
   pattern, whatever the URI. The constant can be exponential in the pattern's size.
 - *Locations:* `selectLocation` is nginx's documented search, `nginxSelect`, written step by step
   from the nginx `location` documentation in `SpecRouting.lean` (`selectLocation_eq_nginxSelect`,
-  equality for every list of locations and URI). So the selected location matches, an exact match
+  equality for every list of locations and URI). That transcription is ours; that it matches nginx
+  is checked by reading and by testing against nginx, not by Lean. So the selected location matches, an exact match
   always wins, a selected prefix is the longest, a selected regex is the first matching one, a
   `^~` longest prefix beats every regex, and some location is chosen whenever one matches
   (`selectLocation_total`).
@@ -306,7 +322,8 @@ except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compile
   `location ^~ /vault/` to keep regexes out entirely, as hackme.click does.
 - *Request framing:* the head ends at the first empty line of the buffer, the body starts right
   after it and inside the buffer (`findHeadEnd_first`).
-- *Connection loop:* `Main.connLoop` does I/O around `connStep`, which makes every decision. The
+- *Connection loop:* `Main.connLoop` does I/O around `connStep`, which makes every decision (that
+  the loop does only that is checked by reading the code, not proved). The
   requests it answers on one connection are, in order, consecutive pieces of the byte stream,
   each ending where its own framing says (`pipeline_sound`, `connStep_serve_wire`,
   `connStep_chunked_wire`), so no body is ever read as a request; conflicting framing is 400 and
@@ -319,12 +336,16 @@ except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compile
   preconditions are evaluated exactly as RFC 9110 §13.2.2 orders them (`fileAnswer_rfc`, R37),
   and every HTTP date the server writes reads back as its instant (`parseHttpDate_httpDate`);
   on HTTPS, a `Host` that selects another server than the TLS name is 421 (R38).
-- *Redirects:* every `Location` is built by `redirectLocation`: only URL bytes, a path with
-  exactly one leading `/`, an absolute URL whose host the configured text wrote, or a relative
-  path (`redirectLocation_shape`, `answerRequest_locations`, R33).
-- *Reverse proxy:* the upstream gets the path that was routed, decoded once and re-encoded with
-  only unreserved bytes, `/` and `%XX`, never a segment some servers read as `..` (`..;`, `\`)
-  (`route_proxy_target`). nginx forwards the client's raw path, so `/admin/..%2Fapi/x` (routed as
+- *Redirects:* every `Location` is built by `redirectLocation`: only printable bytes, a path with
+  exactly one leading `/`, an absolute URL with a non-empty host and no userinfo, or a relative
+  path (`redirectLocation_shape`, `answerRequest_locations`, `redirectTarget_authority`, R33). A
+  host written in the configuration is the `Location`'s host for every request: a variable after
+  it cannot continue it (`return 302 https://example.com$args` with `?@evil.com/x` gives
+  `https://example.com/@evil.com/x`, `redirectTarget_written_host`), and `-t` refuses such texts
+  anyway (`redirectTarget_accepted_host`).
+- *Reverse proxy:* for a `proxy_pass` without a URI part, the upstream gets the path that was
+  routed, decoded once and re-encoded with only unreserved bytes, `/` and `%XX`, never a segment
+  some servers read as `..` (`..;`, `\`) (`route_proxy_target`, R17). nginx forwards the client's raw path, so `/admin/..%2Fapi/x` (routed as
   `/api/x`) can reach an upstream under `/admin/`.
 - *Responses:* a rendered head has exactly one line per field plus the status line and the empty
   line, whatever the values (`renderHead_lines`); header names and values contain no CR/LF
@@ -332,15 +353,21 @@ except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compile
   segment with no `:` or `/`, so a file named `javascript:alert(1)` stays a file name
   (`autoindexHref_relative`), byte ranges lie inside the file
   and `Content-Length` equals the bytes sent (`fileResponse_body_in_file`).
-- *gzip:* decompressing what the server sends returns the file (`gzip_roundtrip`); compression is
+- *gzip:* decompressing what the server's gzip encoder produces returns the file (`gzip_roundtrip`,
+  with lean-zip's decoder and about the pure-Lean reference bodies of lean-zip's C primitives; the
+  binary runs the C); compression is
   used only for clients that accept it, never for range requests and never for files above 1 MiB,
   which bounds the memory a request can make compression use (`gzipApplies_requires`).
 - *Basic auth:* only a user from the user file with a matching password passes
   (`basicOk_sound`), and a 401 comes before any file is looked at (`routeAuth_denied`). A password
   longer than 511 bytes never matches and is not hashed (`verifyCrypt_long_password`), which
-  bounds the work one request can ask for (`cryptWork_bounded`). An unknown user name costs the
-  same hashing as a wrong password (`basicOk_eq_timed`, the `@[csimp]` behind the compiled check),
-  so response times do not reveal which users exist.
+  bounds the buffer one request can make the hashing build (`cryptWork_bounded`). Every check
+  hashes the same number of SHA-256-crypt rounds, the user file's largest `rounds` (at least
+  1000), whether the user exists, has a usable hash or not (`authRuns_rounds`, through the
+  `@[csimp]` `basicOk_eq_timed` behind the compiled check), so the rounds do not reveal which users
+  exist. Time itself is not modelled: a round's cost still depends on the salt and password
+  lengths, the final comparison is not constant time, and one entry with a large `rounds` makes
+  every check of that file that expensive.
 - *allow/deny:* the decision is the first matching rule of the nearest level's list, allowed when
   none matches (`accessDenied_iff`, `effective_access`); a refused client gets 403 before
   `auth_basic` and before any file is looked at (`routeAuth_access_denied`); content is only ever
@@ -370,7 +397,13 @@ proxy's heads, the client address, the request's variables, the user files and t
 certificate, are specified) and the TLS connection loop in `LeanTLS/Server.lean`. Still trusted:
 socket I/O (`Std.Async`, libuv, `c/reuseport.c`) and that the shell's loops do what the step
 functions say; the sweeper that enforces the deadlines; `readBinFile` reading each file whole;
-LeanTLS. `scripts/smoke.sh` checks them end to end (223 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
+LeanTLS; lean-zip's C (577 lines); and the decisions the shell still makes itself: `absolutize`
+(relative `root`/`alias` against `-p`, and the default `html` root), the exact-name check on
+case-insensitive file systems (`statPath`, `exactNames`, `caselessDir`, a heuristic), the
+listeners built per address and port (`uniq`, which merges `ssl`), loading the TLS identities and
+their mapping to servers, the upstream's DNS lookup and address choice (IPv4 first), `listDir`,
+the socket address reads (`getsockname`, `getpeername`), the worker processes, the small-file
+cache and `include`/glob expansion. `scripts/smoke.sh` checks them end to end (235 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
 client being refused, gzip and regex locations).
 
 The IO shell also has limits that the specs cannot state: the request head (and the TLS
@@ -451,7 +484,8 @@ Where the time goes, and what was done about it:
 
 - HTTPS: no HelloRetryRequest (clients that send neither an X25519 nor a P-256 key share fail),
   no AES-GCM, no session resumption, no HTTP/2. Bulk TLS throughput is low (see above).
-- Regex captures (`$1`), so `alias` inside a regex location is rejected; named locations
+- Regex captures (`$1`…`$9`, refused by `-t`), so `alias` inside a regex location is rejected;
+  absolute `index` files (`index /index.html`, refused by `-t`); named locations
   (`@name`), nested locations, `rewrite`, `if`, `map`, `upstream` blocks, `expires`, custom
   `log_format`.
 - gzip applies to static files up to 1 MiB; larger files, proxied responses and autoindex pages
@@ -464,7 +498,7 @@ Where the time goes, and what was done about it:
 - On case-insensitive file systems nginx matches locations without regard to case; leannginx
   instead requires file names to match exactly, as on Linux.
 - Not a security audit: the proofs cover the pure core; `Main.lean`, LeanTLS's connection loop,
-  the Lean runtime and libuv are tested, not proved.
+  lean-zip's C, the Lean runtime and libuv are tested, not proved.
 - Request bodies with `Transfer-Encoding: chunked` are decoded in full (up to
   `client_max_body_size`) before the request is handled or proxied; the upstream gets them
   with `Content-Length`. A coding before `chunked` (e.g. `gzip, chunked`) gets 501 as in nginx;
@@ -481,8 +515,6 @@ Where the time goes, and what was done about it:
   with GET and without the request body.
 - Multipart byte ranges (several ranges in one request) are answered with the whole file, which
   RFC 9110 allows.
-- `alias` deliberately differs from nginx in one case: with `location /img { alias /data/img; }`,
-  `/imgx/a` maps to `/data/img/x/a` (always inside the alias directory), not `/data/imgx/a`.
 - Symlinks are followed, as in nginx's default (`disable_symlinks off`).
 - `auth_basic` accepts SHA-256-crypt (`$5$`) hashes only, and passwords of up to 511 bytes (the
   limit of libxcrypt's `crypt`); longer ones get 401.

@@ -57,20 +57,21 @@ w("""The plain-text RFCs (rfc-editor.org) were split into sentences by a script,
 of MUST, MUST NOT, REQUIRED, SHALL or SHALL NOT outside the BCP 14 boilerplate paragraph counts as
 one statement (a sentence with two keywords counts twice). REQUIRED, SHALL and SHALL NOT occur in
 neither RFC outside that paragraph. SHOULD and SHOULD NOT are counted but not classified. Each
-MUST-level statement was classified by hand against the code (commit c0f1d41, updated for
-issue #8): **proved** means a requirement in `Requirements.lean` (R1–R42) or a theorem in
+MUST-level statement was classified by hand against the code (first at commit c0f1d41, last
+re-checked in December 2026 after two independent reviews): **proved** means a requirement in `Requirements.lean` (R1–R42) or a theorem in
 `Spec*.lean` states it for all inputs (a concrete vector counts only for a detail such as a status
 code, next to a general theorem); **implemented** means the code does it but no theorem states it,
 including everything done only by the IO shell (`Main.lean`: closing connections, timeouts,
 sending `100 Continue`, adding `Date`); **not implemented** means it applies to leannginx's roles
 and the server does not do it, or does it only in some cases (marked "partial"); **n/a** means it
 binds only roles leannginx does not play (user agent, cache, forward proxy, tunnel, CONNECT, PUT,
-protocol upgrade, multipart responses), registries or specification authors, or applies only to
-a recipient that evaluates a field leannginx never evaluates (If-Match, If-Unmodified-Since, rfc850
-dates: the missing evaluation is counted once, at the statement that requires it). Statements
+protocol upgrade, multipart responses), registries or specification authors. Statements
 addressed to a "proxy" or "intermediary" were applied to the reverse proxy when they are about
-forwarding a message, and statements addressed to a "client" were applied to its upstream
-connection when they are about sending the request or reading the response. The per-statement
+forwarding a message or the proxy's connections, and statements addressed to a "client" or "user
+agent" were applied to its upstream connection when they are about sending the request or reading
+the response; where the reverse proxy deliberately does something else (nginx's behaviour: Host
+from the configuration, the path re-encoded, no Via on responses), the statement is counted as not
+implemented ("by design"). The per-statement
 list, including the n/a ones, is in [`rfc-musts.csv`](rfc-musts.csv).
 
 This is one reading of the RFCs, made with an AI assistant and not yet reviewed line by line by a
@@ -116,3 +117,44 @@ for rfc in rfcs:
         w("")
 (ROOT / "docs/rfc-coverage.md").write_text("\n".join(o))
 print("wrote docs/rfc-coverage.md", {c: dict(cnt[c]) for c in ["Both"]})
+
+# The counts quoted in docs/gaps.md and docs/coverage.md, kept in step with the CSV: each file has
+# a block between <!-- rfc-counts --> and <!-- /rfc-counts --> that is rewritten here.
+import re
+b = cnt["Both"]
+nap = app(b)
+ni = b["NOT IMPLEMENTED"]
+blocks = {
+    "docs/gaps.md": (
+        f"RFC 9110 and RFC 9112 are the two documents that define HTTP/1.1. They contain "
+        f"{sum(b.values())} hard rules (\"MUST\" / \"MUST NOT\"). {nap} of them apply to a web "
+        f"server and reverse proxy like leannginx; the rest are about browsers, caches or forward "
+        f"proxies. leannginx follows {nap - ni} of the {nap} in full: {b['PROVED']} of them are "
+        f"backed by a proof, {b['IMPLEMENTED, NOT PROVED']} are implemented and tested but not "
+        f"proved. This page lists the {ni} it does not follow or follows only in part, and a few "
+        f"places where a proof covers less than the rule. None of them lets a visitor read a "
+        f"protected file. The full list, rule by rule, is in [rfc-coverage.md](rfc-coverage.md)."),
+    "docs/coverage.md": "\n".join([
+        f"{sum(b.values())} MUST-level statements (MUST and MUST NOT; the RFCs use no REQUIRED or "
+        f"SHALL outside the boilerplate). {b['NOT APPLICABLE']} bind roles leannginx does not play "
+        f"(user agent, cache, forward proxy, tunnel, CONNECT, PUT) or spec authors. Of the {nap} "
+        f"that apply to an origin server and reverse proxy:",
+        "",
+        "| Status | RFC 9110 | RFC 9112 | Both |",
+        "|---|---:|---:|---:|",
+        "| proved | " + " | ".join(str(cnt[c]["PROVED"]) for c in rfcs) +
+        f" | {b['PROVED']} ({pct(b['PROVED'], nap)}) |",
+        "| implemented, not proved | " + " | ".join(str(cnt[c]["IMPLEMENTED, NOT PROVED"]) for c in rfcs) +
+        f" | {b['IMPLEMENTED, NOT PROVED']} ({pct(b['IMPLEMENTED, NOT PROVED'], nap)}) |",
+        "| not implemented (incl. partial) | " + " | ".join(str(cnt[c]["NOT IMPLEMENTED"]) for c in rfcs) +
+        f" | {ni} ({pct(ni, nap)}) |"]),
+}
+for path, text in blocks.items():
+    f = ROOT / path
+    s = f.read_text()
+    new, n = re.subn(r"(<!-- rfc-counts -->\n).*?(\n<!-- /rfc-counts -->)",
+                     lambda m: m.group(1) + text + m.group(2), s, flags=re.S)
+    if n != 1:
+        raise SystemExit(f"{path}: no <!-- rfc-counts --> block")
+    f.write_text(new)
+    print("updated", path)
