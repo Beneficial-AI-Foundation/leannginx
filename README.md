@@ -60,9 +60,15 @@ rather than implemented).
 | R49 | All three HTTP-date formats are read (RFC 850 years 1970–2069); entity-tag lists split only at commas outside tags |
 | R50 | Ranges as RFC 9110 §14 and nginx read them: unit in any case, spaces allowed, invalid sets 416, several ranges as `multipart/byteranges` with CRLF-only delimiters, a boundary that occurs in no part, `Content-Range` per part and none in the head |
 | R51 | Where nginx is as correct, the same answer: fragments dropped, nginx's reason phrases and pages (302 "Moved Temporarily", 401 page title, no page for 418), 412/416 pages, `return` text typed by the URI's extension, `ETag` on `error_page` files |
-| R52 | Named locations are refused by `-t` (nested locations and regex server names too, pinned by smoke checks) |
+| R52 | Named locations are refused by `-t` |
 | R53 | `proxy_pass` with a URI part: the upstream path starts with the URI part and has no `.`/`..` segment, as sent or decoded (off-by-slash `GET /public../admin` is 400) |
 | R54 | `nginx -t` warns about every accepted directive without effect, including the unenforced limits and TLS knobs; only process-model and buffer knobs are silent |
+| R55 | `limit_req` (leaky bucket, `$binary_remote_addr`, `rate` in r/s or r/m, `burst`, `nodelay`/`delay`, `limit_req_status`): over every sequence of limiter calls, a client gets at most `rate · window + burst + 1` requests through in any window; nginx's level and delay arithmetic |
+| R56 | `limit_conn` (`limit_conn_status`): the count a zone keeps for a client is exactly its requests in progress, never above the configured number |
+| R57 | Limits are decided before `allow`/`deny` and `auth_basic`, once per request (the shell asks the limiter at most twice); every zone keeps a fixed number of lists of at most 8 entries, sized by `limit_*_zone`'s size |
+| R58 | `index /abs.html` (last name only) is an internal redirect with the query, so the target location's `allow`/`deny`, `auth_basic` and confinement apply |
+| R59 | Nested locations, regex server names and `error_page … =code` are refused by `-t` in every configuration (proved, not only tested) |
+| R60 | A password check costs the same SHA-256 compressions, entries visited and compared bytes for every user name and every password up to 64 bytes (then by length only); the hash comparison has no early exit |
 
 Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
 CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors
@@ -449,8 +455,8 @@ took 15.6 ms for a real user and 0.3 ms for an unknown one; a client that stoppe
 its connection forever. Fixed: the raw path (`route_proxy_target`) and the send timeout; the
 timing gap only in part then (a real user still made two hashing runs and an unknown one a single
 run: 92.3 ms against 87.8 ms with a 511-byte password, found by the third review); every check
-now makes one run (`authRun_rounds`, R16). Not fixed: each attempt costs that CPU time and nothing
-limits the attempts (`limit_req` is not implemented). A third review also found `proxy_pass` with
+now makes one run (R16), and its work is padded to a fixed count (R60). Each attempt still costs
+that CPU time; `limit_req` (R55) can now limit the attempts. A third review also found `proxy_pass` with
 a URI part walkable out of its prefix (`GET /public../admin`), fixed by R53.
 Pipelining (100,000 requests in one connection) costs the same per request; 200,000
 ChangeCipherSpec records after a handshake and the mutated requests changed nothing.
@@ -499,10 +505,15 @@ Where the time goes, and what was done about it:
 - HTTPS: no HelloRetryRequest (clients that send neither an X25519 nor a P-256 key share fail),
   no AES-GCM, no session resumption, no HTTP/2. Bulk TLS throughput is low (see above).
 - Regex captures (`$1`…`$9`, refused by `-t`), so `alias` inside a regex location is rejected;
-  absolute `index` files (`index /index.html`, refused by `-t`); named locations
-  (`@name`, refused by `-t`, R52), nested locations and regex server names (refused by `-t`),
-  `error_page … =code`, `rewrite`, `if`, `map`, `upstream` blocks, `limit_req`/`limit_conn`
-  (refused by `-t`), `expires`, custom `log_format`.
+  named locations (`@name`, refused by `-t`, R52), nested locations, regex server names and
+  `error_page … =code` (refused by `-t` in every configuration, R59), `rewrite`, `if`, `map`,
+  `upstream` blocks, `expires`, custom `log_format`. An absolute `index` name must be the last
+  of its directive (nginx only warns).
+- `limit_req`/`limit_conn` (R55–R57): keyed on `$binary_remote_addr` only; zones need
+  `worker_processes 1` (state lives in one process, no shared memory); no `limit_req_dry_run`,
+  `limit_*_log_level` or `limit_rate`. A zone's list that is full and holds no state that could be
+  dropped refuses a new client (nginx evicts the least recently used state); the limiter's
+  clock, the delay's sleep and freeing a request's places are done by the shell.
 - Limits leannginx does not take from the configuration (`keepalive_requests`,
   `client_header_timeout`, body, send and proxy timeouts) and the TLS knobs (`ssl_protocols`,
   `ssl_ciphers`, …) are accepted with a `-t` warning and have no effect (R54): its built-in 60 s
@@ -539,9 +550,10 @@ Where the time goes, and what was done about it:
   longer than the file (nginx's limit) and 1 MiB (else the whole file, which RFC 9110 allows);
   the boundary is nginx's counter, skipping a value that occurs in a part. An invalid range set
   is 416 as in nginx; a range on an empty file is 416 (nginx answers 200).
-- `auth_basic` makes one SHA-256-crypt run for every user name, padded to the file's largest
-  `rounds` (R16), but there is no rate limit on attempts (`limit_req` is refused by `-t`): each
-  attempt with a long password costs tens of milliseconds of CPU.
+- `auth_basic` makes one SHA-256-crypt run for every user name, padded to a fixed work count
+  (R16, R60); each attempt with a long password costs tens of milliseconds of CPU unless
+  `limit_req` limits the attempts. The cost model counts operations; their time on the machine
+  is not proved.
 - Symlinks are followed, as in nginx's default (`disable_symlinks off`).
 - `auth_basic` accepts SHA-256-crypt (`$5$`) hashes only, and passwords of up to 511 bytes (the
   limit of libxcrypt's `crypt`); longer ones get 401.

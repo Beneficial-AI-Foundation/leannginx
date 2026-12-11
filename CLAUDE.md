@@ -36,6 +36,8 @@
   shell's inputs, R42), `SpecVhost.lean` (local address, nginx's server order, `Location`,
   `parseVersion`), `SpecFeat.lean` (ranges and multipart answers, the HTTP/1.1 upstream and re-chunked relay,
   dates and tag lists, nginx compatibility, `proxy_pass` URI confinement, `-t` warnings, R48–R54),
+  `SpecFeat2.lean` (`limit_req`/`limit_conn`, the order of the checks, zone memory, refusals by
+  `-t`, the cost of `auth_basic`, R55–R60; supporting `Proofs/Limit.lean`, `Proofs/AuthCost.lean`),
   `SpecRouting.lean` (location choice equal to nginx's documented algorithm,
   regex locations over protected prefixes, user-file order, finite regex states; supporting
   `Proofs/RegexStates.lean`). A new spec file must be added to `SPEC_MODULES` in `scripts/gen_audit.py`
@@ -74,6 +76,10 @@
   once a second (`cancelRecv`). Do not go back to a timer per read or to `Selectable.one`: all
   socket I/O goes through one libuv loop, and every extra loop operation per request costs
   throughput (Selectable: ~4x, timer per read: ~25%, measured).
+- `limit_req`/`limit_conn`: routing stops with `Final.limit` when a hop's limits are undecided
+  (`gateAt`); `Main.serveGated` asks `limitDecide` (pure, R55–R57) under the limiter mutex, sleeps
+  the delay, reruns with the answer (`Gates.after`) and frees the places in `finally`. Keep every
+  limit decision in `limitDecide`.
 - Small files and their gzip encodings are cached in `Env.fileCache`, keyed by path and checked
   against the size and mtime of the router's `stat`; files changed in the last 2 s are not cached.
 - Optimising LeanTLS crypto: keep the simple function as the spec, add a fast one, prove them
@@ -82,8 +88,8 @@
   the new binary (exit 137, stale code signature).
 
 ## Specs, not tests
-- `LeanNginx/Requirements.lean` is the contract: 49 requirements (R1–R42 and R48–R54, R40 as
-  R40a–R40d and R42 as R42a–R42d: 55 theorems; keep the numbers
+- `LeanNginx/Requirements.lean` is the contract: 55 requirements (R1–R42 and R48–R60, R40 as
+  R40a–R40d and R42 as R42a–R42d: 61 theorems; keep the numbers
   stable, strengthen in place, add new ones at the end), each a plain sentence with its source
   (RFC section, nginx docs, CWE) and a Lean statement written out in full (no `Spec.` names in it;
   terms go in the module doc's vocabulary), proved by citing theorems of the `Spec*.lean` files.
@@ -93,7 +99,7 @@
 - No runtime unit tests. The `Spec*.lean` files are the test suite; sections name the nginx
   feature and the nginx-tests script it corresponds to.
 - New or changed behaviour gets a spec (docstring saying what it guarantees). Then run
-  `./audit.sh`: it regenerates `LeanNginx/Audit.lean` (requirements and specs; 790 theorems as of
+  `./audit.sh`: it regenerates `LeanNginx/Audit.lean` (requirements and specs; 823 theorems as of
   2026-12-11) and fails on any axiom other than `propext`, `Classical.choice`, `Quot.sound`.
 - `docs/function-audit.md` records the per-function coverage audit (HAS / TRANSITIVE / WORTH /
   SKIP); update its tables when a function gains or loses a spec.
@@ -117,4 +123,4 @@
 - The audit allows lean-zip's `bv_decide` axioms only for `gzip_roundtrip` (`BV_DECIDE_OK` in
   `scripts/gen_audit.py`).
 - `Except` gets `DecidableEq` via `deriving instance` at the top of `Spec.lean`.
-- `scripts/smoke.sh` has 252 checks; behaviour fixes get a live check or a `-t` refusal check.
+- `scripts/smoke.sh` has 263 checks; behaviour fixes get a live check or a `-t` refusal check.
