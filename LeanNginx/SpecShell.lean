@@ -1,0 +1,520 @@
+import LeanNginx.ShellModel
+import LeanNginx.SpecConn
+/-!
+# What every connection does: the shell's loops, run over the model
+
+`LeanNginx/Shell.lean` is the code `lnginx` runs for each connection (`Main.serveConn` calls
+`Shell.serveConn` with the real effects). Here the same functions run over the pure model of
+`ShellModel.lean`, and the theorems hold for every world: whatever the client and the upstream
+send and when, whatever the file system holds, whatever the clocks say, whichever writes fail.
+
+Part 1 states what each function appends to the trace (`Sat`); part 2 puts them together into
+what a whole connection looks like on the wire (`ConnTrace`, R43–R46 in `Requirements.lean`).
+-/
+
+set_option linter.unusedSimpArgs false
+set_option linter.unusedVariables false
+
+namespace LeanNginx.Spec
+open LeanNginx LeanNginx.Shell LeanNginx.Model LeanNginx.Proofs
+
+variable (S : Snap)
+
+/-! ## 0. Vocabulary of traces -/
+
+/-- The data bytes read on `ch` in `es`, in order. -/
+def rxData (ch : Chan) : List Ev → Bytes
+  | [] => []
+  | .recv c (.data d) :: es => (if c = ch then d.data.toList else []) ++ rxData ch es
+  | _ :: es => rxData ch es
+
+/-- The bytes written on `ch` in `es`, in order. -/
+def txData (ch : Chan) : List Ev → Bytes
+  | [] => []
+  | .send c b :: es => (if c = ch then b.data.toList else []) ++ txData ch es
+  | _ :: es => txData ch es
+
+/-- The data pieces read on `ch` in `es`, as the reads returned them. -/
+def rxPieces (ch : Chan) : List Ev → List ByteArray
+  | [] => []
+  | .recv c (.data d) :: es => (if c = ch then [d] else []) ++ rxPieces ch es
+  | _ :: es => rxPieces ch es
+
+/-- `es` are reads on `ch` only. -/
+def Reads (ch : Chan) (es : List Ev) : Prop := ∀ e ∈ es, ∃ r, e = .recv ch r
+
+/-- `es` are data reads on `ch` only. -/
+def DataReads (ch : Chan) (es : List Ev) : Prop := ∀ e ∈ es, ∃ d, e = .recv ch (.data d)
+
+theorem rxData_append (ch : Chan) (a b : List Ev) : rxData ch (a ++ b) = rxData ch a ++ rxData ch b := by
+  induction a with
+  | nil => rfl
+  | cons e es ih =>
+    cases e with
+    | recv c r => cases r <;> simp [rxData, ih]
+    | _ => simp [rxData, ih]
+
+theorem txData_append (ch : Chan) (a b : List Ev) : txData ch (a ++ b) = txData ch a ++ txData ch b := by
+  induction a with
+  | nil => rfl
+  | cons e es ih => cases e <;> simp [txData, ih]
+
+theorem rxPieces_append (ch : Chan) (a b : List Ev) :
+    rxPieces ch (a ++ b) = rxPieces ch a ++ rxPieces ch b := by
+  induction a with
+  | nil => rfl
+  | cons e es ih =>
+    cases e with
+    | recv c r => cases r <;> simp [rxPieces, ih]
+    | _ => simp [rxPieces, ih]
+
+theorem reads_append {ch : Chan} {a b : List Ev} : Reads ch (a ++ b) ↔ Reads ch a ∧ Reads ch b := by
+  simp only [Reads, List.mem_append]
+  exact ⟨fun h => ⟨fun e he => h e (.inl he), fun e he => h e (.inr he)⟩,
+    fun h e he => he.elim (h.1 e) (h.2 e)⟩
+
+theorem dataReads_append {ch : Chan} {a b : List Ev} :
+    DataReads ch (a ++ b) ↔ DataReads ch a ∧ DataReads ch b := by
+  simp only [DataReads, List.mem_append]
+  exact ⟨fun h => ⟨fun e he => h e (.inl he), fun e he => h e (.inr he)⟩,
+    fun h e he => he.elim (h.1 e) (h.2 e)⟩
+
+theorem reads_nil (ch : Chan) : Reads ch [] := fun _ h => absurd h (List.not_mem_nil)
+
+theorem dataReads_nil (ch : Chan) : DataReads ch [] := fun _ h => absurd h (List.not_mem_nil)
+
+theorem reads_one (ch : Chan) (r : Rx) : Reads ch [.recv ch r] := by
+  intro e he; simp at he; exact ⟨r, he⟩
+
+theorem dataReads_reads {ch : Chan} {es : List Ev} (h : DataReads ch es) : Reads ch es := by
+  intro e he; obtain ⟨d, rfl⟩ := h e he; exact ⟨_, rfl⟩
+
+theorem txData_reads {ch c : Chan} {es : List Ev} (h : Reads c es) : txData ch es = [] := by
+  induction es with
+  | nil => rfl
+  | cons e es ih =>
+    obtain ⟨r, rfl⟩ := h e (by simp)
+    simp only [txData]
+    exact ih (fun e' he' => h e' (by simp [he']))
+
+theorem rxData_dataReads_pieces {ch : Chan} {es : List Ev} (h : DataReads ch es) :
+    rxData ch es = (rxPieces ch es).flatMap (·.data.toList) := by
+  induction es with
+  | nil => rfl
+  | cons e es ih =>
+    obtain ⟨d, rfl⟩ := h e (by simp)
+    simp [rxData, rxPieces, ih (fun e' he' => h e' (by simp [he']))]
+
+/-! ## 1. The model's effects -/
+
+theorem sat_recv (ch : Chan) (sc : Bytes) (sni : Option Bytes) (ms : Nat) :
+    Sat ((mLink ch sc sni).recv ms) (fun r es => ∃ x, es = [.recv ch x] ∧ r = x.result) := by
+  apply Sat.mk
+  intro w hw
+  cases ch <;>
+    exact ⟨hw, [_], rfl, _, rfl, rfl⟩
+
+theorem sat_send (ch : Chan) (sc : Bytes) (sni : Option Bytes) (b : ByteArray) :
+    Sat ((mLink ch sc sni).send b) (fun _ es => es = [.send ch b]) := by
+  apply Sat.mk
+  intro w hw
+  exact ⟨hw, [_], rfl, rfl⟩
+
+theorem sat_close (ch : Chan) (sc : Bytes) (sni : Option Bytes) :
+    Sat ((mLink ch sc sni).close) (fun r es => es = [.close ch] ∧ r = .ok ()) := by
+  apply Sat.mk
+  intro w hw
+  exact ⟨hw, [_], rfl, rfl, rfl⟩
+
+theorem sat_limit (ch : Chan) (sc : Bytes) (sni : Option Bytes) (n : Nat) :
+    Sat ((mLink ch sc sni).limit n) (fun r es => es = [] ∧ r = .ok ()) :=
+  Sat.pure ⟨rfl, rfl⟩
+
+theorem sat_monoMs : Sat (mops S).monoMs (fun r es => es = [] ∧ ∃ t, r = .ok t) := by
+  intro w hw
+  exact ⟨hw, [], (List.append_nil _).symm, rfl, _, rfl⟩
+
+theorem sat_nowSecs : Sat (mops S).nowSecs (fun r es => es = [] ∧ ∃ t, r = .ok t) := by
+  intro w hw
+  exact ⟨hw, [], (List.append_nil _).symm, rfl, _, rfl⟩
+
+theorem sat_warn (s : String) : Sat ((mops S).warn s) (fun r es => es = [] ∧ r = .ok ()) :=
+  Sat.pure ⟨rfl, rfl⟩
+
+theorem sat_logLine (l : Bytes) : Sat ((mops S).logLine l) (fun r es => es = [] ∧ r = .ok ()) :=
+  Sat.pure ⟨rfl, rfl⟩
+
+theorem sat_stat (p : Bytes) : Sat ((mops S).stat p) (fun r es => es = [] ∧ ∃ k, r = .ok k) := by
+  intro w hw
+  exact ⟨hw, [], (List.append_nil _).symm, rfl, _, rfl⟩
+
+theorem sat_listDir (p : Bytes) : Sat ((mops S).listDir p) (fun _ es => es = []) := by
+  intro w hw
+  show Inv (mList S p w).2 ∧ ∃ es, (mList S p w).2.tr = w.tr ++ es ∧ es = []
+  unfold mList
+  simp only [mk, ExceptT.mk]
+  split <;> exact ⟨hw, [], (List.append_nil _).symm, rfl⟩
+
+theorem sat_whole (p : String) : Sat (mWhole S p) (fun _ es => es = []) := by
+  intro w hw
+  show Inv (mWhole S p w).2 ∧ ∃ es, (mWhole S p w).2.tr = w.tr ++ es ∧ es = []
+  unfold mWhole
+  simp only [mk, ExceptT.mk]
+  split <;> exact ⟨hw, [], (List.append_nil _).symm, rfl⟩
+
+/-- Closing ignores errors and appends exactly the close. -/
+theorem sat_closeConn (ch : Chan) (sc : Bytes) (sni : Option Bytes) :
+    Sat (closeConn (mLink ch sc sni)) (fun r es => es = [.close ch] ∧ r = .ok ()) := by
+  unfold closeConn
+  exact Sat.tryCatch (sat_close ch sc sni) (fun a es h => h)
+    (fun e es h => by cases h.2)
+
+theorem sat_sendB (ch : Chan) (sc : Bytes) (sni : Option Bytes) (b : Bytes) :
+    Sat (sendB (mLink ch sc sni) b) (fun _ es => es = [.send ch (bytesOf b)]) :=
+  sat_send ch sc sni _
+
+theorem ba_eq_of_toList {a b : ByteArray} (h : a.data.toList = b.data.toList) : a = b := by
+  cases a with
+  | mk a => cases b with
+    | mk b => congr 1; exact Array.ext' h
+
+theorem reads_cons {ch : Chan} {e : Ev} {es : List Ev} :
+    Reads ch (e :: es) ↔ (∃ r, e = .recv ch r) ∧ Reads ch es := by
+  simp only [Reads, List.mem_cons]
+  exact ⟨fun h => ⟨h e (.inl rfl), fun e' he => h e' (.inr he)⟩,
+    fun h e' he => he.elim (fun h' => h' ▸ h.1) (h.2 e')⟩
+
+theorem dataReads_cons {ch : Chan} {e : Ev} {es : List Ev} :
+    DataReads ch (e :: es) ↔ (∃ d, e = .recv ch (.data d)) ∧ DataReads ch es := by
+  simp only [DataReads, List.mem_cons]
+  exact ⟨fun h => ⟨h e (.inl rfl), fun e' he => h e' (.inr he)⟩,
+    fun h e' he => he.elim (fun h' => h' ▸ h.1) (h.2 e')⟩
+
+/-! ## 2. Reading requests -/
+
+/-- `readStep` only reads, and stops on the first buffer `connStep` does not say `readHead` for:
+the buffer it returns is the one it started with followed by the data it read, every shorter one
+(before each of its reads) was still `readHead`, and the step is `connStep`'s from position 0. -/
+theorem sat_readStep (ch : Chan) (sc : Bytes) (sni : Option Bytes) (deadline mb : Nat) :
+    ∀ fuel buf scan, NoEndBefore buf scan →
+      Sat (readStep (mops S) (mLink ch sc sni) deadline mb fuel buf scan)
+        (fun r es => Reads ch es ∧ ∀ v, r = .ok v → ∀ buf' s, v = some (buf', s) →
+          buf'.data.toList = buf.data.toList ++ rxData ch es ∧ DataReads ch es ∧
+          s = connStep buf' 0 mb ∧ (∀ k, s ≠ .readHead k) ∧
+          ∀ j, j < es.length → ∀ b : ByteArray,
+            b.data.toList = buf.data.toList ++ rxData ch (es.take j) →
+            ∃ k, connStep b 0 mb = .readHead k) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro buf scan hk
+    unfold readStep
+    split
+    · exact Sat.pure ⟨reads_nil ch, fun v hv buf' s hs => by cases hv; cases hs⟩
+    · rename_i s hs
+      refine Sat.pure ⟨reads_nil ch, fun v hv buf' s' hs' => ?_⟩
+      cases hv; cases hs'
+      refine ⟨by simp [rxData], dataReads_nil ch, connStep_incremental _ _ _ hk, ?_,
+        fun j hj => by simp at hj⟩
+      intro k hk'; exact hs k hk'
+  | succ n ih =>
+    intro buf scan hk
+    unfold readStep
+    split
+    · rename_i k hrh
+      refine Sat.bind (sat_monoMs S) (fun now es1 h1 => ?_)
+        (fun e es1 h1 => by obtain ⟨_, t, ht⟩ := h1; cases ht)
+      obtain ⟨rfl, t, ht⟩ := h1
+      cases ht
+      split
+      · exact Sat.pure ⟨reads_nil ch, fun v hv buf' s hs => by cases hv; cases hs⟩
+      · refine Sat.bind (sat_recv ch sc sni _) (fun x es2 h2 => ?_) (fun e es2 h2 => ?_)
+        · obtain ⟨rx, rfl, hrx⟩ := h2
+          split
+          · rename_i d
+            have hk' := frame_needHead_append buf d scan mb k hk
+              (connStep_readHead_inv buf scan mb k hrh).1
+            refine Sat.mono (ih (buf ++ d) k hk') (fun r es3 h3 => ?_)
+            obtain ⟨hr3, hv3⟩ := h3
+            have hrxd : rx = .data d := by
+              cases rx <;> simp_all [Rx.result]
+            subst hrxd
+            simp only [List.nil_append, List.singleton_append]
+            refine ⟨reads_cons.mpr ⟨⟨_, rfl⟩, hr3⟩, fun v hv buf' s hs => ?_⟩
+            obtain ⟨hb, hdr, hs0, hnr, hpre⟩ := hv3 v hv buf' s hs
+            refine ⟨?_, dataReads_cons.mpr ⟨⟨d, rfl⟩, hdr⟩, hs0, hnr, ?_⟩
+            · simp [hb, rxData, ba_append_toList]
+            · intro j hj b hb'
+              cases j with
+              | zero =>
+                refine ⟨k, ?_⟩
+                have : b = buf := ba_eq_of_toList (by simpa [rxData] using hb')
+                rw [this, ← connStep_incremental buf scan mb hk, hrh]
+              | succ j =>
+                refine hpre j (by simp at hj; omega) b ?_
+                rw [hb']
+                simp [rxData, ba_append_toList]
+          · exact Sat.pure ⟨by simpa using reads_one ch rx,
+              fun v hv buf' s hs => by cases hv; cases hs⟩
+        · obtain ⟨rx, rfl, _⟩ := h2
+          exact ⟨by simpa using reads_one ch rx, fun v hv => by cases hv⟩
+    · rename_i hs
+      refine Sat.pure ⟨reads_nil ch, fun v hv buf' s' hs' => ?_⟩
+      cases hv; cases hs'
+      refine ⟨by simp [rxData], dataReads_nil ch, connStep_incremental _ _ _ hk, ?_,
+        fun j hj => by simp at hj⟩
+      intro k hk'; exact hs k hk'
+
+/-- `readBody` only reads; when it returns a buffer, that is the one it started with followed by
+the data it read, and it holds at least `need` bytes. -/
+theorem sat_readBody (ch : Chan) (sc : Bytes) (sni : Option Bytes) (need ms : Nat) :
+    ∀ fuel buf, Sat (readBody (mLink ch sc sni) need ms fuel buf)
+      (fun r es => Reads ch es ∧ ∀ all, r = .ok (some all) →
+        all.data.toList = buf.data.toList ++ rxData ch es ∧ DataReads ch es ∧ need ≤ all.size) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro buf
+    unfold readBody
+    split
+    · exact Sat.pure ⟨reads_nil ch, fun all h => by
+        cases h; exact ⟨by simp [rxData], dataReads_nil ch, by omega⟩⟩
+    · exact Sat.pure ⟨reads_nil ch, fun all h => by cases h⟩
+  | succ n ih =>
+    intro buf
+    unfold readBody
+    split
+    · exact Sat.pure ⟨reads_nil ch, fun all h => by
+        cases h; exact ⟨by simp [rxData], dataReads_nil ch, by omega⟩⟩
+    · refine Sat.bind (sat_recv ch sc sni ms) (fun x es1 h1 => ?_) (fun e es1 h1 => ?_)
+      · obtain ⟨rx, rfl, hrx⟩ := h1
+        split
+        · rename_i d
+          have hrxd : rx = .data d := by cases rx <;> simp_all [Rx.result]
+          subst hrxd
+          refine Sat.mono (ih (buf ++ d)) (fun r es2 h2 => ?_)
+          obtain ⟨hr2, hv2⟩ := h2
+          simp only [List.singleton_append]
+          refine ⟨reads_cons.mpr ⟨⟨_, rfl⟩, hr2⟩, fun all hall => ?_⟩
+          obtain ⟨hb, hd, hn⟩ := hv2 all hall
+          exact ⟨by simp [hb, rxData, ba_append_toList], dataReads_cons.mpr ⟨⟨d, rfl⟩, hd⟩, hn⟩
+        · exact Sat.pure ⟨by simpa using reads_one ch rx, fun all h => by cases h⟩
+      · obtain ⟨rx, rfl, _⟩ := h1
+        exact ⟨reads_one ch rx, fun all h => by cases h⟩
+
+/-- `bytesOf` keeps the bytes. -/
+theorem bytesOf_toList (b : Bytes) : (bytesOf b).data.toList = b := by
+  simp [bytesOf]
+
+/-- `100 Continue` as written. -/
+def continueEv (ch : Chan) : Ev := .send ch (bytesOf continueWire)
+
+/-- `readChunked`: `100 Continue` at most once, first, and only when asked; then only reads.
+When it hands over a body, every read returned data, and the decoder run over the first piece
+followed by the data read ends the body `used` bytes in: the decoded bytes are the body, and what
+follows is `rest`. -/
+theorem sat_readChunked (ch : Chan) (sc : Bytes) (sni : Option Bytes) (limit : Nat) :
+    ∀ fuel wants st total acc piece,
+      Sat (readChunked (mLink ch sc sni) limit fuel wants st total acc piece)
+        (fun r es => ∃ C R, es = C ++ R ∧ (C = [] ∨ (wants = true ∧ C = [continueEv ch])) ∧
+          Reads ch R ∧ ∀ body rest, r = .ok (.ok body rest) →
+            DataReads ch R ∧ ∃ used out,
+              chunkFeed limit st total (piece.data.toList ++ rxData ch R) = (.done used, out) ∧
+              (piece.data.toList ++ rxData ch R).drop used = rest.data.toList ∧
+              body.data.toList = acc.data.toList ++ out) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro wants st total acc piece
+    unfold readChunked
+    dsimp only
+    generalize hcn : chunkNext limit st total piece = r
+    obtain ⟨v, out⟩ := r
+    cases v with
+    | done rest =>
+      refine Sat.pure ⟨[], [], rfl, .inl rfl, reads_nil ch, fun body rest' h => ?_⟩
+      cases h
+      obtain ⟨used, hf, hr⟩ := (chunkNext_spec limit st total piece).1 _ _ hcn
+      refine ⟨dataReads_nil ch, used, out, by simpa [rxData] using hf, by simpa [rxData] using hr.symm, ?_⟩
+      split <;> simp_all [ba_append_toList, bytesOf_toList]
+    | refuse code => exact Sat.pure ⟨[], [], rfl, .inl rfl, reads_nil ch, fun _ _ h => by cases h⟩
+    | more st' t' => exact Sat.pure ⟨[], [], rfl, .inl rfl, reads_nil ch, fun _ _ h => by cases h⟩
+  | succ n ih =>
+    intro wants st total acc piece
+    unfold readChunked
+    dsimp only
+    generalize hcn : chunkNext limit st total piece = r
+    obtain ⟨v, out⟩ := r
+    cases v with
+    | done rest =>
+      refine Sat.pure ⟨[], [], rfl, .inl rfl, reads_nil ch, fun body rest' h => ?_⟩
+      cases h
+      obtain ⟨used, hf, hr⟩ := (chunkNext_spec limit st total piece).1 _ _ hcn
+      refine ⟨dataReads_nil ch, used, out, by simpa [rxData] using hf, by simpa [rxData] using hr.symm, ?_⟩
+      split <;> simp_all [ba_append_toList, bytesOf_toList]
+    | refuse code => exact Sat.pure ⟨[], [], rfl, .inl rfl, reads_nil ch, fun _ _ h => by cases h⟩
+    | more st' t' =>
+      dsimp only
+      have hm := (chunkNext_spec limit st total piece).2.1 _ _ _ hcn
+      have hrest : ∀ C : List Ev, (C = [] ∨ (wants = true ∧ C = [continueEv ch])) →
+          Sat ((mLink ch sc sni).recv clientBodyTimeoutMs >>= fun x => (match x with | some (some d) => readChunked (mLink ch sc sni) limit n false st' t' (if out.isEmpty then acc else acc ++ bytesOf out) d | _ => pure ChunkedRead.gone))
+            (fun r es => ∃ C' R, C ++ es = C' ++ R ∧ (C' = [] ∨ (wants = true ∧ C' = [continueEv ch])) ∧
+              Reads ch R ∧ ∀ body rest, r = .ok (.ok body rest) →
+                DataReads ch R ∧ ∃ used out,
+                  chunkFeed limit st total (piece.data.toList ++ rxData ch R) = (.done used, out) ∧
+                  (piece.data.toList ++ rxData ch R).drop used = rest.data.toList ∧
+                  body.data.toList = acc.data.toList ++ out) := by
+        intro C hC
+        refine Sat.bind (sat_recv ch sc sni _) (fun x es1 h1 => ?_) (fun e es1 h1 => ?_)
+        · obtain ⟨rx, rfl, hrx⟩ := h1
+          split
+          · rename_i d
+            have hrxd : rx = .data d := by cases rx <;> simp_all [Rx.result]
+            subst hrxd
+            refine Sat.mono (ih false st' t' _ d) (fun r es2 h2 => ?_)
+            obtain ⟨C2, R2, rfl, hC2, hR2, hv2⟩ := h2
+            have hC2e : C2 = [] := by rcases hC2 with h | ⟨h, _⟩; exact h; cases h
+            subst hC2e
+            refine ⟨C, .recv ch (.data d) :: R2, by simp, hC, reads_cons.mpr ⟨⟨_, rfl⟩, hR2⟩,
+              fun body rest hr => ?_⟩
+            obtain ⟨hd2, used, out2, hf2, hdrop, hbody⟩ := hv2 body rest hr
+            refine ⟨dataReads_cons.mpr ⟨⟨d, rfl⟩, hd2⟩, piece.data.toList.length + used, out ++ out2, ?_, ?_, ?_⟩
+            · have happ := chunkFeed_append limit st total piece.data.toList
+                (d.data.toList ++ rxData ch R2) st' t' out hm
+              rw [hf2] at happ
+              simpa [rxData, BodyStep.after] using happ
+            · simp only [rxData, if_pos rfl] at hdrop ⊢
+              rw [List.drop_append]
+              have h1 : List.drop (piece.data.toList.length + used) piece.data.toList = [] :=
+                List.drop_eq_nil_of_le (by omega)
+              rw [h1, List.nil_append, Nat.add_sub_cancel_left]
+              exact hdrop
+            · rw [hbody]
+              split <;> simp_all [ba_append_toList, bytesOf_toList]
+          · exact Sat.pure ⟨C, [.recv ch rx], by simp, hC, reads_one ch rx, fun _ _ h => by cases h⟩
+        · obtain ⟨rx, rfl, _⟩ := h1
+          exact ⟨C, [.recv ch rx], rfl, hC, reads_one ch rx, fun _ _ h => by cases h⟩
+      split
+      · rename_i hw
+        refine Sat.bind (sat_sendB ch sc sni continueWire) (fun _ es1 h1 => ?_)
+          (fun e es1 h1 => ⟨es1, [], by simp, .inr ⟨hw, by rw [h1]; rfl⟩, reads_nil ch,
+            fun _ _ h => by cases h⟩)
+        subst h1
+        exact hrest [continueEv ch] (.inr ⟨hw, rfl⟩)
+      · exact Sat.mono (hrest [] (.inl rfl)) (fun r es h => by simpa using h)
+
+/-! ## 3. Answers -/
+
+/-- The `Date` value is the `httpDate` of the second asked for (the cache holds the `httpDate` of
+its second). -/
+theorem sat_dateFor (now : Int) :
+    Sat (dateFor (mops S) now) (fun r es => es = [] ∧ r = .ok (httpDate now)) := by
+  intro w hw
+  unfold dateFor
+  rw [run_bind]
+  show _ ∧ _
+  by_cases h : w.dc.1 = now
+  · have : (run ((mops S).dateCache) w) = (.ok w.dc, w) := rfl
+    rw [this]
+    simp only
+    rw [if_pos (by simp [h])]
+    refine ⟨hw, [], (List.append_nil _).symm, rfl, ?_⟩
+    show Except.ok w.dc.2 = _
+    rw [hw, h]
+  · have : (run ((mops S).dateCache) w) = (.ok w.dc, w) := rfl
+    rw [this]
+    simp only
+    rw [if_neg (by simp [h])]
+    exact ⟨rfl, [], (List.append_nil _).symm, rfl, rfl⟩
+
+theorem sat_baseHeadersNow (cx : Shell.Ctx) :
+    Sat (baseHeadersNow (mops S) cx) (fun r es => es = [] ∧ ∃ t, r = .ok (baseHeaders cx.http.serverTokens (httpDate t))) := by
+  unfold baseHeadersNow baseHeadersAt
+  refine Sat.bind (sat_nowSecs S) (fun now es1 h1 => ?_) (fun e es1 h1 => by obtain ⟨_, t, ht⟩ := h1; cases ht)
+  obtain ⟨rfl, t, ht⟩ := h1
+  cases ht
+  refine Sat.bind (sat_dateFor S now) (fun d es2 h2 => ?_) (fun e es2 h2 => by cases h2.2)
+  obtain ⟨rfl, hd⟩ := h2
+  cases hd
+  exact Sat.pure ⟨rfl, now, rfl⟩
+
+theorem sat_baseHeadersAt (cx : Shell.Ctx) (now : Int) :
+    Sat (baseHeadersAt (mops S) cx now) (fun r es => es = [] ∧ r = .ok (baseHeaders cx.http.serverTokens (httpDate now))) := by
+  unfold baseHeadersAt
+  refine Sat.bind (sat_dateFor S now) (fun d es2 h2 => ?_) (fun e es2 h2 => by cases h2.2)
+  obtain ⟨rfl, hd⟩ := h2
+  cases hd
+  exact Sat.pure ⟨rfl, rfl⟩
+
+/-- A final response head as the server writes it: it carries `Date` (the IMF-fixdate of a
+second of the server's clock) and the server's `Connection` field, which says `keep-alive` only
+when keep-alive is on and the request allows it (`canKeep`). -/
+structure HeadOk (canKeep : Bool) (fs : List (Bytes × Bytes)) (hk : Bool) : Prop where
+  date : ∃ t, (b!"Date", httpDate t) ∈ fs
+  server : ∃ v, (b!"Server", v) ∈ fs
+  conn : connHeader hk ∈ fs
+  keep : hk = true → canKeep = true
+
+/-- Interim responses as written to a client speaking HTTP/1.`minor`: none, or 1xx heads, and only
+when the client is not HTTP/1.0. -/
+def Interims (minor : Nat) (b : Bytes) : Prop :=
+  b = [] ∨ (minor ≠ 0 ∧ ∃ l : List (Nat × List (Bytes × Bytes)),
+    b = l.flatMap (fun x => renderHead x.1 x.2) ∧ ∀ x ∈ l, 100 ≤ x.1 ∧ x.1 < 200)
+
+/-- The bytes of an in-memory answer are a head with the base fields and the post fields, then
+content. -/
+theorem simpleWire_shape (head : Bool) (code : Nat) (pre : List (Bytes × Bytes)) (ct body : Bytes)
+    (post : List (Bytes × Bytes)) :
+    ∃ fs b, simpleWire head code pre ct body post = renderHead code fs ++ b ∧
+      (∀ x ∈ pre, x ∈ fs) ∧ (∀ x ∈ post, x ∈ fs) := by
+  unfold simpleWire
+  split
+  · exact ⟨pre ++ post, [], by simp, fun x hx => List.mem_append.mpr (.inl hx),
+      fun x hx => List.mem_append.mpr (.inr hx)⟩
+  · split
+    · exact ⟨pre ++ [(b!"Content-Length", b!"0")] ++ post, [], by simp,
+        fun x hx => by simp [hx], fun x hx => by simp [hx]⟩
+    · exact ⟨_, _, rfl, fun x hx => by simp [hx], fun x hx => by simp [hx]⟩
+
+theorem baseHeaders_ok (tok : Bool) (t : Int) (fs : List (Bytes × Bytes))
+    (h : ∀ x ∈ baseHeaders tok (httpDate t), x ∈ fs) :
+    (∃ t, (b!"Date", httpDate t) ∈ fs) ∧ ∃ v, (b!"Server", v) ∈ fs :=
+  ⟨⟨t, h _ (by simp [baseHeaders])⟩, ⟨serverName tok, h _ (by simp [baseHeaders])⟩⟩
+
+/-- `sendSimple` writes one in-memory response: a head that is `HeadOk` with `Connection` saying
+`keep`, then content; it keeps the connection exactly when `keep`. -/
+theorem sat_sendSimple (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx) (head keep : Bool)
+    (code : Nat) (ct body : Bytes) (extra : List (Bytes × Bytes)) (canKeep : Bool)
+    (hk : keep = true → canKeep = true) :
+    Sat (sendSimple (mops S) cx (mLink ch sc sni) head keep code ct body extra)
+      (fun r es => es.length = 1 ∧ (∃ b, es = [.send ch b]) ∧
+        ∃ fs b, txData ch es = renderHead code fs ++ b ∧ HeadOk canKeep fs keep ∧
+          ∀ o, r = .ok o → o.keep = keep ∧ o.status = code) := by
+  unfold sendSimple
+  refine Sat.bind (sat_baseHeadersNow S cx) (fun base es1 h1 => ?_) (fun e es1 h1 => by obtain ⟨_, t, ht⟩ := h1; cases ht)
+  obtain ⟨rfl, t, ht⟩ := h1
+  cases ht
+  obtain ⟨fs, b, hw, hpre, hpost⟩ := simpleWire_shape head code
+    (baseHeaders cx.http.serverTokens (httpDate t)) ct body (extra ++ [connHeader keep])
+  refine Sat.bind (sat_sendB ch sc sni _) (fun _ es2 h2 => ?_) (fun e es2 h2 => ?_)
+  · subst h2
+    refine Sat.pure ⟨rfl, ⟨_, rfl⟩, fs, b, ?_, ?_, fun o ho => by cases ho; exact ⟨rfl, rfl⟩⟩
+    · simp [txData, bytesOf_toList, hw]
+    · obtain ⟨hd, hs⟩ := baseHeaders_ok _ t fs hpre
+      exact ⟨hd, hs, hpost _ (by simp), hk⟩
+  · subst h2
+    refine ⟨rfl, ⟨_, rfl⟩, fs, b, ?_, ?_, fun o ho => by cases ho⟩
+    · simp [txData, bytesOf_toList, hw]
+    · obtain ⟨hd, hs⟩ := baseHeaders_ok _ t fs hpre
+      exact ⟨hd, hs, hpost _ (by simp), hk⟩
+
+/-- nginx's error page: a `HeadOk` head with `Connection: close`, and the connection is closed. -/
+theorem sat_sendErrorPage (ch : Chan) (sc : Bytes) (sni : Option Bytes) (cx : Shell.Ctx) (head : Bool)
+    (code : Nat) (canKeep : Bool) :
+    Sat (sendErrorPage (mops S) cx (mLink ch sc sni) head code)
+      (fun r es => es.length = 1 ∧ (∃ b, es = [.send ch b]) ∧
+        ∃ fs b, txData ch es = renderHead code fs ++ b ∧ HeadOk canKeep fs false ∧
+          ∀ o, r = .ok o → o.keep = false ∧ o.status = code) :=
+  sat_sendSimple S ch sc sni cx head false code _ _ [] canKeep (fun h => by cases h)
+
+end LeanNginx.Spec
