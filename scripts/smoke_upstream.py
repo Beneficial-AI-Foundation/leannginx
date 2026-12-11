@@ -14,6 +14,13 @@ RAW = {
     "/dupcl": b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd",
     "/extra": b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcEXTRA",
     "/switch": b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: upgrade\r\n\r\n",
+    # a body shorter than its Content-Length, then the close
+    "/short": b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",
+    # a malformed chunked body (bare LF after the second size): relayed up to the error, then closed
+    "/badchunk": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n3\nabc\r\n0\r\n\r\n",
+    # a chunked body followed by a second response: nothing after the last chunk is relayed
+    "/chunktail": b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+                  b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nevil",
     # RFC 9112 §6.1: Transfer-Encoding in an HTTP/1.0 response is faulty framing (502)
     "/chunked10": b"HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
 }

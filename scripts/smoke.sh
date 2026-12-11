@@ -5,10 +5,11 @@
 set -u
 cd "$(dirname "$0")/.."
 BIN=${1:-.lake/build/bin/lnginx}
-PORT=18089
-UP=18090
-TLSPORT=18091
-LOOPPORT=18093
+# SMOKE_PORT moves all four ports (to run beside another smoke run)
+PORT=${SMOKE_PORT:-18089}
+UP=$((PORT + 1))
+TLSPORT=$((PORT + 2))
+LOOPPORT=$((PORT + 4))
 TMP=$(mktemp -d)
 trap 'kill $SRV $UPS 2>/dev/null; rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/up" && echo "from upstream" > "$TMP/up/u.txt"
@@ -168,7 +169,7 @@ T="https://localhost:$TLSPORT"
 check "https file"         "hello from leannginx" "$(curl -s --cacert "$TMP/ec.crt" $T/files/hello.txt)"
 check "https scheme"       "https" "$(curl -s --cacert "$TMP/ec.crt" $T/scheme)"
 check "https SNI + RSA"    "rsa" "$(curl -s --cacert "$TMP/rsa.crt" --resolve rsa.test:$TLSPORT:127.0.0.1 https://rsa.test:$TLSPORT/)"
-check "https TLS 1.3"      "TLSv1.3" "$(echo | openssl s_client -connect 127.0.0.1:$TLSPORT -servername localhost 2>/dev/null | awk '/^ *Protocol *:/{print $NF; exit}')"
+check "https TLS 1.3"      "TLSv1.3" "$(echo | openssl s_client -connect 127.0.0.1:$TLSPORT -servername localhost 2>/dev/null | awk '/^ *Protocol *:/{p=$NF} /^New, TLSv1\.[0-9],/{n=$2} END{sub(",","",n); print (p!="" ? p : n)}')"
 check "https P-256 share"  0 "$(echo | openssl s_client -connect 127.0.0.1:$TLSPORT -servername localhost -groups P-256 >/dev/null 2>&1; echo $?)"
 check "https rejects 1.2"  1 "$(echo | openssl s_client -connect 127.0.0.1:$TLSPORT -tls1_2 2>&1 | grep -c 'alert protocol version')"
 check "https binary"       ok "$(curl -s --cacert "$TMP/ec.crt" $T/files/random.bin | cmp -s - html/files/random.bin && echo ok)"
@@ -334,6 +335,27 @@ check "chunked 413 (declared)" 413 "$(raw "POST /health HTTP/1.1\r\nHost: a\r\n$
 check "chunked 413 (data)"     413 "$(head -c 2000000 /dev/zero | curl -s -o /dev/null -w '%{http_code}' -H 'Transfer-Encoding: chunked' --data-binary @- $B/api/echo)"
 check "chunked 400 closes"     1 "$(printf "POST /health HTTP/1.1\r\nHost: a\r\n${TEC}\r\n5\nhello\r\n0\r\n\r\nGET /health HTTP/1.1\r\nHost: a\r\n\r\n" | nc -w 3 127.0.0.1 $PORT | grep -c '^HTTP/1.1')"
 check "proxy HTTP/1.0 + TE 502" 502 "$(code $B/up2/chunked10)"
+# the connection loop (connStep, R42): where the next request starts, smuggling attempts
+st() { nc -w 3 127.0.0.1 $PORT | tr -d '\r' | grep -ao 'HTTP/1\.1 [0-9][0-9][0-9]' | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//'; }
+SMUG='GET /gone HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n'
+SLEN=$(printf "$SMUG" | wc -c | tr -d ' ')
+check "pipelined in order"     "200 410 200" "$(printf 'GET /health HTTP/1.1\r\nHost: a\r\n\r\nGET /gone HTTP/1.1\r\nHost: a\r\n\r\nGET /health HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n' | st)"
+check "CL body is not a request" "200 200" "$(printf "POST /health HTTP/1.1\r\nHost: a\r\nContent-Length: $SLEN\r\n\r\n${SMUG}GET /health HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n" | st)"
+check "CL body read later"     "200 410" "$( (printf 'POST /health HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\n'; sleep 0.3; printf 'abcGET /gone HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n') | st)"
+check "chunked body is not a request" "200 200" "$(printf "POST /health HTTP/1.1\r\nHost: a\r\n${TEC}\r\n$(printf '%x' $SLEN)\r\n${SMUG}\r\n0\r\n\r\nGET /health HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n" | st)"
+check "CL+TE closes"           "400" "$(printf "POST /health HTTP/1.1\r\nHost: a\r\nContent-Length: $SLEN\r\n${TEC}\r\n0\r\n\r\n${SMUG}" | st)"
+check "TE+CL closes"           "400" "$(printf "POST /health HTTP/1.1\r\nHost: a\r\n${TEC}Content-Length: 5\r\n\r\n0\r\n\r\n${SMUG}" | st)"
+check "two CLs closes"         "400" "$(printf "POST /health HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nContent-Length: $SLEN\r\n\r\n${SMUG}" | st)"
+check "CL list/sign 400"       "400 400" "$(raw 'POST /health HTTP/1.1\r\nHost: a\r\nContent-Length: 3, 3\r\n\r\nabc') $(raw 'POST /health HTTP/1.1\r\nHost: a\r\nContent-Length: +3\r\n\r\nabc')"
+check "equal CLs accepted"     "200 410" "$(printf "POST /health HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc${SMUG}" | st)"
+check "refusal mid-pipeline"   "200 400" "$(printf "GET /health HTTP/1.1\r\nHost: a\r\n\r\nPOST /health HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n${TEC}\r\n0\r\n\r\n${SMUG}" | st)"
+check "TE obs-fold 400"        "400" "$(printf "POST /health HTTP/1.1\r\nHost: a\r\nTransfer-Encoding:\r\n chunked\r\nContent-Length: 3\r\n\r\nabc${SMUG}" | st)"
+# a malicious upstream cannot desync the client connection (RelaySt, R42)
+check "upstream extra bytes dropped" "200 410" "$(printf "GET /up2/extra HTTP/1.1\r\nHost: a\r\n\r\n${SMUG}" | st)"
+check "upstream short CL closes" "200" "$(printf "GET /up2/short HTTP/1.1\r\nHost: a\r\n\r\n${SMUG}" | st)"
+check "upstream bad chunk closes" "200" "$(printf "GET /up2/badchunk HTTP/1.1\r\nHost: a\r\n\r\n${SMUG}" | st)"
+check "upstream bad chunk: data before" "hello" "$(curl -s $B/up2/badchunk)"
+check "upstream chunked: tail not relayed" "hello" "$(printf 'GET /up2/chunktail HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d')"
 # conditional requests, 421, small fixes (RFC 9110 §5.6.7, §7.4, §8.8.2.1, §13, §14.2, §15.3.6; RFC 9112 §3)
 check "If-Match mismatch 412"  412 "$(code -H 'If-Match: "nope"' $B/files/hello.txt)"
 check "If-Match ETag 200"      200 "$(code -H "If-Match: $ET" $B/files/hello.txt)"

@@ -8,6 +8,7 @@ import LeanNginx.SpecRfc
 import LeanNginx.SpecChunked
 import LeanNginx.SpecCond
 import LeanNginx.SpecReqLine
+import LeanNginx.SpecConn
 /-!
 # leannginx: the requirements
 
@@ -26,7 +27,7 @@ How to read a requirement:
   read without opening the specification.
 * **The proof** cites theorems of the specification (`LeanNginx/Spec.lean`, `SpecConfig.lean`,
   `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, `SpecAccess.lean`, `SpecProxy2.lean`,
-  `SpecRfc.lean`, `SpecChunked.lean`, `SpecCond.lean`, `SpecReqLine.lean`, all in namespace
+  `SpecRfc.lean`, `SpecChunked.lean`, `SpecCond.lean`, `SpecReqLine.lean`, `SpecConn.lean`, all in namespace
   `LeanNginx.Spec`, with
   their conformance vectors). If a definition changes so that a requirement no longer holds, the
   build fails here.
@@ -138,22 +139,43 @@ non-empty data's length, a last chunk of 1–16 zeros, extensions `*(BWS ";" BWS
 (token / quoted-string)])` of at most 4096 bytes, trailer fields with token names and field-byte
 values of at most 32768 bytes in all.
 
+*The shell's loops and inputs.* `connStep buf k mb` – what the connection loop does next with the
+bytes `buf` read so far (`readHead`, `readBody req need` – read until the buffer holds `need`
+bytes –, `serve req line body rest`, `chunked req line piece`, `refuse code …`); `chunkNext` – one
+piece of a chunked body for the loop (`more`, `done rest`, `refuse code`). `RequestWire r body w`
+– `w` is one request on the wire: empty-line bytes, a head that parses to `r`, its empty line,
+and either exactly `Content-Length` bytes that are `body` or a well-formed chunked encoding whose
+data is `body`. `pipeline mb n buf` – the requests `connStep` answers in turn from `buf` (at most
+`n`), and the bytes left; `PipelineWire rs s rest` – `s` is the wires of `rs`, in order, then
+`rest`. `chunkLoop limit st total ps` – `Main.readChunked` over the pieces `ps`. `firstLine` – the
+request line logged. `upHeadStep buf k` – the upstream response head read so far (`head h rest`,
+`more k'`, `tooLarge`). `RelaySt` – the relay of an upstream body (`counted n`, `chunks st`,
+`toClose`, `finished`, `broken`); `RelaySt.start (relayMode head fr)` its start for a response
+framed by `fr`; `RelaySt.run st ps` – the state after relaying the pieces `ps` and the bytes sent
+to the client. `headTimeoutMs`, `clientBodyTimeoutMs`, `sendTimeoutMs`, `upstreamTimeoutMs` – the
+deadlines. `clientOf a` – the client address of socket address `a`; `requestVars` – the
+request's variables; `userTable files`/`usersFor` – the user files read, by path;
+`pickIdentityBy ident servers port sni` – the TLS identity a handshake uses.
+
 ## Outside this contract
 
 What these requirements do **not** cover, so that nobody reads more into them than is there:
 
-1. **The IO shell (`Main.lean`).** It is not verified; it moves bytes and asks the pure layer
-   for every decision. The loop over internal redirects and `error_page` (R29), request framing
-   and keep-alive (R30), the proxy's heads and body framing (R31), error answers and log lines
-   (R32) and redirects (R33) are pure functions with specs. Left to the shell: socket
-   I/O, timeouts (read deadlines, `send_timeout` per write call, proxy connect and read timeouts
-   of 60 s), reading files (including reaching the start of a planned range by reading and
-   discarding, since Lean 4.35 has no seek; the range's bounds are R20), the small-file cache,
-   reading a directory for a listing (`listDir`), the TLS handshake (LeanTLS), worker processes,
-   and filling in the request's variables (`$request_uri` from `originTarget`, R25; `$host`,
-   `$remote_addr`, `$server_name` from the chosen server) and the client address `allow`/`deny`
-   check (R39: the TCP peer as the socket reports it; behind a load balancer that is the
-   balancer, since `set_real_ip_from`/`real_ip_header` are refused).
+1. **The IO shell (`Main.lean`).** It is not verified; it does I/O around pure functions with
+   specs. The loop over internal redirects and `error_page` (R29), request framing and
+   keep-alive (R30), where each request on a connection starts and ends (`connStep`,
+   `chunkNext`; R42a), the loop's bounds and deadlines (R42b), the proxy's heads (R31) and the
+   relay of its body (`upHeadStep`, `RelaySt.feed`; R42c), error answers and log lines (R32),
+   redirects (R33), the client address, the request's variables, the user files and the TLS
+   identity (`clientOf`, `requestVars`, `usersFor`, `pickIdentityBy`; R42d) are decided there.
+   Left to the shell and trusted: socket I/O, and that its loops (`connLoop`, `readStep`,
+   `readBody`, `readChunked`, `relayLoop`) do what the step functions say; enforcing the
+   deadlines (the sweeper cancels overdue reads and aborts overdue writes once a second; proxy
+   connect timeout); reading files (including reaching the start of a planned range by reading
+   and discarding, since Lean 4.35 has no seek; the range's bounds are R20), the small-file
+   cache, reading a directory for a listing (`listDir`), the TLS handshake (LeanTLS), worker
+   processes, and taking the peer address from the accepted socket (R39: behind a load balancer
+   that is the balancer, since `set_real_ip_from`/`real_ip_header` are refused).
 2. **The file system is modelled as a function of path bytes.** Symlinks inside a served
    directory are followed; a file can change between the `stat` and the read. On a
    case-insensitive file system the shell enforces exact names below configured `root`/`alias`
@@ -810,7 +832,8 @@ whose `auth_basic` let the request's `Authorization` through, and it is sent wit
 settings (also when it is an `error_page`); any content it hands out (file, listing, proxied
 response) is what `routeAuth` gave on some hop whose check passed; and every path it looks at, on
 every hop, is under the directory of the location selected by a path of safe segments (R7, R14
-and R15 end to end).
+and R15 end to end). It holds for every `vars` and `users`; the ones the shell passes are
+`requestVars` (client = the TCP peer) and `usersFor` of the user files it read (R42d).
 Source: nginx `auth_basic`, `index`, `try_files`, `error_page`; CWE-22, CWE-284, CWE-863.
 primary-spec -/
 theorem R29_end_to_end (h : HttpConf) (port : Nat) (req : Request) (vars : Server → Vars)
@@ -853,6 +876,8 @@ closes the connection: a head too large (`tooLarge`, which the shell answers wit
 limit), or the head's own parse error. The connection stays open exactly when `keepalive_timeout` is not 0, the client asked for
 keep-alive, the status leaves the stream in order and the response was completely framed; the
 `Connection` header says what the server does (`keepalive_timeout 0` always says `close`).
+The shell's loop asks `frame` only through `connStep`, which cuts the buffer at these positions;
+that the requests it answers on a connection are consecutive wires of the stream is R42a.
 Source: RFC 9112 §2.2, §6.3, §9.3, §9.6; CWE-444 (request smuggling). primary-spec -/
 theorem R30_framing :
     (∀ buf k mb req hs he bs be, frame buf k mb = .ready req hs he bs be →
@@ -1471,8 +1496,10 @@ at every point, counting the declared size of the chunk being read before its da
 (HTTP/1.0), the decoded body is sent with exactly one `Content-Length`, its length, and no
 `Transfer-Encoding`, in the fields the shell sends (`proxyPlan`'s; `proxy_set_header` cannot set
 either field); an HTTP/1.0 upstream response that carries `Transfer-Encoding` is refused
-(502), not decoded. Not covered: bodies are held in memory (at most `maxBodyBuffered`); the
-shell's loop (`Main.readChunked`) that feeds the pieces and its timeouts.
+(502), not decoded. The shell's loop (`Main.readChunked`) feeds the pieces through `chunkNext`
+and continues with the rest it gives: R42a proves the request's wire ends where the decoder
+says over any pieces, R42b its bounds and deadlines; upstream chunked bodies are decoded by the
+same decoder (R42c). Bodies are held in memory (at most `maxBodyBuffered`).
 Source: RFC 9112 §6.1, §6.3, §7.1, §7.1.1, §7.1.2; RFC 9110 §5.6.1; nginx `client_max_body_size`,
 "client sent unknown Transfer-Encoding"; CWE-444. primary-spec -/
 theorem R34_chunked_requests :
@@ -1725,5 +1752,224 @@ theorem R41_request_line_and_method :
       m = b!"CONNECT" ∨ m = b!"OPTIONS" ∨ m = b!"TRACE" ∨ m = b!"PATCH") :=
   ⟨Spec.requestLineError_any_rest, Spec.parseRequest_ok_requestLine, Spec.earlyReject_spec,
     Spec.vector_requestLineError.1, Spec.route_method_status, Spec.knownMethod_iff⟩
+
+
+/-! ## The IO shell's loops and inputs (RFC 9112 §6.3, §9.3) -/
+
+/-- **R42a. No request smuggling: every request the connection loop answers is exactly the next
+bytes of the stream, and the next request starts right after its body.** `Main.connLoop` only does
+I/O around `connStep`, which decides every position (the shell reads while it says `readHead` or
+`readBody`, answers `serve` and continues with exactly its `rest`, reads a chunked body with
+`chunkNext` and continues with the rest that gives, and sends `refuse` and closes). Whatever bytes a
+client sends on one connection, the requests answered while the connection stays open are, in
+order, consecutive wires of the stream (`pipeline`, `PipelineWire`): each is empty-line bytes, a
+head that parses to the request (R1), its empty line, and its body as its own framing delimits it
+— exactly `Content-Length` bytes, which are the body the answer gets, or a well-formed chunked
+encoding (R34), whose data is the body — so the next request is never read from where the body
+starts or from inside it. The same holds step by step: an answered request is the bytes before
+`rest`; a chunked body read over any pieces ends where the grammar says and the loop continues
+with what follows; a pending `Content-Length` body is waited for and then the same request is
+answered with the body ending exactly where it said. Scanning only the newly read bytes gives the
+same step, and the invariant that makes it so holds after every read. Conflicting framing is
+refused: a head with a well-formed request line and field lines that carries both
+`Transfer-Encoding` and `Content-Length`, or two different `Content-Length` values, is 400, and
+when the first empty line of the buffer ends a head that `parseRequest` refuses, the loop refuses
+with that status; every refusal has a status in `closesStream` and the connection is closed (the
+step has no rest to continue with).
+Trusted (not proved): that `Main.connLoop`, `Main.readStep`, `Main.readBody` and
+`Main.readChunked` do the I/O the step says, and that they start every request at position 0.
+Source: RFC 9112 §2.2, §6.1, §6.3, §9.3.2; CWE-444 (request smuggling). primary-spec -/
+theorem R42a_connection_loop :
+    (∀ mb n buf, PipelineWire (pipeline mb n buf).1 buf.data.toList (pipeline mb n buf).2.data.toList) ∧
+    (∀ buf k mb req line body rest, connStep buf k mb = .serve req line body rest →
+      ∃ w, buf.data.toList = w ++ rest.data.toList ∧ RequestWire req body.data.toList w) ∧
+    (∀ buf k mb req line piece ps body rest, connStep buf k mb = .chunked req line piece →
+      chunkLoop mb .start 0 (piece :: ps) = some (body, rest) →
+      ∃ j w, buf.data.toList ++ (ps.take j).flatMap (·.data.toList) = w ++ rest.data.toList ∧
+        RequestWire req body w) ∧
+    (∀ buf d k mb req need, NoEndBefore buf k → connStep buf k mb = .readBody req need →
+      need ≤ (buf ++ d).size →
+      ∃ line, connStep (buf ++ d) 0 mb =
+        .serve req line ((buf ++ d).extract (need - req.contentLength) need)
+          ((buf ++ d).extract need (buf ++ d).size)) ∧
+    (∀ buf k mb, NoEndBefore buf k → connStep buf k mb = connStep buf 0 mb) ∧
+    (∀ buf d k mb k', NoEndBefore buf k → connStep buf k mb = .readHead k' →
+      NoEndBefore (buf ++ d) k') ∧
+    (∀ head line rest m t v minor x fields, headLines head = line :: rest →
+      splitOnByte 32 line = [m, t, v] → isToken m = true → parseVersion v = .ok minor →
+      parseTarget t = .ok x → parseFields rest = some fields →
+      ((headerVals fields b!"transfer-encoding" ≠ [] ∧ headerVals fields b!"content-length" ≠ []) ∨
+        (∃ a b, a ∈ headerVals fields b!"content-length" ∧
+          b ∈ headerVals fields b!"content-length" ∧ a ≠ b)) →
+      parseRequest head = .error 400) ∧
+    (∀ buf k mb he bs c, findHeadEndFrom buf (max (skipNL buf 0) k) = some (he, bs) →
+      he ≤ maxHead → parseRequest (buf.extract (skipNL buf 0) he).data.toList = .error c →
+      connStep buf k mb = .refuse c false none (firstLine (buf.extract (skipNL buf 0) he))) ∧
+    (∀ buf k mb code ho req line, connStep buf k mb = .refuse code ho req line →
+      code ∈ closesStream) :=
+  ⟨Spec.pipeline_sound,
+    fun buf k mb req line body rest h => Spec.connStep_serve_wire buf k mb req line body rest h,
+    fun buf k mb req line piece ps body rest h hl =>
+      Spec.connStep_chunked_wire buf k mb req line piece h ps body rest hl,
+    fun buf d k mb req need hk h hn => Spec.connStep_readBody_append buf d k mb req need hk h hn,
+    fun buf k mb hk => Spec.connStep_incremental buf k mb hk,
+    fun buf d k mb k' hk h =>
+      Spec.frame_needHead_append buf d k mb k' hk (Spec.connStep_readHead_inv buf k mb k' h).1,
+    fun head line rest m t v minor x fields hl hs hm hv ht hf hc =>
+      Spec.parseRequest_conflict_400 head line rest m t v minor x fields hl hs hm hv ht hf hc,
+    fun buf k mb he bs c hf hle hp => Spec.connStep_bad buf k mb he bs c hf hle hp,
+    fun buf k mb code ho req line h => Spec.connStep_refuse_closes buf k mb code ho req line h⟩
+
+/-- **R42b. The connection loop's resources are bounded.** Before each read of a request head the
+buffer holds at most `maxHead` (32 KiB) bytes (one read adds at most 64 KiB); a pending
+`Content-Length` body is read only up to `bodyStart + Content-Length`, at most `maxHead + 3` plus
+`client_max_body_size`; an answered body is exactly `Content-Length` bytes, within the limit; a
+chunked body's decoded bytes plus the declared size of the chunk being read stay within the limit
+at every piece (R34); bodies are held in memory, so `client_max_body_size 0` means 64 MiB
+(`bodyLimit`). The upstream's response head is at most `maxHead`, and the bytes held while waiting
+for it too. Deadlines: a request head must arrive whole within 60 s (`client_header_timeout`) on
+a new connection and within `keepalive_timeout` on a kept-alive one (`headTimeoutMs`), each read
+of a body within 60 s (`client_body_timeout`), each write within 60 s (`send_timeout`), and the
+upstream's head and each read of its body within 60 s (`proxy_read_timeout`).
+Trusted (not proved): that the shell's sweeper enforces these deadlines (it cancels overdue reads
+and aborts overdue writes once a second) and that `worker_connections` caps connections.
+Source: nginx `client_header_timeout`, `client_body_timeout`, `send_timeout`,
+`keepalive_timeout`, `client_max_body_size`, `proxy_read_timeout`; CWE-400. -/
+theorem R42b_resource_bounds :
+    (∀ buf k mb k', connStep buf k mb = .readHead k' → buf.size ≤ maxHead) ∧
+    (∀ buf k mb req need, connStep buf k mb = .readBody req need →
+      buf.size < need ∧ need ≤ maxHead + 3 + mb ∧ req.contentLength ≤ mb) ∧
+    (∀ buf k mb req line body rest, connStep buf k mb = .serve req line body rest →
+      body.size = req.contentLength ∧ req.contentLength ≤ mb) ∧
+    (∀ limit st total piece st' t' out, chunkNext limit st total piece = (.more st' t', out) →
+      t' + st'.pending ≤ limit) ∧
+    (∀ h : HttpConf, bodyLimit h ≤ max maxBodyBuffered (h.s.maxBody.getD 0) ∧
+      (h.s.maxBody = none → bodyLimit h = 1048576) ∧ (h.s.maxBody = some 0 → bodyLimit h = maxBodyBuffered)) ∧
+    (∀ buf k h rest, upHeadStep buf k = .head h rest → h.size ≤ maxHead) ∧
+    (∀ buf k k', upHeadStep buf k = .more k' → buf.size ≤ maxHead) ∧
+    maxHead = 32768 ∧ maxBodyBuffered = 67108864 ∧
+    (∀ h : HttpConf, headTimeoutMs h true = 60000 ∧ headTimeoutMs h false = h.keepaliveTimeout * 1000) ∧
+    clientBodyTimeoutMs = 60000 ∧ sendTimeoutMs = 60000 ∧ upstreamTimeoutMs = 60000 :=
+  ⟨fun buf k mb => (Spec.conn_bounds buf k mb {}).1,
+    fun buf k mb => (Spec.conn_bounds buf k mb {}).2.1,
+    fun buf k mb => (Spec.conn_bounds buf k mb {}).2.2.1,
+    (Spec.conn_bounds .empty 0 0 {}).2.2.2.1,
+    Spec.bodyLimit_spec,
+    fun buf k h rest hs => by
+      obtain ⟨_, _, _, hle, _⟩ := (Spec.upHeadStep_spec buf k).1 h rest hs
+      exact hle,
+    fun buf k k' hs => ((Spec.upHeadStep_spec buf k).2 k' hs).1,
+    rfl, rfl, fun h => ⟨rfl, rfl⟩, rfl, rfl, rfl⟩
+
+/-- **R42c. A proxied response cannot desynchronise the client connection.** The upstream's
+response head ends at its first empty line (`upHeadStep`, the same search as for requests;
+scanning only new bytes finds the same end): the bytes read are the head, the empty line, and the
+rest, where the body starts. Its body is relayed by `RelaySt.feed` (`Main.relayLoop` only moves
+the bytes, `RelaySt.run` over the pieces read): a body of known length sends exactly its first `n`
+bytes, whatever reads they arrive in, and is complete exactly when all `n` came; a chunked body is
+decoded by the strict decoder of request bodies (R34), so it finishes only on a well-formed
+encoding and then the client got exactly its data, and every well-formed encoding finishes,
+whatever follows it (nothing after its last chunk is sent); a close-delimited body sends
+everything and is never complete. The client connection is kept only when the response's head
+said where its body ends and the body sent ends there: no body was sent and none was announced
+(204/304/1xx framing, or HEAD), or the head said `Content-Length: n` (R31) and exactly `n` bytes were
+sent. A short, malformed, chunked or close-delimited relay closes the client connection, so no
+upstream bytes are ever read by the client as the start of the next response.
+Trusted (not proved): that `Main.relayLoop` sends what `RelaySt.feed` says and stops when the
+state is not `waiting`, and `Main.proxyRequest`'s loop over at most `maxInterim` interim heads.
+Source: RFC 9112 §6.3, §7.1; CWE-444. primary-spec -/
+theorem R42c_proxy_relay :
+    (∀ buf k h rest, upHeadStep buf k = .head h rest →
+      ∃ sep, buf.data.toList = h.data.toList ++ sep ++ rest.data.toList ∧
+        (sep = [10, 10] ∨ sep = [10, 13, 10]) ∧ h.size ≤ maxHead ∧
+        ∀ j, k ≤ j → j < h.size → headEndAt buf j = none) ∧
+    (∀ buf d k, (∀ j, j < k → headEndAt buf j = none) →
+      upHeadStep buf k = upHeadStep buf 0 ∧
+      (∀ k', upHeadStep buf k = .more k' → ∀ j, j < k' → headEndAt (buf ++ d) j = none)) ∧
+    (∀ ps n, 0 < n →
+      (RelaySt.run (.counted n) ps).2 = (ps.flatMap (·.data.toList)).take n ∧
+      ((RelaySt.run (.counted n) ps).1 = .finished ↔ n ≤ (ps.flatMap (·.data.toList)).length)) ∧
+    (∀ ps sent, RelaySt.run (.chunks .start) ps = (.finished, sent) →
+      ∃ cs zs x tr rest, chunkedOk cs zs x tr = true ∧
+        ps.flatMap (·.data.toList) = chunkedWire cs zs x tr ++ rest ∧ sent = cs.flatMap Chunk.data) ∧
+    (∀ ps cs zs x tr rest, chunkedOk cs zs x tr = true →
+      ps.flatMap (·.data.toList) = chunkedWire cs zs x tr ++ rest →
+      RelaySt.run (.chunks .start) ps = (.finished, cs.flatMap Chunk.data)) ∧
+    (∀ ps, RelaySt.run .toClose ps = (.toClose, ps.flatMap (·.data.toList)) ∧
+      RelaySt.run .finished ps = (.finished, [])) ∧
+    (∀ head fr ps ka req code,
+      keepAfter ka req code
+        (fr.delimited && (RelaySt.run (RelaySt.start (relayMode head fr)) ps).1.complete) = true →
+      ((fr = .none ∨ head = true) ∧ (RelaySt.run (RelaySt.start (relayMode head fr)) ps).2 = []) ∨
+      (∃ n, fr = .length n ∧ head = false ∧
+        (RelaySt.run (RelaySt.start (relayMode head fr)) ps).2 = (ps.flatMap (·.data.toList)).take n ∧
+        (RelaySt.run (RelaySt.start (relayMode head fr)) ps).2.length = n)) :=
+  ⟨fun buf k => (Spec.upHeadStep_spec buf k).1,
+    fun buf d k hk => Spec.upHeadStep_incremental buf d k hk,
+    Spec.relay_counted_run,
+    fun ps => (Spec.relay_chunks_run ps).1,
+    fun ps => (Spec.relay_chunks_run ps).2,
+    Spec.relay_close_nothing,
+    fun head fr ps ka req code hk => Spec.relay_keep_framed head fr ps ka req code hk⟩
+
+/-- **R42d. What the shell takes from outside reaches the proofs through named functions.** The
+client address `allow`/`deny` check (R39) is `clientOf` of the socket's peer address
+(`getPeerName`; `unknown` when the socket cannot say, which only `all` rules match): IPv4 as a
+32-bit and IPv6 as a 128-bit number, most significant byte first; it has no request input, so
+`X-Forwarded-For`, `X-Real-IP` or `Forwarded` cannot change it. The request's variables are
+`requestVars`: `$server_name` is the chosen server's primary name from the configuration (R25),
+`$request_uri` the request's `originTarget`, `$remote_addr` the peer's text and the client the
+peer's address, the same for every request on the connection; `serveRequest` answers with them
+for the server it selected, and every hop (whose `routeAuth` runs `allow`/`deny` and
+`auth_basic`) keeps the client, `$server_name` and `$request_uri`. The users of a location are
+`usersFor (userTable files)` at its `auth_basic_user_file` path: exactly the entries `parseUsers`
+reads from that file's bytes, in file order (a line break splits a file into the entries before
+and after it), so R16's "first entry wins" is the file's first line for the user; a file that
+could not be read has no entries, and no credentials pass. The TLS identity a handshake uses is
+`pickIdentityBy`'s: `certServer`'s own when it has one, otherwise the first server on the port
+that has one; either way a server listening on that port.
+Trusted (not proved): that the shell reads each file whole as bytes (`readBinFile`), passes the
+configured path unchanged, and takes the peer address from the accepted socket.
+Source: nginx `allow`, `auth_basic_user_file`, `$server_name`, `ssl_certificate`; RFC 7617;
+CWE-290, CWE-287. primary-spec -/
+theorem R42d_shell_inputs :
+    (∀ a : Std.Net.SocketAddressV4,
+      clientOf (.v4 a) = .v4 (digitsVal 256 (a.addr.octets.toList.map (·.toNat)))) ∧
+    (∀ a : Std.Net.SocketAddressV6,
+      clientOf (.v6 a) = .v6 (digitsVal 65536 (a.addr.segments.toList.map (·.toNat)))) ∧
+    clientOf (.v4 { addr := ⟨#v[127, 0, 0, 1]⟩, port := 8080 }) = .v4 0x7f000001 ∧
+    (∀ port peer client scheme req sv,
+      (requestVars port peer client scheme req sv).lookup b!"server_name" = some sv.primaryName ∧
+      (requestVars port peer client scheme req sv).lookup b!"request_uri" = some req.originTarget ∧
+      (requestVars port peer client scheme req sv).lookup b!"remote_addr" = some peer ∧
+      ∀ req', (requestVars port peer client scheme req' sv).client = client) ∧
+    (∀ (h : HttpConf) port req (vars : Server → Vars) users sv np,
+      selectServer h.servers port req.host = some sv → normalizePath req.path = some np →
+      serveRequest h port req vars users =
+        serveLoop { h, sv, req, v0 := vars sv, port, users,
+                    authz := header? req.headers b!"authorization" }
+          maxHops np req.query req.method none) ∧
+    (∀ (c : ServeCtx) np q m, c.hop np q m =
+        routeAuth c.h c.sv { c.req with method := m, query := q } (c.vars np q m) np c.users c.authz ∧
+      (c.vars np q m).client = c.v0.client ∧ (c.vars np q m).serverName = c.v0.serverName ∧
+      (c.vars np q m).requestUri = c.v0.requestUri) ∧
+    (∀ a b : Bytes, parseUsers (a ++ 10 :: b) = parseUsers a ++ parseUsers b) ∧
+    (∀ files p, usersFor (userTable files) p = ((files.lookup p).map parseUsers).getD [] ∧
+      (files.lookup p = none → ∀ authz, basicOk (usersFor (userTable files) p) authz = false)) ∧
+    (∀ {α : Type} (ident : Server → Option α) servers port sni i,
+      pickIdentityBy ident servers port sni = some i →
+      ∃ sv ∈ serversOn servers port, ident sv = some i) ∧
+    (∀ {α : Type} (ident : Server → Option α) servers port sni sv i,
+      certServer servers port sni = some sv → ident sv = some i →
+      pickIdentityBy ident servers port sni = some i) :=
+  ⟨Spec.clientOf_spec.1, Spec.clientOf_spec.2.1, Spec.clientOf_spec.2.2.1,
+    fun port peer client scheme req sv =>
+      let r := Spec.requestVars_spec port peer client scheme req sv
+      ⟨r.1, r.2.1, r.2.2.1, fun req' => (r.2.2.2.2 req').1⟩,
+    fun h port req vars users sv np hs hn => (Spec.serveRequest_vars h port req vars users sv np hs hn).1,
+    fun c np q m => ⟨rfl, rfl, rfl, rfl⟩,
+    Spec.parseUsers_lines, Spec.usersFor_userTable,
+    fun ident servers port sni i hp => (Spec.pickIdentityBy_spec ident servers port sni).2.2 i hp,
+    fun ident servers port sni sv i hc hi => (Spec.pickIdentityBy_spec ident servers port sni).1 sv i hc hi⟩
 
 end LeanNginx.Requirements
