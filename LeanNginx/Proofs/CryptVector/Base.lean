@@ -10,8 +10,8 @@ computation is cut into steps of one SHA-256 block or one crypt round, each a le
 `decide +kernel` from the previous one; the generator only supplies the intermediate values.
 
 * `compress_eq`: LeanTLS's SHA-256 block function equals `compressK`, the same code with its
-  loops over lists instead of `Std.Range` (whose well-founded loop is slow to unfold in the
-  kernel), for every input.
+  loops over `List.range` instead of `Array.ofFn` and `Nat.fold` (slow to unfold in the kernel),
+  for every input.
 * `Hash.lean`: the digests B, A, P, S of SHA-256-crypt, one block per lemma.
 * `Rounds0..3.lean`: the main loop, 250 rounds per file (independent, so they build in
   parallel), one round per lemma.
@@ -25,34 +25,55 @@ set_option maxRecDepth 100000
 namespace LeanNginx.Proofs.CryptVector
 open LeanNginx LeanTLS LeanTLS.SHA256
 
-/-- LeanTLS's `compress`, with the loops written over `List.range'`. -/
-def compressK (h : Array UInt32) (blk : ByteArray) (off : Nat) : Array UInt32 := Id.run do
-  let mut w : Array UInt32 := Array.replicate 64 0
-  for t in List.range' 0 16 do
-    w := w.set! t (word blk (off + 4 * t))
-  for t in List.range' 16 48 do
-    let s0 := rotr w[t-15]! 7 ^^^ rotr w[t-15]! 18 ^^^ (w[t-15]! >>> 3)
-    let s1 := rotr w[t-2]! 17 ^^^ rotr w[t-2]! 19 ^^^ (w[t-2]! >>> 10)
-    w := w.set! t (w[t-16]! + s0 + w[t-7]! + s1)
-  let mut a := h[0]!; let mut b := h[1]!; let mut c := h[2]!; let mut d := h[3]!
-  let mut e := h[4]!; let mut f := h[5]!; let mut g := h[6]!; let mut hh := h[7]!
-  for t in List.range' 0 64 do
-    let S1 := rotr e 6 ^^^ rotr e 11 ^^^ rotr e 25
-    let ch := (e &&& f) ^^^ ((~~~e) &&& g)
-    let t1 := hh + S1 + ch + K[t]! + w[t]!
-    let S0 := rotr a 2 ^^^ rotr a 13 ^^^ rotr a 22
-    let maj := (a &&& b) ^^^ (a &&& c) ^^^ (b &&& c)
-    let t2 := S0 + maj
-    hh := g; g := f; f := e; e := d + t1; d := c; c := b; b := a; a := t1 + t2
-  return #[h[0]! + a, h[1]! + b, h[2]! + c, h[3]! + d, h[4]! + e, h[5]! + f, h[6]! + g, h[7]! + hh]
+-- `decide` compares SHA-256 states
+deriving instance DecidableEq for State
 
-theorem compress_eq (h : Array UInt32) (blk : ByteArray) (off : Nat) :
+/-- LeanTLS's message schedule `schedule`, with its loops written over `List.range` (`Array.ofFn`
+and `Nat.fold` are slow or stuck in the kernel). -/
+def scheduleK (blk : ByteArray) (off : Nat) : Array UInt32 :=
+  (List.range 48).foldl (fun w i => w.push (ssig1 w[i + 14]! + w[i + 9]! + ssig0 w[i + 1]! + w[i]!))
+    ((List.range 16).foldl (fun w t => w.push (word blk (off + 4 * t))) #[])
+
+/-- LeanTLS's `compress`, with its rounds folded over `List.range`. -/
+def compressK (h : State) (blk : ByteArray) (off : Nat) : State :=
+  ((List.range 64).foldl (fun s t => round (scheduleK blk off) t s) h).add h
+
+theorem fold_eq_foldl_range {α : Type} (g : Nat → α → α) : ∀ (n : Nat) (x : α),
+    Nat.fold n (fun i _ a => g i a) x = (List.range n).foldl (fun a i => g i a) x
+  | 0, x => by simp
+  | n + 1, x => by
+    rw [Nat.fold_succ, List.range_succ, List.foldl_append, ← fold_eq_foldl_range g n x]
+    rfl
+
+theorem foldl_push_toList {α : Type} (g : Nat → α) : ∀ n : Nat,
+    ((List.range n).foldl (fun w t => w.push (g t)) (#[] : Array α)).toList = (List.range n).map g
+  | 0 => by simp
+  | n + 1 => by
+    rw [List.range_succ, List.foldl_append, List.map_append, ← foldl_push_toList g n]
+    simp
+
+theorem ofFn_range {α : Type} (n : Nat) (g : Nat → α) :
+    List.ofFn (n := n) (fun t => g t.val) = (List.range n).map g := by
+  apply List.ext_getElem <;> simp
+
+theorem ofFn_eq_foldl {α : Type} (n : Nat) (g : Nat → α) :
+    Array.ofFn (n := n) (fun t => g t.val) = (List.range n).foldl (fun w t => w.push (g t)) #[] := by
+  apply Array.toList_inj.mp
+  rw [foldl_push_toList, Array.toList_ofFn, ofFn_range]
+
+theorem schedule_eq (blk : ByteArray) (off : Nat) : schedule blk off = scheduleK blk off := by
+  unfold schedule scheduleK
+  rw [ofFn_eq_foldl 16 (fun t => word blk (off + 4 * t))]
+  exact fold_eq_foldl_range (fun i (w : Array UInt32) => w.push (ssig1 w[i + 14]! + w[i + 9]! + ssig0 w[i + 1]! + w[i]!)) 48 _
+
+theorem compress_eq (h : State) (blk : ByteArray) (off : Nat) :
     compress h blk off = compressK h blk off := by
   unfold compress compressK
-  simp only [Std.Legacy.Range.forIn_eq_forIn_range', Std.Legacy.Range.size]
+  simp only [schedule_eq]
+  exact congrArg (fun s => State.add s h) (fold_eq_foldl_range (fun t s => round (scheduleK blk off) t s) 64 h)
 
 /-- The blocks of `pm`, folded from `h`. -/
-def blocks (pm : ByteArray) (n : Nat) : Array UInt32 :=
+def blocks (pm : ByteArray) (n : Nat) : State :=
   (List.range n).foldl (fun h k => compressK h pm (64 * k)) H0
 
 theorem blocks_succ (pm : ByteArray) (n : Nat) :

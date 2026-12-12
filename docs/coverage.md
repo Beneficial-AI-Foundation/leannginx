@@ -73,13 +73,13 @@ Large areas not implemented: FastCGI/uwsgi/SCGI/gRPC, upstream load balancing, c
 ## RFC 9110 and RFC 9112
 
 <!-- rfc-counts -->
-289 MUST-level statements (MUST and MUST NOT; the RFCs use no REQUIRED or SHALL outside the boilerplate). 110 bind roles leannginx does not play (user agent, cache, forward proxy, tunnel, CONNECT, PUT) or spec authors. Of the 179 that apply to an origin server and reverse proxy:
+289 MUST-level statements (MUST and MUST NOT; the RFCs use no REQUIRED or SHALL outside the boilerplate). 106 bind roles leannginx does not play (user agent, cache, forward proxy, tunnel, CONNECT, PUT) or spec authors. Of the 183 that apply to an origin server and reverse proxy:
 
 | Status | RFC 9110 | RFC 9112 | Both |
 |---|---:|---:|---:|
-| proved | 83 | 38 | 121 (68%) |
-| implemented, not proved | 37 | 15 | 52 (29%) |
-| not implemented (incl. partial) | 3 | 3 | 6 (3%) |
+| proved | 122 | 55 | 177 (97%) |
+| implemented, not proved | 2 | 0 | 2 (1%) |
+| not implemented (incl. partial) | 3 | 1 | 4 (2%) |
 <!-- /rfc-counts -->
 
 The rules not followed, or followed only in part, are listed in [`gaps.md`](gaps.md) in plain

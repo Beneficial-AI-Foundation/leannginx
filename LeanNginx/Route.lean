@@ -181,6 +181,12 @@ structure Vars where
   client : ClientAddr := .unknown
   /-- The request's header fields (names lower case), for `$http_NAME` and `$cookie_NAME`. -/
   headers : List (Bytes × Bytes) := []
+  /-- What the limiter decided so far for this request (`limit_req`, `limit_conn`); not a
+  `$variable`. -/
+  gates : Gates := {}
+  /-- The regex captures of the location being routed, by number (`$1` is `caps[1]`; an unset
+  group is empty), set per hop by `locCaps`. -/
+  caps : List Bytes := []
   deriving Repr, Inhabited
 
 def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
@@ -194,6 +200,7 @@ def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
   else if name == b!"remote_addr" then some v.remoteAddr
   else if name == b!"server_port" then some v.serverPort
   else if name == b!"scheme" then some v.scheme
+  else if isCapName name then some (v.caps.getD ((name.headD 0).toNat - 48) [])
   else if isPrefixB b!"arg_" name && 4 < name.length then some ((argValue v.args (name.drop 4)).getD [])
   else if isPrefixB b!"http_" name && 5 < name.length then
     some (joinWith b!", " (headerVals v.headers (httpVarField (name.drop 5))))
@@ -203,8 +210,14 @@ def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
 
 def isVarChar (c : UInt8) : Bool := isAlpha c || isDigit c || c == 95
 
+def takeVarChars : Bytes → Bytes × Bytes
+  | c :: rest => if isVarChar c then let (a, b) := takeVarChars rest; (c :: a, b) else ([], c :: rest)
+  | [] => ([], [])
+
+/-- The variable name after `$` (or `${`): a regex capture is one digit `1`…`9` (nginx reads
+`$12` as `$1` and `2`), any other name the longest run of name bytes. -/
 def takeVarName : Bytes → Bytes × Bytes
-  | c :: rest => if isVarChar c then let (a, b) := takeVarName rest; (c :: a, b) else ([], c :: rest)
+  | c :: rest => if isCapName [c] then ([c], rest) else takeVarChars (c :: rest)
   | [] => ([], [])
 
 def expandAux (v : Vars) : Nat → Bytes → Bytes
@@ -399,15 +412,31 @@ def internalTarget (u : Bytes) : Option (NPath × Option Bytes) :=
   match splitTarget u with
   | (p, q) => (normalizeDecoded p).map (·, q.map encodeTargetBytes)
 
+/-- An absolute `index` name: an internal redirect to it, the request's query kept; a name that
+does not normalise (`nginx -t` refuses one) is a 500. -/
+def absIndex (idx : Bytes) : Step :=
+  match normalizeDecoded idx with
+  | some np => .done (.internal np none)
+  | none => .done (.error 500)
+
 /-- Directory request: first existing index file (internal redirect), else autoindex/403/404.
 The redirect goes to the directory's own segments plus the index name, so the file routed next
-is the one that was just found: nothing is re-parsed, decoded or split at `?`. -/
+is the one that was just found: nothing is re-parsed, decoded or split at `?`.
+An absolute name (`index /index.html;`) is, as in nginx, an internal redirect to that path with
+the request's query, made when the list reaches it and without a `stat` (`absIndex`): routing
+starts again there, so that location's access rules and `auth_basic` apply.
+As in nginx (`ngx_http_index_test_dir`), a relative name that is not a file makes the directory
+itself be checked: if it is not a directory the answer is 404 there, before any later name
+(an absolute one included) is tried. -/
 def serveDir (eff : Settings) (np : NPath) (base : Bytes) (segs : List Bytes) : List Bytes → Step
   | idx :: rest =>
     if segOk idx then
       .stat (base ++ joinSegs (segs ++ [idx])) fun
         | some (.file _ _) => .done (.internal { segs := np.segs ++ [idx], dir := false } none)
-        | _ => serveDir eff np base segs rest
+        | _ => .stat (base ++ joinSegs segs) fun
+          | some .dir => serveDir eff np base segs rest
+          | _ => .done (.error 404)
+    else if idx.head? == some 47 then absIndex idx
     else serveDir eff np base segs rest
   | [] =>
     .stat (base ++ joinSegs segs) fun
@@ -425,13 +454,14 @@ def serveStatic (l : Location) (eff : Settings) (np : NPath) (query : Option Byt
         | some .dir => .done (.redirect 301 (dirRedirect np query))
         | none => .done (.error 404)
 
-/-- The status of a `try_files … =code` fallback: the code when it is an error status (400–599);
+/-- The status of a `try_files … =code` fallback: the code when it is an error status (400–599)
+other than 401 (which must carry a challenge; `nginx -t` refuses `=401`, `checkTryFiles`);
 anything else (not a number, or a status that is not an error, e.g. `=200` or `=301`, which would
 go out without a body or a `Location`) is a configuration error and answers 500, as nginx does
 for a code it cannot parse. -/
 def tryFilesCode (c : Bytes) : Nat :=
   match parseNat? c with
-  | some n => if 400 ≤ n && n ≤ 599 then n else 500
+  | some n => if 400 ≤ n && n ≤ 599 && n != 401 then n else 500
   | none => 500
 
 /-- `try_files a b … last`: the first of `a b …` that exists, else `last` (`=code` or a URI).
@@ -499,6 +529,80 @@ def accessDenied (eff : Settings) (c : ClientAddr) : Bool := !accessAllowed (eff
 def guardedLoc (eff : Settings) (c : ClientAddr) : Bool :=
   (match eff.authBasic with | some (some _) => true | _ => false) || accessDenied eff c
 
+/-- No segment of the path `p` (split at `/`) is one some servers read as `.` or `..`
+(`proxyAmbiguous`: `.`, `..`, `..;x`, a backslash), neither as sent nor once percent-decoded. -/
+def proxyPathOk (p : Bytes) : Bool :=
+  (splitOnByte 47 p).all (fun s => !proxyAmbiguous s) &&
+  (match percentDecode p with
+   | some d => (splitOnByte 47 d).all (fun s => !proxyAmbiguous s)
+   | none => false)
+
+/-- Forward to `up` with path `p`. With a URI part (`proxy_pass http://up/public/;`) the path is
+the URI part followed by the rest of the routed path after the location's prefix; joining them can
+make a dot segment that was not in the routed path (`location /public` and `/public../admin`
+give `/public/../admin`, nginx forwards it as is). Such a path is refused with 400, so the upstream
+never gets a path that climbs out of the URI part (`route_proxy_uri_confined`).
+
+The target forwarded is at most `maxTarget` bytes, the longest target the server itself reads
+(RFC 9110 §2.3: a recipient must read the lengths it generates). Strict percent-encoding can make
+the routed path up to three times longer than the client's target; a longer target is refused
+with 414 instead of being sent (nginx forwards it). -/
+def proxyTo (up : Upstream) (p : Bytes) (q : Option Bytes) : Action :=
+  if up.uri.isNone || proxyPathOk p then
+    if (withQuery p q).length ≤ maxTarget then .proxy up (withQuery p q) else .error 414
+  else .error 400
+
+theorem proxyTo_eq (up : Upstream) (p : Bytes) (q : Option Bytes) (a : Action) :
+    proxyTo up p q = a ↔
+      ((up.uri.isNone || proxyPathOk p) = true ∧ (withQuery p q).length ≤ maxTarget ∧
+        a = .proxy up (withQuery p q)) ∨
+      ((up.uri.isNone || proxyPathOk p) = true ∧ maxTarget < (withQuery p q).length ∧ a = .error 414) ∨
+      ((up.uri.isNone || proxyPathOk p) = false ∧ a = .error 400) := by
+  unfold proxyTo
+  by_cases h : (up.uri.isNone || proxyPathOk p) = true
+  · by_cases hl : (withQuery p q).length ≤ maxTarget
+    · simp only [h, hl, ↓reduceIte, true_and, Bool.true_eq_false, false_and, or_false]
+      constructor
+      · intro e; exact Or.inl e.symm
+      · rintro (e | ⟨h', _⟩)
+        · exact e.symm
+        · omega
+    · simp only [h, hl, ↓reduceIte, true_and, Bool.true_eq_false, false_and, or_false, false_or]
+      constructor
+      · intro e; exact ⟨by omega, e.symm⟩
+      · rintro ⟨_, e⟩; exact e.symm
+  · have h' : (up.uri.isNone || proxyPathOk p) = false := Bool.eq_false_iff.mpr h
+    simp only [h', Bool.false_eq_true, ↓reduceIte, false_and, false_or, true_and]
+    constructor
+    · intro e; exact e.symm
+    · intro e; exact e.symm
+
+/-- A forward made by `proxyTo` is to `up`, with the target `withQuery p q`, which is at most
+`maxTarget` bytes, and only when the path passed `proxyPathOk` (or there is no URI part). -/
+theorem proxyTo_proxy {up up' : Upstream} {p t : Bytes} {q : Option Bytes}
+    (h : proxyTo up p q = .proxy up' t) :
+    up = up' ∧ withQuery p q = t ∧ (up.uri.isNone || proxyPathOk p) = true ∧
+      (withQuery p q).length ≤ maxTarget := by
+  rcases (proxyTo_eq up p q _).mp h with ⟨h1, h2, h3⟩ | ⟨_, _, h3⟩ | ⟨_, h3⟩
+  · simp only [Action.proxy.injEq] at h3
+    obtain ⟨rfl, rfl⟩ := h3
+    exact ⟨rfl, rfl, h1, h2⟩
+  · cases h3
+  · cases h3
+
+/-- The regex captures of location `l` for the routed path `uri`, by group number: computed only
+when the location uses them (`locUsesCaps`), by the capture machine `capMatch`, which returns
+PCRE's first match (`capMatch_eq_pcreFirst`). An unset group is empty, as in nginx. -/
+def locCaps (l : Location) (uri : Bytes) : List Bytes :=
+  if locUsesCaps l then
+    match capProgOf l with
+    | some P =>
+      match capMatch P uri with
+      | some c => capTexts uri c
+      | none => []
+    | none => []
+  else []
+
 /-- Route a request whose path normalised to `np`. -/
 def route (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath) : Step :=
   match sv.ret with
@@ -517,10 +621,14 @@ def route (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath) :
       -- (cookies, credentials) back (cross-site tracing).
       if req.method == b!"TRACE" then .done (.error 405) else
       if np.segs.any proxyAmbiguous then .done (.error 400) else
+      -- With regex captures (`proxy_pass http://up/x/$1`) the rest is the expanded `capTail`
+      -- (the captures are parts of the routed path), encoded the same way.
       let uri := match up.uri with
-        | some u => percentEncode u ++ percentEncodeStrict (np.uri.drop l.uri.length)
+        | some u => percentEncode u ++ percentEncodeStrict (match up.capTail with
+            | some t => expand v t
+            | none => np.uri.drop l.uri.length)
         | none => percentEncodeStrict np.uri
-      .done (.proxy up (withQuery uri req.query))
+      .done (proxyTo up uri req.query)
     | none, none =>
       -- RFC 9110 §9.1: a method the server knows but does not allow here is 405; one it does not
       -- know is 501 (nginx answers 405 or 400).

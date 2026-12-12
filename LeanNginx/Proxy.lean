@@ -50,11 +50,14 @@ def upstreamFields (host method : Bytes) (hs : List (Bytes × Bytes)) (bodyLen :
   (if bodyLen > 0 || needsLength method then [(b!"Content-Length", decDigits bodyLen)] else []) ++
   forwardable hs
 
+/-- The request line sent to the upstream: the proxy's own version, HTTP/1.1 (RFC 9112 §2.3: an
+intermediary sends its own version), with `Connection: close` in the fields, so the upstream
+closes after answering (nginx with `proxy_http_version 1.1` and no upstream keep-alive). -/
 def upstreamLine (method target : Bytes) : Bytes :=
-  method ++ [32] ++ target ++ b!" HTTP/1.0" ++ crlf
+  method ++ [32] ++ target ++ b!" HTTP/1.1" ++ crlf
 
-/-- The request head sent to the upstream (HTTP/1.0, so the upstream closes after answering);
-the body (`bodyLen` bytes) follows it. -/
+/-- The request head sent to the upstream (HTTP/1.1 with `Connection: close`, so the upstream
+closes after answering); the body (`bodyLen` bytes) follows it. -/
 def upstreamHead (method target host : Bytes) (hs : List (Bytes × Bytes)) (bodyLen : Nat) : Bytes :=
   upstreamLine method target ++ (upstreamFields host method hs bodyLen).flatMap renderField ++ crlf
 
@@ -144,9 +147,6 @@ inductive UpFailure where
 def upstreamErrorCode : UpFailure → Nat
   | .timeout => 504
   | _ => 502
-
-/-- At most this many interim (1xx) responses are skipped before the upstream counts as broken. -/
-def maxInterim : Nat := 8
 
 /-- Can the client tell where the relayed body ends without the connection closing? -/
 def UpFrame.delimited : UpFrame → Bool
@@ -285,6 +285,56 @@ def RelaySt.feed : RelaySt → ByteArray → RelaySt × RelayOut
     (if r.1 = .done then .finished else if r.1 = .err then .broken else .chunks r.1, .data r.2.1)
   | .toClose, d => (.toClose, .prefix d.size)
   | s, _ => (s, .prefix 0)
+
+/-- The relay after the upstream closed its connection: a body that ends at the close is complete
+(RFC 9112 §6.3 rule 8); a counted or chunked body that has not ended is cut short (`broken`,
+RFC 9112 §8: incomplete); a finished or broken relay stays as it is. -/
+def RelaySt.close : RelaySt → RelaySt
+  | .toClose => .finished
+  | .finished => .finished
+  | _ => .broken
+
+/-! ## Re-framing a body of unknown length for the client (RFC 9112 §7.1, §8)
+
+An upstream body that is chunked or ends at the upstream's close has no length the client could
+check. To an HTTP/1.1 client the proxy sends it chunked (as nginx does): every piece of data it
+relays is one chunk, and the last chunk (`0` CRLF CRLF) follows only when the upstream's body
+ended as its framing says. If the upstream breaks off, or its chunked encoding is bad, the
+connection is closed without the last chunk, so the client sees an incomplete message
+(`relayChunkedWire_complete`, `relayChunkedWire_cut`). An HTTP/1.0 client gets the bytes as they
+are and the close, as before. -/
+
+/-- Does the client get the upstream's body chunked? An HTTP/1.1 client, a body to send (not
+HEAD), and an upstream body without a length (`chunked`, or until the close). -/
+def chunkOut (minor : Nat) (head : Bool) (fr : UpFrame) : Bool :=
+  minor != 0 && !head && (fr == .chunked || fr == .close)
+
+/-- The client's response fields for a proxied answer: `clientFields`, and
+`Transfer-Encoding: chunked` when the body is re-framed (`chunkOut`). -/
+def relayFields (base : List (Bytes × Bytes)) (code : Nat) (hs : List (Bytes × Bytes))
+    (fr : UpFrame) (adds : List (Bytes × Bytes)) (keep chunked : Bool) : List (Bytes × Bytes) :=
+  clientFields base code hs fr adds keep ++
+    (if chunked then [(b!"Transfer-Encoding", b!"chunked")] else [])
+
+/-- The size line of a chunk of `n` bytes: lower-case hex digits and CRLF. -/
+def chunkHead (n : Nat) : Bytes := hexDigitsB n ++ crlf
+
+/-- One relayed piece of data as a chunk: size line, data, CRLF; nothing for no data (a chunk of
+size 0 would end the body). -/
+def chunkWire (d : Bytes) : Bytes := if d.isEmpty then [] else chunkHead d.length ++ d ++ crlf
+
+/-- The last chunk and the empty trailer section: the end of a chunked body. -/
+def lastChunk : Bytes := b!"0" ++ crlf ++ crlf
+
+/-- One piece from the upstream, for a client that gets the body chunked: the next state, the
+data as a chunk, and the last chunk when the body ends with this piece. -/
+def RelaySt.feedChunked (st : RelaySt) (d : ByteArray) : RelaySt × Bytes :=
+  let r := st.feed d
+  (r.1, chunkWire (r.2.bytes d) ++ (if r.1.complete then lastChunk else []))
+
+/-- The upstream closed: for a chunked client, the last chunk when the close ends the body. -/
+def RelaySt.eofChunked (st : RelaySt) : RelaySt × Bytes :=
+  (st.close, if st.waiting && st.close.complete then lastChunk else [])
 
 /-! ## `Transfer-Encoding: chunked` (RFC 9112 §7.1) -/
 

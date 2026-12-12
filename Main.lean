@@ -1,6 +1,9 @@
+import LeanNginx.Prefix
 import LeanNginx.Proxy
 import LeanNginx.ProxyManners
 import LeanNginx.Serve
+import LeanNginx.Shell
+import LeanNginx.TlsLink
 import LeanTLS.Server
 import Zip.Native.Gzip
 import Std.Async
@@ -8,38 +11,31 @@ import Std.Data.HashMap
 /-!
 # lnginx — the IO shell
 
-Everything that touches sockets, files and clocks lives here; every decision is made by the
-pure, specified code in `LeanNginx/`: the connection loop (`connStep`: read more, answer, where
-the next request starts, refuse and close; `chunkNext` for chunked request bodies; `keepAfter`),
-request parsing (`parseRequest`), the values taken from outside (`clientOf` for the peer,
-`requestVars`, `usersFor` over `userTable`, `pickIdentityBy`), the whole answer with
-internal redirects and `error_page` (`answerRequest`: 421, then `serveRequest` over
-`route`/`routeAuth`, then `condFinal`), file answers (`filePlan`, `gzipHeaders`), the proxy's request and
-response heads and body framing (`proxyPlan`, `proxyHead`, `upHeadStep`, `upstreamVerdict`,
-`interimWire`, `clientFields`, `relayMode`, `RelaySt.feed`), responses (`renderHead`, `simpleWire`, `errorPage`, `autoindexPage`) and
-log lines (`accessLine`, `cycleLogLine`), timeouts (`headTimeoutMs`, `clientBodyTimeoutMs`,
-`sendTimeoutMs`, `upstreamTimeoutMs`). This file only moves bytes; it is not covered by specs
-(`LeanNginx/SpecConn.lean` says what the functions it calls guarantee).
+What is about the operating system lives here: sockets and their deadlines (`recvW`, `sendW`, the
+`sweeper` watchdog, `abortSocket`), the TLS handshake and records (LeanTLS), `stat` with exact
+names on case-insensitive file systems (`statPath`), the small-file cache, the clocks, the logs,
+DNS and `connect`, listeners and worker processes, configuration loading (`include`).
+
+The connection loop itself (reading requests, answering them, files, the reverse proxy, the
+relay, the access log) is `LeanNginx/Shell.lean`, generic over these effects: `serveConn` below
+hands it `ioOps` and the connection's `Shell.Link`, and `Shell.serveConn` runs. The same generic
+functions, run over a pure model of the effects, are what `LeanNginx/SpecShell.lean` proves
+(R43–R46); every decision they make is a pure function with a spec (`connStep`, `chunkNext`,
+`answerRequest`, `filePlan`, `proxyPlan`, `upHeadStep`, `upstreamVerdict`, `RelaySt.feed`, …).
 
 Networking uses Lean's built-in `Std.Async` (libuv); TLS 1.3 comes from LeanTLS
-(`LeanTLS.Server`). The only hand-written C is `c/reuseport.c` (a small SO_REUSEPORT and
-socket-abort shim); everything else is Lean or compiler-generated.
--/
-open Std.Async Std.Net LeanNginx
+(`LeanTLS.Server`). Hand-written C: `c/reuseport.c` (SO_REUSEPORT bind and the socket abort of
+`send_timeout`; each function's contract is stated there) and lean-zip's C files, which the gzip
+path links; everything else is Lean or compiler-generated.
+-/open Std.Async Std.Net LeanNginx
 
 def version : String := "0.1.0"
 
 /-! ## Small helpers -/
 
-def bytesOf (b : Bytes) : ByteArray := ⟨b.toArray⟩
-
 def nowSecs : IO Int := return (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.val
 
 def eprintln (s : String) : IO Unit := IO.eprintln s!"lnginx: {s}"
-
-def isAbs (b : Bytes) : Bool := b.head? == some 47
-
-def resolveIn (dir : Bytes) (p : Bytes) : Bytes := if isAbs p then p else dir ++ [47] ++ p
 
 def addrString : SocketAddress → String
   | .v4 a => (IPAddr.v4 a.addr).toString
@@ -85,19 +81,6 @@ partial def expandIncludes (confDir : Bytes) (depth : Nat) : List Directive → 
     else match d.block with
       | some b => pure (.mk d.name d.args (some (← expandIncludes confDir depth b)) :: rest)
       | none => pure (d :: rest)
-
-def absSettings (pfx : Bytes) (s : Settings) : Settings :=
-  { s with root := (resolveIn pfx ·) <$> s.root }
-
-/-- Relative `root`/`alias` paths are relative to the prefix, as in nginx. -/
-def absolutize (pfx : Bytes) (c : Config) : Config :=
-  let http := c.http
-  let hs := absSettings pfx { http.s with root := http.s.root <|> some defaultRoot }
-  let servers := http.servers.map fun sv =>
-    { sv with s := absSettings pfx sv.s,
-              locations := sv.locations.map fun l =>
-                { l with s := absSettings pfx l.s, alias := (resolveIn pfx ·) <$> l.alias } }
-  { c with http := { http with s := hs, servers } }
 
 def loadConfig (pfx confFile : String) : IO (Config × List String) := do
   let txt ← try IO.FS.readBinFile confFile catch e =>
@@ -159,6 +142,12 @@ structure Env where
   caseless : List Bytes := []
   /-- This server's `Via` pseudonym (random per start, shared by its worker processes). -/
   via : Bytes := b!"lnginx"
+  /-- The number of the next multipart boundary to try (`multipartAnswer`; nginx counts from 1). -/
+  boundarySeq : IO.Ref Nat
+  /-- The `limit_req`/`limit_conn` zones and the latest clock reading the limiter used (`LimState`).
+  Changed only by `limTrans` (the shell's `Ops.limit` calls), under the mutex, so the calls of all
+  connections are one sequence in time order, as `limit_req_window` assumes. -/
+  limiter : Std.Mutex (Limiter × Nat)
 
 def Env.http (e : Env) : HttpConf := e.cfg.http
 
@@ -261,7 +250,7 @@ opaque abortSocket (socket : @& Std.Internal.UV.TCP.Socket) : IO Unit
 not read) is failed by the watchdog, which closes the connection.
 
 The deadline is per write call, not per progress as in nginx: a call must finish within 60 s.
-Calls are bounded (file bodies go out in 256 KiB pieces, `sendFileRange`; in-memory bodies are
+Calls are bounded (file bodies go out in 256 KiB pieces, `Shell.sendPieces`; in-memory bodies are
 at most a 64 KiB file plus head, a listing or error page, or a gzip encoding of at most
 `gzipMaxSize` input), so only a client reading slower than about 4 KiB/s for a whole call is cut
 off, where nginx would wait as long as some bytes move every 60 s. -/
@@ -284,110 +273,38 @@ partial def sweeper (reg : Registry) : Async Unit := do
       try abortSocket w.sock.native catch _ => pure ()
   sweeper reg
 
-/-- Register a socket with the watchdog for the duration of `k`. -/
-def withWatch (env : Env) (c : TCP.Socket.Client) (k : Watch → Async α) : Async α := do
+/-- Register a socket with the watchdog; returns its watch and its registry key. -/
+def watch (env : Env) (c : TCP.Socket.Client) : BaseIO (Watch × Nat) := do
   let id ← env.nextId.modifyGet fun n => (n, n + 1)
   let w : Watch := { sock := c, deadline := ← IO.mkRef 0, sendDeadline := ← IO.mkRef 0, limit := ← IO.mkRef 0 }
   env.watches.atomically (modify (·.insert id w))
-  try k w finally env.watches.atomically (modify (·.erase id))
+  return (w, id)
 
-/-- A client connection: plain TCP or TLS. -/
-structure Link where
-  /-- `none` = timed out, `some none` = closed. -/
-  recv : Nat → Async (Option (Option ByteArray))
-  send : ByteArray → Async Unit
-  close : Async Unit
-  /-- `http` or `https` -/
-  scheme : Bytes
-  /-- The SNI name the TLS handshake asked for (`none` on plain TCP, or without SNI). -/
-  sni : Option Bytes := none
-  /-- Set the connection's hard read limit (monotonic ms, 0 = none); see `Watch.limit`. -/
-  limit : Nat → BaseIO Unit
+def unwatch (env : Env) (id : Nat) : BaseIO Unit :=
+  env.watches.atomically (modify (·.erase id))
 
-def tcpLink (w : Watch) : Link where
+/-- Register a socket with the watchdog for the duration of `k`. -/
+def withWatch (env : Env) (c : TCP.Socket.Client) (k : Watch → Async α) : Async α := do
+  let (w, id) ← watch env c
+  try k w finally unwatch env id
+
+/-- A plain TCP connection (`Shell.Link`). -/
+def tcpLink (w : Watch) : Shell.Link Async where
   recv := recvW w
   send := sendW w
   close := do try w.sock.shutdown catch _ => pure ()
   scheme := b!"http"
-  limit := w.limit.set
+  limit n := w.limit.set n
 
-def tlsLink (t : LeanTLS.Server.Conn) (w : Watch) : Link where
-  recv := t.read
-  send := t.write
-  close := do t.close; try w.sock.shutdown catch _ => pure ()
-  scheme := b!"https"
-  sni := t.serverName.map ofStr
-  limit := w.limit.set
+/-- A TLS connection (`tlsLinkOf`, `LeanNginx/TlsLink.lean`): application data goes through
+LeanTLS's `Conn.write`/`read`, and closing sends `close_notify` (`Conn.close`) before the socket is
+shut down (R73). -/
+def tlsLink (t : LeanTLS.Server.Conn) (w : Watch) : Shell.Link Async :=
+  tlsLinkOf t (try w.sock.shutdown catch _ => pure ()) (fun n => w.limit.set n)
 
-def sendB (c : Link) (b : Bytes) : Async Unit := c.send (bytesOf b)
+/-! ## Files -/
 
-def closeConn (c : Link) : Async Unit := do
-  try c.close catch _ => pure ()
-
-/-- Read from `c` while `connStep` says `readHead`; return the buffer and the first other step.
-The head must be complete by `deadline` (monotonic ms, `headTimeoutMs`): a client that sends a
-byte now and then cannot keep the connection open by doing so. `none`: the client closed or timed
-out. -/
-partial def readStep (c : Link) (buf : ByteArray) (scan deadline maxBody : Nat) :
-    Async (Option (ByteArray × ConnStep)) := do
-  match connStep buf scan maxBody with
-  | .readHead k =>
-    let now ← IO.monoMsNow
-    if now ≥ deadline then return none
-    match ← c.recv (deadline - now) with
-    | some (some d) => readStep c (buf ++ d) k deadline maxBody
-    | _ => return none
-  | s => return some (buf, s)
-
-/-- Read until the buffer holds `need` bytes (`ms` per read, nginx's `client_body_timeout`). -/
-partial def readBody (c : Link) (buf : ByteArray) (need : Nat) (ms : Nat) :
-    Async (Option ByteArray) := do
-  if buf.size ≥ need then return some buf
-  match ← c.recv ms with
-  | some (some d) => readBody c (buf ++ d) need ms
-  | _ => return none
-
-/-- How reading a chunked request body ended. -/
-inductive ChunkedRead where
-  /-- The decoded body and the bytes after it (where the next request starts). -/
-  | ok (body rest : ByteArray)
-  /-- Refused with this status (400 malformed, 413 too large); the connection is closed. -/
-  | refused (code : Nat)
-  /-- The client closed or timed out. -/
-  | gone
-
-/-- Read a chunked request body: `chunkNext` decides everything (where the body ends and so where
-the next request starts, what is data, the limit); this loop only feeds it each piece as it
-arrives (`clientBodyTimeoutMs` per read) and collects the decoded bytes. `100 Continue` is sent
-once, before the first wait, if the client asked for it. -/
-partial def readChunked (c : Link) (limit : Nat) (wants100 : Bool) (st : ChunkSt) (total : Nat)
-    (acc piece : ByteArray) : Async ChunkedRead := do
-  let (v, out) := chunkNext limit st total piece
-  let acc := if out.isEmpty then acc else acc ++ bytesOf out
-  match v with
-  | .done rest => return .ok acc rest
-  | .refuse code => return .refused code
-  | .more st' total' =>
-    if wants100 then sendB c continueWire
-    match ← c.recv clientBodyTimeoutMs with
-    | some (some d) => readChunked c limit false st' total' acc d
-    | _ => return .gone
-
-/-! ## Responses -/
-
-structure Out where
-  status : Nat
-  sent : Nat
-  keep : Bool
-
-/-- The `Date` value for `now`, formatted at most once a second. -/
-def dateFor (env : Env) (now : Int) : BaseIO Bytes := do
-  let (t, d) ← env.dateCache.get
-  if t == now then return d
-  let d := httpDate now
-  env.dateCache.set (now, d)
-  return d
-
+/-- Files up to this size are kept in the small-file cache, up to `cacheMaxBytes` in all. -/
 def cacheMaxFile : Nat := 1048576
 def cacheMaxBytes : Nat := 67108864
 
@@ -425,51 +342,6 @@ def gzipCached (env : Env) (path : String) (size : Nat) (mtime : Int) (level : N
                      bytes := c.bytes + z.size : FileCache }
   return z
 
-/-- `Server` and `Date` (`baseHeaders`), with the cached date. -/
-def baseHeadersIO (env : Env) : IO (List (Bytes × Bytes)) := do
-  return baseHeaders env.http.serverTokens (← dateFor env (← nowSecs))
-
-/-- `Server` and `Date` for the time `now`. -/
-def baseHeadersAt (env : Env) (now : Int) : BaseIO (List (Bytes × Bytes)) := do
-  return baseHeaders env.http.serverTokens (← dateFor env now)
-
-/-- Send an in-memory response (`simpleWire`); `keep` is the pure `keepAfter` decision, and the
-`Connection` header says the same. -/
-def sendSimple (env : Env) (c : Link) (head : Bool) (keep : Bool) (code : Nat)
-    (ctype : Bytes) (body : Bytes) (extra : List (Bytes × Bytes)) : Async Out := do
-  sendB c (simpleWire head code (← baseHeadersIO env) ctype body (extra ++ [connHeader keep]))
-  return { status := code, sent := if head || bodyless code || code == 205 then 0 else body.length, keep }
-
-/-- Send an in-memory `Final` (`.simple`); other answers are not in-memory and send nothing. -/
-def sendFinalSimple (env : Env) (c : Link) (head keep : Bool) : Final → Async Out
-  | .simple code ct b ex => sendSimple env c head keep code ct b ex
-  | _ => return { status := 444, sent := 0, keep := false }
-
-/-- nginx's error page for `code`, with `Connection: close` (used where the request stream is in
-doubt or the connection is closed anyway: framing errors, upstream failures). -/
-def sendErrorPage (env : Env) (c : Link) (head : Bool) (code : Nat)
-    (extra : List (Bytes × Bytes) := []) : Async Out :=
-  sendSimple env c head false code b!"text/html" (errorPage code env.http.serverTokens) extra
-
-/-- Send `len` bytes of a file starting at `off`. Returns the number of bytes sent.
-Lean 4.35's `IO.FS.Handle` has no seek, so the offset of a range request is skipped by reading,
-in 1 MiB chunks (one read per MiB; no extern shim for `lseek`). -/
-def sendFileRange (c : Link) (path : String) (off len : Nat) : Async Nat := do
-  let h ← IO.FS.Handle.mk path .read
-  let mut skipped := 0
-  while skipped < off do
-    let chunk ← h.read (min (off - skipped) 1048576).toUSize
-    if chunk.isEmpty then break
-    skipped := skipped + chunk.size
-  let mut left := len
-  while left > 0 do
-    let chunk ← h.read (min left 262144).toUSize
-    if chunk.isEmpty then break
-    let chunk := if chunk.size > left then chunk.extract 0 left else chunk
-    c.send chunk
-    left := left - chunk.size
-  return len - left
-
 /-! ## Reverse proxy -/
 
 /-- nginx's default `proxy_connect_timeout` (the directive is accepted but not parsed). -/
@@ -492,269 +364,69 @@ def connectUpstream (up : Upstream) : Async TCP.Socket.Client := do
     throw <| IO.userError "connection timed out"
   return sock
 
-inductive UpHead where
-  | ok (head : ByteArray) (rest : ByteArray)
-  | closed
-  | timeout
-  | tooLarge
+/-- An upstream connection: registered with the watchdog until it is closed (`Shell.proxyOn`
+closes it on every path). -/
+def connectLink (env : Env) (up : Upstream) : Async (Shell.Link Async) := do
+  let sock ← connectUpstream up
+  let (w, id) ← watch env sock
+  let l := tcpLink w
+  return { l with close := do (try l.close catch _ => pure ()); unwatch env id }
 
-/-- Read an upstream response head: `upHeadStep` says whether the bytes so far hold one. -/
-partial def readUpHead (c : Link) (buf : ByteArray) (scan deadline : Nat) : Async UpHead := do
-  match upHeadStep buf scan with
-  | .head h rest => pure (.ok h rest)
-  | .tooLarge => pure .tooLarge
-  | .more k =>
-    let now ← IO.monoMsNow
-    if now ≥ deadline then return .timeout
-    match ← c.recv (deadline - now) with
-    | none => pure .timeout
-    | some none => pure .closed
-    | some (some d) => readUpHead c (buf ++ d) k deadline
+/-! ## The effects, for `Shell` -/
 
-/-- Send what `RelaySt.feed` said to send of the piece `d`; the number of bytes sent. -/
-def sendRelayOut (c : Link) (d : ByteArray) : RelayOut → Async Nat
-  | .prefix k => do
-    let k := min k d.size
-    if k > 0 then c.send (if k == d.size then d else d.extract 0 k)
-    return k
-  | .data b => do
-    unless b.isEmpty do sendB c b
-    return b.length
-
-/-- Relay an upstream body: feed `piece` to `RelaySt.feed`, send what it says, and read the next
-piece (`upstreamTimeoutMs`) while the state is `waiting`. `(sent, complete)`: complete only when
-the body, as its framing delimits it, was sent whole (`RelaySt.complete`). -/
-partial def relayLoop (up c : Link) (st : RelaySt) (piece : ByteArray) (acc : Nat) :
-    Async (Nat × Bool) := do
-  if !st.waiting then return (acc, st.complete)
-  let (st', out) := st.feed piece
-  let n ← sendRelayOut c piece out
-  if !st'.waiting then return (acc + n, st'.complete)
-  match ← up.recv upstreamTimeoutMs with
-  | some (some d) => relayLoop up c st' d (acc + n)
-  | _ => return (acc + n, false)
-
-/-- Relay the body (`relayMode`), starting with the bytes read after the head. Errors on either
-side end the relay (incomplete); the caller then closes both connections. -/
-def relayBody (up c : Link) (mode : RelayMode) (rest : ByteArray) : Async (Nat × Bool) := do
-  try relayLoop up c (RelaySt.start mode) rest 0
-  catch _ => return (0, false)
-
-/-- Proxy a request: `proxyPlan` decides (508 for a request that already went through this
-server, the `OPTIONS`/`Max-Forwards: 0` answer, or the fields to forward), then `proxyHead` + body
-to the upstream; interim (1xx) answers are relayed as `interimWire` says, the final one with
-`clientFields`. Once the head is sent to the client, no other response is ever written on this
-connection: a failure while relaying closes it. -/
-def proxyRequest (env : Env) (c : Link) (req : Request) (body : ByteArray)
-    (up : Upstream) (target method : Bytes) (adds sets : List (Bytes × Bytes)) (vars : Vars) :
-    Async Out := do
-  let head := req.method == b!"HEAD"
-  let ka := env.http.keepaliveTimeout
-  let fields ← match proxyPlan env.via req.minor method (upstreamHost up) req.headers body.size
-      (proxyLookup req.headers vars up) sets with
-    | .forward fs => pure fs
-    | .loop =>
-      eprintln s!"request loop detected: Via already names this server, not forwarded to {up.host}:{up.port}"
-      return ← sendErrorPage env c head 508
-    | .badMaxForwards => return ← sendErrorPage env c head 400
-    | .options => return ← sendSimple env c head (keepAfter ka req 200 true) 200 b!"text/plain" [] []
-  let upSock? ← try (some <$> connectUpstream up) catch e => do
-    eprintln s!"connect() to {up.host}:{up.port} failed ({e}) while connecting to upstream"
-    pure none
-  let some sock := upSock? | sendErrorPage env c head 502
-  withWatch env sock fun uw => do
-  let us := tcpLink uw
-  let headSent ← IO.mkRef false
-  try
-    us.send (bytesOf (proxyHead method target fields) ++ body)
-    let deadline := (← IO.monoMsNow) + upstreamTimeoutMs
-    let mut buf := ByteArray.empty
-    let mut res : Except UpFailure (Nat × List (Bytes × Bytes) × UpFrame × ByteArray) := .error .bad
-    for _ in [0:maxInterim] do
-      match ← readUpHead us buf 0 deadline with
-      | .ok h rest =>
-        match upstreamVerdict h.toList with
-        | .interim code ihs =>
-          let w := interimWire req.minor code ihs
-          unless w.isEmpty do sendB c w
-          buf := rest
-        | .final code hs fr => res := .ok (code, hs, fr, rest); break
-        | .bad => res := .error .bad; break
-      | .timeout => res := .error .timeout; break
-      | .closed => res := .error .closed; break
-      | .tooLarge => res := .error .tooLarge; break
-    match res with
-    | .error e => closeConn us; sendErrorPage env c head (upstreamErrorCode e)
-    | .ok (code, hs, fr, rest) =>
-      let keep := keepAfter ka req code fr.delimited
-      sendB c (renderHead code (clientFields (← baseHeadersIO env) code hs fr adds keep))
-      headSent.set true
-      let (n, complete) ← relayBody us c (relayMode head fr) rest
-      closeConn us
-      return { status := code, sent := n, keep := keepAfter ka req code (fr.delimited && complete) }
-  catch e =>
-    eprintln s!"upstream {up.host}:{up.port}: {e}"
-    closeConn us
-    if ← headSent.get then return { status := 502, sent := 0, keep := false }
-    sendErrorPage env c head 502
-
-/-! ## Request handling -/
-
-/-- `19/Nov/2026:10:00:00 +0000` -/
-def logTime (t : Int) : String :=
-  let s := t.toNat
-  let (y, m, d) := civil (s / 86400)
-  let rem := s % 86400
-  toStr (pad2 d ++ [47] ++ monthNames.getD (m - 1) [] ++ [47] ++ decDigits y ++ [58] ++
-    pad2 (rem / 3600) ++ [58] ++ pad2 (rem % 3600 / 60) ++ [58] ++ pad2 (rem % 60)) ++ " +0000"
-
-def accessLog (env : Env) (peer : String) (reqLine : Bytes) (req? : Option Request) (o : Out) :
-    IO Unit := do
-  let some m := env.log | return
-  let hdr (n : Bytes) : Option Bytes := req?.bind (header? ·.headers n)
-  let line := accessLine (ofStr peer) (ofStr (logTime (← nowSecs))) reqLine o.status o.sent
-    (hdr b!"referer") (hdr b!"user-agent")
-  m.atomically do
-    let h ← get
-    h.write (bytesOf line)
-    h.flush
-
-/-- Answer the stat questions of a serve program. -/
-def runServe (caseless : List Bytes) : SStep → IO Final
-  | .done f => pure f
-  | .stat p k => do
-    let r ← statPath caseless p
-    runServe caseless (k r)
-
-/-- Send a file answer as `filePlan` says. One clock reading is both the `Date` and the `now` of
-`filePlan`, so `Last-Modified` is never later than `Date`. -/
-def sendFile (env : Env) (c : Link) (req : Request) (path : Bytes) (size : Nat) (mtime : Int)
-    (eff : Settings) (err : Option (Nat × List (Bytes × Bytes))) : Async Out := do
-  let head := req.method == b!"HEAD"
-  let ka := env.http.keepaliveTimeout
-  -- `statPath` only reports paths that are valid UTF-8, so this is never taken
-  let some pathS := toStrStrict? path | sendErrorPage env c head 500
-  let now ← nowSecs
-  let base ← baseHeadersAt env now
-  match filePlan env.http.types req path size mtime now eff err with
-  | .gzip level hdrs sendBody =>
-    let z ← gzipCached env pathS size mtime level
-    let keep := keepAfter ka req 200 true
-    sendB c (renderHead 200 (base ++ hdrs z.size ++ [connHeader keep]))
-    if sendBody then c.send z
-    return { status := 200, sent := if sendBody then z.size else 0, keep }
-  | .plain st hs body =>
-    let keep := keepAfter ka req st true
-    let hdr := renderHead st (base ++ hs ++ [connHeader keep])
-    match body with
-    | some (off, len) =>
-      -- small whole files: header and body in one write (one event-loop operation)
-      if off == 0 && len == size && size ≤ 65536 then
-        let data ← readFileCached env pathS size mtime
-        if data.size == size then
-          c.send (bytesOf hdr ++ data)
-          return { status := st, sent := size, keep }
-      sendB c hdr
-      let n ← sendFileRange c pathS off len
-      return { status := st, sent := n, keep := keepAfter ka req st (n == len) }
-    | none => sendB c hdr; return { status := st, sent := 0, keep }
-
-/-- Serve one parsed request: `answerRequest` decides (421 for a misdirected request, internal
-redirects, `error_page`, at most `maxHops` hops, preconditions), this function only moves the
-bytes. -/
-def handle (env : Env) (port : Nat) (peer : String) (client : ClientAddr) (c : Link) (req : Request)
-    (body : ByteArray) : Async Out := do
-  let head := req.method == b!"HEAD"
-  let ka := env.http.keepaliveTimeout
-  let f ← runServe env.caseless
-    (answerRequest env.http port (c.scheme == b!"https") c.sni req
-      (requestVars port (ofStr peer) client c.scheme req) (usersFor env.users))
-  let f ← match f with
-    | .cycle uri => do eprintln (toStr (cycleLogLine uri)); pure (cycleFinal env.http)
-    | f => pure f
-  match f with
-  | .simple code ct b ex => sendSimple env c head (keepAfter ka req code true) code ct b ex
-  | .listing dir uri code ex =>
-    let es ← listDir dir
-    sendSimple env c head (keepAfter ka req code true) code b!"text/html" (autoindexPage uri es) ex
-  | .file path size mtime eff err => sendFile env c req path size mtime eff err
-  | .proxy up target method fwd adds sets pv =>
-    proxyRequest env c req (if fwd then body else .empty) up target method adds sets pv
-  | .close | .cycle _ => return { status := 444, sent := 0, keep := false }
-
-/-- The connection loop: I/O around `connStep`, which makes every decision. It reads while the
-step says `readHead` (until `headTimeoutMs`) or `readBody`, answers `serve` and continues with
-exactly the step's `rest` when the answer keeps the connection open (`keepAfter`), reads a chunked
-body with `chunkNext` (which gives the rest), and sends `refuse` and closes. -/
-partial def connLoop (env : Env) (port : Nat) (peer : String) (client : ClientAddr) (c : Link)
-    (buf : ByteArray) (first : Bool) : Async Unit := do
-  let deadline := (← IO.monoMsNow) + headTimeoutMs env.http first
-  let maxBody := bodyLimit env.http
-  c.limit deadline
-  let res ← readStep c buf 0 deadline maxBody
-  c.limit 0
-  let some (buf, s) := res | closeConn c
-  -- a pending body: 100 Continue if asked (RFC 9110 §10.1.1), then read it and step again
-  let s ← match s with
-    | .readBody req need =>
-      if req.wants100Continue then sendB c continueWire
-      match ← readBody c buf need clientBodyTimeoutMs with
-      | some all => pure (connStep all 0 maxBody)
-      | none => pure s
-    | s => pure s
-  match s with
-  | .serve req line body rest =>
-    let o ← handle env port peer client c req body
-    accessLog env peer line (some req) o
-    if o.keep then connLoop env port peer client c rest false else closeConn c
-  | .chunked req line piece =>
-    match ← readChunked c maxBody req.wants100Continue .start 0 .empty piece with
-    | .ok body rest =>
-      let o ← handle env port peer client c req body
-      accessLog env peer line (some req) o
-      if o.keep then connLoop env port peer client c rest false else closeConn c
-    | .refused code =>
-      let o ← sendErrorPage env c (req.method == b!"HEAD") code
-      accessLog env peer line (some req) o
-      closeConn c
-    | .gone => closeConn c
-  | .refuse code headOnly req line =>
-    let o ← sendErrorPage env c headOnly code
-    accessLog env peer line req o
-    closeConn c
-  | .readHead _ | .readBody .. => closeConn c
+/-- The real effects: clocks, `stat` (`statPath`), the file cache, the logs, upstream
+connections. `Shell`'s loops run over these. -/
+def ioOps (env : Env) : Shell.Ops Async where
+  monoMs := (IO.monoMsNow : BaseIO Nat)
+  nowSecs := (nowSecs : IO Int)
+  dateCache := (env.dateCache.get : BaseIO _)
+  setDateCache p := (env.dateCache.set p : BaseIO _)
+  stat p := (statPath env.caseless p : IO _)
+  listDir p := (listDir p : IO _)
+  readWhole p s mt := (readFileCached env p s mt : IO _)
+  gzipFile p s mt l := (gzipCached env p s mt l : IO _)
+  openFile p := do
+    let h ← (IO.FS.Handle.mk p .read : IO _)
+    return { read := fun n => (h.read n.toUSize : IO _) }
+  logLine line := match env.log with
+    | none => pure ()
+    | some m => (m.atomically do
+        let h ← get
+        h.write (Shell.bytesOf line)
+        h.flush : IO _)
+  warn s := (eprintln s : IO _)
+  connect up := connectLink env up
+  boundarySeq := (env.boundarySeq.get : BaseIO _)
+  setBoundarySeq k := (env.boundarySeq.set k : BaseIO _)
+  limit call := (env.limiter.atomically (modifyGet (limTrans env.cfg.http.reqZones env.cfg.http.connZones call)) : BaseIO _)
+  sleep ms := Std.Async.sleep (.ofNat ms)
 
 /-- The TLS identity for an SNI name on `port` (`pickIdentityBy`): `certServer`'s, else the first
 on the port that has one. -/
 def pickIdentity (env : Env) (port : Nat) (sni : Option String) : Option LeanTLS.Server.Identity :=
   pickIdentityBy (fun sv => (env.idents[sv.idx]?).join) env.http.servers port (sni.map ofStr)
 
+/-- One accepted connection: register it with the watchdog, restrict the configuration to its
+local address (`Config.atLocal`, R24), and run `Shell.serveConn` over it. -/
 def serveConn (env : Env) (port : Nat) (ssl : Bool) (c : TCP.Socket.Client) : Async Unit :=
   withWatch env c fun w => do
   -- only the servers of the local address the client connected to (`Config.atLocal`, R24)
   let la ← try (clientOf <$> c.getSockName) catch _ => pure .unknown
   let env := { env with cfg := env.cfg.atLocal la port }
   let sa ← try (some <$> c.getPeerName) catch _ => pure none
-  let peer := (sa.map addrString).getD "-"
   -- the TCP peer: behind a load balancer this is the balancer (no `set_real_ip_from`)
-  let client := (sa.map clientOf).getD .unknown
-  let plain := tcpLink w
-  if !ssl then
-    try connLoop env port peer client plain .empty true
-    catch _ => closeConn plain
-    return
+  let cx : Shell.Ctx := { http := env.http, users := env.users, via := env.via, port,
+                          peer := (sa.map addrString).getD "-", client := (sa.map clientOf).getD .unknown,
+                          logging := env.log.isSome, fuel := Shell.bigFuel }
   let tr : LeanTLS.Server.Transport := { recv := recvW w, send := sendW w }
-  try
+  let accept : Async (Shell.Accepted Async) := do
     -- the whole handshake within 60 s, however slowly its records arrive
     w.limit.set ((← IO.monoMsNow) + clientHeaderTimeoutMs)
     match ← LeanTLS.Server.accept tr (pickIdentity env port) clientHeaderTimeoutMs with
-    | .tls t => w.limit.set 0; connLoop env port peer client (tlsLink t w) .empty true
-    | .plain _ =>
-      let o ← sendFinalSimple env plain false false (plainOnTlsFinal env.http)
-      accessLog env peer [] none o
-      closeConn plain
-    | .failed _ => closeConn plain
-  catch _ => closeConn plain
+    | .tls t => w.limit.set 0; return .tls (tlsLink t w)
+    | .plain _ => return .plain
+    | .failed _ => return .failed
+  Shell.serveConn (ioOps env) cx ssl (tcpLink w) accept
 
 /-! ## Listeners and main -/
 
@@ -937,9 +609,12 @@ def main (args : List String) : IO UInt32 := do
     if ← caselessDir d then caseless := d :: caseless
   unless caseless.isEmpty || quiet do
     IO.eprintln s!"  case-insensitive file system under {caseless.map toStr}: file names must match exactly"
+  -- the limiter's hashing seed (which list of a zone a client lands in), random per start
+  let limitSeed := (← IO.getRandomBytes 8).foldl (fun n b => n * 256 + b.toNat) 0
   let env : Env := { cfg, log, idents, users, caseless, watches := ← Std.Mutex.new {}, active := ← IO.mkRef 0, nextId := ← IO.mkRef 0,
-                     dateCache := ← IO.mkRef (0, []), fileCache := ← Std.Mutex.new {},
-                     via := ofStr via }
+                     dateCache := ← IO.mkRef (0, httpDate 0), fileCache := ← Std.Mutex.new {},
+                     boundarySeq := ← IO.mkRef 1, via := ofStr via,
+                     limiter := ← Std.Mutex.new (Limiter.init limitSeed cfg.http.reqZones cfg.http.connZones, 0) }
   -- listeners: one socket per distinct address:port (TLS if any `listen` on it says `ssl`)
   let listens := cfg.http.servers.flatMap (·.listens)
   let uniq := listens.foldl (fun acc l =>

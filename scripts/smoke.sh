@@ -46,6 +46,8 @@ http {
     location /files/ { autoindex on; }
     location /img { alias $(pwd)/html/files/; }
     location /api/ { proxy_pass http://127.0.0.1:$UP/; }
+    location /apix { proxy_pass http://127.0.0.1:$UP/; }
+    location = /r302 { return 302 /; }
     location = /health { default_type text/plain; return 200 "ok\n"; }
     location = /gone { return 410; }
     location ~* \.(gif|jpe?g)$ { return 200 "regex\n"; }
@@ -73,6 +75,10 @@ http {
     location ~ ^/admin\$ { return 200 "admin\n"; }
     location ~ ^/px/[[:digit:]]+\$ { return 200 "posix\n"; }
     location = /ru { return 200 "\$request_uri\n"; }
+    location ~ ^/capr/([a-z]+)/([0-9]+)\$ { return 200 "[\$2][\$1][\$3]\n"; }
+    location ~ ^/capt/(.*)\$ { try_files /files/\$1 =404; }
+    location ~ ^/capp/(.*)\$ { proxy_pass http://127.0.0.1:$UP/\$1; }
+    location ~ ^/capl/(a|ab)(c|bcd)(.*?)(d*)\$ { return 302 /x/\$1-\$2-\$3-\$4; }
     proxy_set_header X-Srv srv;
     location /hdr/ {
       proxy_pass http://127.0.0.1:$UP/;
@@ -81,6 +87,7 @@ http {
       proxy_set_header Host \$host;
       proxy_set_header X-Fwd \$proxy_add_x_forwarded_for;
     }
+    location /badhost/ { proxy_pass http://127.0.0.1:$UP/; proxy_set_header Host "*.wild.test"; }
     location /loop/ { proxy_pass http://127.0.0.1:$LOOPPORT; }
     error_page 404 /404.html;
   }
@@ -174,11 +181,19 @@ check "https P-256 share"  0 "$(echo | openssl s_client -connect 127.0.0.1:$TLSP
 check "https rejects 1.2"  1 "$(echo | openssl s_client -connect 127.0.0.1:$TLSPORT -tls1_2 2>&1 | grep -c 'alert protocol version')"
 check "https binary"       ok "$(curl -s --cacert "$TMP/ec.crt" $T/files/random.bin | cmp -s - html/files/random.bin && echo ok)"
 check "https keep-alive"   "1 0" "$(curl -s --cacert "$TMP/ec.crt" -o /dev/null -o /dev/null -w '%{num_connects} ' $T/ $T/files/data.json | sed 's/ $//')"
+# The client asks for a KeyUpdate (s_client's "K": update_requested) between two requests on one
+# connection: LeanTLS answers with its own KeyUpdate (RFC 9846 4.7.3) and both answers arrive (R73).
+KU=$( (printf 'GET /scheme HTTP/1.1\r\nHost: localhost\r\n\r\n'; sleep 0.5; echo K; sleep 0.5; printf 'GET /scheme HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'; sleep 1) | openssl s_client -connect 127.0.0.1:$TLSPORT -servername localhost -msg 2>&1)
+check "https KeyUpdate answered, both answers" "2 1" "$(echo "$KU" | grep -c '^HTTP/1.1 200') $(echo "$KU" | grep -c '^<<< .*KeyUpdate' | awk '{print ($1>0)}')"
 check "plain HTTP on TLS"  400 "$(code http://127.0.0.1:$TLSPORT/)"
 check "gzip encoding"      gzip "$(curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' $B/gz/page.html | tr -d '\r' | awk -F': ' 'tolower($1)=="content-encoding"{print $2}')"
 check "gzip roundtrip"     ok "$(curl -s --compressed $B/gz/page.html | cmp -s - "$TMP/page.html" && echo ok)"
 check "gzip off by default" "" "$(curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' $B/files/hello.txt | grep -i content-encoding)"
 check "gzip not for ranges" "" "$(curl -s -o /dev/null -D - -r 0-5 -H 'Accept-Encoding: gzip' $B/gz/page.html | grep -i content-encoding)"
+check "206 carries the Vary of the 200 (RFC 9110 15.3.7)" "Accept-Encoding" "$(curl -s -o /dev/null -D - -r 0-5 -H 'Accept-Encoding: gzip' $B/gz/page.html | tr -d '\r' | awk -F': ' 'tolower($1)=="vary"{print $2}')"
+touch -d "@$(( $(date +%s) + 3600 ))" "$TMP/fresh.html" 2>/dev/null || touch "$TMP/fresh.html"
+check "weak ETag for a file changed this second, strong for an older one" "W/ \"" "$(curl -s -o /dev/null -D - $B/gz/fresh.html | tr -d '\r' | awk -F': ' 'tolower($1)=="etag"{print substr($2,1,2)}') $(curl -s -o /dev/null -D - $B/files/hello.txt | tr -d '\r' | awk -F': ' 'tolower($1)=="etag"{print substr($2,1,1)}')"
+check "OPTIONS ignores If-Match, GET does not (RFC 9110 13.2.1)" "200 412" "$(code -X OPTIONS -H 'If-Match: "x"' $B/health) $(code -H 'If-Match: "x"' $B/health)"
 check "regex location"     "regex" "$(curl -s $B/a/b/C.JPG)"
 check "^~ beats regex"     "noregex" "$(curl -s $B/pics/x.gif)"
 # ReDoS: an ambiguous operator regex against a long crafted input must stay bounded.
@@ -224,7 +239,7 @@ check "accept proxy URI in prefix" 0 "$(printf 'http{server{listen 127.0.0.1:%d;
 check "access log"         1 "$(grep -c '"GET /files/hello.txt HTTP/1.1" 200 21' "$TMP/access.log" | awk '{print ($1>0)}')"
 # spec-review fixes (2026-11-29)
 check "204 has no body"    "204 200" "$(printf 'GET /nocontent HTTP/1.1\r\nHost: localhost\r\n\r\nGET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | grep '^HTTP/1.1' | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//')"
-check "416 is framed"      "0" "$(curl -s --max-time 3 -D - -o /dev/null -r 99999999- $B/files/hello.txt | tr -d '\r' | grep -i '^content-length:' | cut -d' ' -f2)"
+check "416 is framed"      "ok" "$(H=$(curl -s --max-time 3 -D - -o /dev/null -r 99999999- $B/files/hello.txt | tr -d '\r' | grep -i '^content-length:' | cut -d' ' -f2); N=$(curl -s --max-time 3 -o /dev/null -w '%{size_download}' -r 99999999- $B/files/hello.txt); [ "$H" = "$N" ] && echo ok)"
 check "server_name not Host" "localhost" "$(curl -s -H 'Host: evil.example' $B/sn)"
 check "regex alt anchors"  "alt" "$(curl -s $B/x/file.bak)"
 check "longest wildcard"   "deep" "$(curl -s -H 'Host: x.a.vhost.test' $B/)"
@@ -236,7 +251,7 @@ printf 'http { server { listen 127.0.0.1:%s; location ~ \\bfoo { return 200; } }
 check "reject unknown regex escape" "1" "$("$BIN" -t -c "$TMP/bad3.conf" >/dev/null 2>&1; echo $?)"
 # Main.lean decisions moved into the pure layer (serveRequest, frame, proxy heads), 2026-11-30
 check "proxy chunked decoded"  "hello chunked" "$(curl -s $B/up2/chunked)"
-check "proxy chunked: no TE"   0 "$(curl -s -D - -o /dev/null $B/up2/chunked | grep -ci '^transfer-encoding')"
+check "proxy chunked: re-chunked" 1 "$(curl -s -D - -o /dev/null $B/up2/chunked | grep -ci '^transfer-encoding: chunked')"
 check "proxy 1xx then final"   "200 ok" "$(curl -s -w '%{http_code} ' -o "$TMP/o" $B/up2/interim; cat "$TMP/o")"
 check "proxy conflicting CL"   502 "$(code $B/up2/dupcl)"
 check "proxy relays CL bytes"  "abc" "$(printf 'GET /up2/extra HTTP/1.0\r\nHost: a\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d')"
@@ -261,6 +276,28 @@ check "Host bad port 400"      400 "$(code -H 'Host: example.com:notaport' $B/)"
 check "Host bad brackets 400"  "400 400 400" "$(code -H 'Host: [foo]bar' $B/) $(code -H 'Host: [::1' $B/) $(code -H 'Host: []' $B/)"
 check "Host ok forms 200"      "200 200 200" "$(code -H 'Host: a.example:8080' $B/) $(code -H 'Host: a.example.' $B/) $(code -H 'Host: [::1]:80' $B/)"
 check "accept absolute_redirect" 0 "$(printf 'http{absolute_redirect off;server_name_in_redirect on;server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?)"
+# feat stream (R48-R54): ranges, multipart, nginx compatibility, proxy URI part, -t warnings
+check "Range unit any case"    "from" "$(curl -s -H 'Range: Bytes=6-9' $B/files/hello.txt)"
+check "Range with spaces"      "from" "$(curl -s -H 'Range: bytes= 6-9' $B/files/hello.txt)"
+check "multipart ranges 206"   "206 multipart/byteranges" "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -H 'Range: bytes=0-1,6-9' $B/files/hello.txt | cut -d';' -f1)"
+check "multipart parts"        "2 1" "$(curl -s -H 'Range: bytes=0-1,6-9' $B/files/hello.txt | tr -d '\r' | grep -c '^Content-Range: bytes') $(curl -s -H 'Range: bytes=0-1,6-9' $B/files/hello.txt | tr -d '\r' | grep -c -- '--00000000000000000[0-9]*--$')"
+check "overlapping ranges: whole file" 200 "$(code -H 'Range: bytes=0-20,0-20' $B/files/hello.txt)"
+check "fragment dropped"       "hello from leannginx" "$(printf 'GET /files/hello.txt#frag HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' | nc -w 2 127.0.0.1 $PORT | tail -1)"
+check "302 reason phrase"      "Moved Temporarily" "$(curl -s -D - -o /dev/null $B/r302 | head -1 | tr -d '\r' | cut -d' ' -f3-)"
+check "416 page with Content-Range" "416 1" "$(code -r 999- $B/files/hello.txt) $(curl -s -D - -o /dev/null -r 999- $B/files/hello.txt | grep -ci '^content-range: bytes \*/')"
+check "-t warns: keepalive_requests" 1 "$(printf 'http{keepalive_requests 10;server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" 2>&1 | grep -c 'keepalive_requests.*no effect')"
+check "-t warns: ssl_protocols" 1 "$(printf 'http{ssl_protocols TLSv1.3;server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" 2>&1 | grep -c 'ssl_protocols.*no effect')"
+check "-t refuses named location" 1 "$(printf 'http{server{listen 127.0.0.1:%d;location @x {return 200;}}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
+check "-t refuses nested location" 1 "$(printf 'http{server{listen 127.0.0.1:%d;location /a/ {location /a/b {}}}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
+check "-t refuses regex server_name" 1 "$(printf 'http{server{listen 127.0.0.1:%d;server_name ~^w+$;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
+check "-t refuses error_page =code" 1 "$(printf 'http{server{listen 127.0.0.1:%d;error_page 404 =200 /x;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
+check "-t refuses limit_req_zone with worker_processes 2" 1 "$(printf 'worker_processes 2;http{limit_req_zone $binary_remote_addr zone=z:1m rate=1r/s;server{listen 127.0.0.1:%d;}}\n' "$PORT" > "$TMP/w.conf"; "$BIN" -t -c "$TMP/w.conf" >/dev/null 2>&1; echo $?)"
+check "proxy URI part: off-by-slash refused" 400 "$(code --path-as-is $B/apix../admin)"
+check "proxy URI part: normal path"  "from upstream" "$(curl -s $B/apix/u.txt)"
+check "chunked upstream re-chunked" 1 "$(curl -s -D - -o /dev/null $B/api/chunked | grep -ci '^transfer-encoding: chunked')"
+check "cut-short chunked upstream: incomplete" 18 "$(curl -s -o /dev/null $B/api/badchunk; echo $?)"
+
+
 # second review fixes (2026-11-30): config lexer, request parsing, regex, gzip, ranges, auth
 check "quoted regex escape"    "re 404" "$(curl -s $B/re/42) $(code $B/re/d)"
 check "regex \$ before final LF" "admin" "$(curl -s "$B/admin%0A")"
@@ -269,7 +306,7 @@ check "POSIX class"            "posix 404" "$(curl -s $B/px/123) $(code $B/px/12
 check "request_uri origin form" "/ru?x" "$(printf 'GET http://127.0.0.1/ru?x HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d' | tr -d '\r\n')"
 check "duplicate Authorization" 400 "$(raw 'GET / HTTP/1.1\r\nHost: a\r\nAuthorization: Basic eDp5\r\nAuthorization: Basic eTp6\r\n\r\n')"
 check "gzip;q=0 refuses gzip"  "" "$(curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip;q=0, *' $B/gz/page.html | grep -i content-encoding)"
-check "invalid range ignored"  200 "$(code -H 'Range: bytes=20-10' $B/files/hello.txt)"
+check "invalid range 416 (as nginx)" 416 "$(code -H 'Range: bytes=20-10' $B/files/hello.txt)"
 check "crypt rounds=1000 ok"   "from upstream" "$(curl -s -u 'r1000:the minimum number is still observed' $B/private/u.txt)"
 check "crypt rounds=10 refused" 401 "$(code -u 'r10:the minimum number is still observed' $B/private/u.txt)"
 check "reject duplicate location" 1 "$(rejconf 'location /a { } location /a { auth_basic x; }')"
@@ -311,6 +348,8 @@ check "set Host \$host"        "host: myhost.test" "$(echo "$H" | grep '^host:')
 check "proxy_add_x_forwarded_for" "x-fwd: 1.2.3.4, 127.0.0.1" "$(echo "$H" | grep '^x-fwd:')"
 check "set list replaces outer" "0 1" "$(echo "$H" | grep -c '^x-srv:') $(curl -s $B/up2/echo-headers | grep -c '^x-srv: srv$')"
 check "default Host upstream"  "host: 127.0.0.1:$UP" "$(curl -s $B/up2/echo-headers | grep '^host:')"
+check "set Host not an authority: upstream's own (R75)" "host: 127.0.0.1:$UP" "$(curl -s $B/badhost/echo-headers | grep '^host:')"
+check "proxied target over 8192 bytes after encoding is 414, below forwarded (R74)" "414 fwd" "$(code "$B/api/$(printf '!%.0s' $(seq 1 3000))") $(c=$(code "$B/api/$(printf '!%.0s' $(seq 1 2000))"); [ "$c" != 414 ] && [ "$c" != 000 ] && echo fwd)"
 check "reject set framing/conn/Via" "1 1 1" "$(rejconf 'location /a { proxy_set_header Content-Length 1; }') $(rejconf 'proxy_set_header Connection keep-alive;') $(rejconf 'proxy_set_header Via x;')"
 check "reject set unknown var" 1 "$(rejconf 'proxy_set_header X-A \$nope;')"
 check "OPTIONS Max-Forwards 0" "200 0" "$(curl -s -X OPTIONS -H 'Max-Forwards: 0' -w '%{http_code} ' -o "$TMP/o" $B/up2/echo-headers; wc -c < "$TMP/o" | tr -d ' ')"
@@ -358,7 +397,7 @@ check "upstream extra bytes dropped" "200 410" "$(printf "GET /up2/extra HTTP/1.
 check "upstream short CL closes" "200" "$(printf "GET /up2/short HTTP/1.1\r\nHost: a\r\n\r\n${SMUG}" | st)"
 check "upstream bad chunk closes" "200" "$(printf "GET /up2/badchunk HTTP/1.1\r\nHost: a\r\n\r\n${SMUG}" | st)"
 check "upstream bad chunk: data before" "hello" "$(curl -s $B/up2/badchunk)"
-check "upstream chunked: tail not relayed" "hello" "$(printf 'GET /up2/chunktail HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | sed '1,/^\r$/d')"
+check "upstream chunked: tail not relayed" "hello" "$(curl -s $B/up2/chunktail)"
 # conditional requests, 421, small fixes (RFC 9110 §5.6.7, §7.4, §8.8.2.1, §13, §14.2, §15.3.6; RFC 9112 §3)
 check "If-Match mismatch 412"  412 "$(code -H 'If-Match: "nope"' $B/files/hello.txt)"
 check "If-Match ETag 200"      200 "$(code -H "If-Match: $ET" $B/files/hello.txt)"
@@ -388,8 +427,18 @@ check "https target on http 421" 421 "$(code --request-target "https://localhost
 check "SNI/Host mismatch 421"  421 "$(code --cacert "$TMP/ec.crt" -H 'Host: rsa.test' $T/files/hello.txt)"
 check "no SNI: default cert's server" "200 421" "$(code -k https://127.0.0.1:$TLSPORT/files/hello.txt) $(code -k -H 'Host: rsa.test' https://127.0.0.1:$TLSPORT/)"
 check "SNI/Host match 200"     "200 200" "$(code --cacert "$TMP/ec.crt" -H 'Host: LOCALHOST' $T/files/hello.txt) $(code --cacert "$TMP/rsa.crt" --resolve rsa.test:$TLSPORT:127.0.0.1 https://rsa.test:$TLSPORT/)"
-# keepalive_timeout 0: every response says Connection: close (a second server on the same port)
+# regex captures $1 … $9 (R68): return, try_files, proxy_pass; PCRE's priorities
+check "captures: return"          "[42][ab][]" "$(curl -s $B/capr/ab/42)"
+check "captures: try_files"       "hello from leannginx" "$(curl -s $B/capt/hello.txt)"
+check "captures: try_files miss"  404 "$(code $B/capt/nothere.txt)"
+check "captures: proxy_pass"      "from upstream" "$(curl -s $B/capp/u.txt)"
+check "captures: proxy_pass confined" 400 "$(code --path-as-is "$B/capp/..;/x")"
+check "captures: PCRE order in a redirect" "/x/a-bcd--" "$(curl -s -D - -o /dev/null "$B/capl/abcd" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{sub(/^http:\/\/[^\/]*/, "", $2); print $2}')"
+check "captures: a decoded CR is dropped from Location (one CR per head line)" "/x/a-c-X:1- 1" "$(curl -s -D - -o /dev/null "$B/capl/ac%0DX:1" | awk -F': ' '{n+=gsub(/\r/,"")} tolower($1)=="location"{sub(/^http:\/\/[^\/]*/, "", $2); l=$2} END{print l, (n==NR)}')"
+check "-t: captures accepted in a regex location" 0 "$(rejconf 'location ~ ^/a/(.*)$ { return 200 "$1"; }')"
+check "-t: captures refused where unsupported" "1 1 1 1 1 1" "$(rejconf 'location ~ ^/a/(.*)$ { alias /srv/; }') $(rejconf 'return 200 "${1}";') $(rejconf 'location /a/ { proxy_pass http://127.0.0.1:1/x/$1; }') $(rejconf 'location ~ ^/a/(.*)$ { proxy_set_header X-A $1; proxy_pass http://127.0.0.1:1; }') $(rejconf 'location ~ ^/a/(b)++$ { return 200 "$1"; }') $(rejconf 'location ~ ^/(a)/ { proxy_pass http://h$1/x; }')"
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+# keepalive_timeout 0: every response says Connection: close (a second server on the same port)
 printf 'http { keepalive_timeout 0; access_log off; server { listen 127.0.0.1:%s; return 200 "ka\\n"; } }\n' $PORT > "$TMP/ka0.conf"
 "$BIN" -c "$TMP/ka0.conf" 2>/dev/null & SRV=$!
 i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
@@ -427,8 +476,8 @@ fi
 # re-review fixes: unknown variables, absolute index, userinfo and mixed ssl refused at -t;
 # $arg_/$http_/$cookie_, a variable after a written host, server_name "", empty absolute path,
 # HEAD with Range, If-Range dates, alias continued by the URI
-check "-t: unknown variables refused" "1 1 1 1 1" "$(rejconf 'return 200 "cap=$1";') $(rejconf 'return 200 "[$foo]";') $(rejconf 'location /a/ { alias /srv/$host/; }') $(rejconf 'error_page 404 /e/$uri;') $(rejconf 'add_header X-U $uri;')"
-check "-t: absolute index refused" 1 "$(rejconf 'index /index.html;')"
+check "-t: unknown variables refused" "1 1 1 1 1" "$(rejconf 'return 200 "cap=$0";') $(rejconf 'return 200 "[$foo]";') $(rejconf 'location /a/ { alias /srv/$host/; }') $(rejconf 'error_page 404 /e/$uri;') $(rejconf 'add_header X-U $uri;')"
+check "-t: absolute index only last" "1 0" "$(rejconf 'index /index.html a.html;') $(rejconf 'index a.html /index.html;')"
 check "-t: redirect userinfo/host refused" "1 1 1 1 0" "$(rejconf 'return 302 https://example.com@evil.com/;') $(rejconf 'return 302 https://$args/;') $(rejconf 'return 302 http://:80/;') $(rejconf 'return 302 https://example.com$args;') $(rejconf 'return 301 https://$host$request_uri;')"
 check "-t: mixed ssl on one port refused" 1 "$(printf 'http{server{listen 127.0.0.1:%d ssl; ssl_certificate %s; ssl_certificate_key %s;} server{listen 127.0.0.1:%d;}}\n' "$PORT" "$TMP/ec.crt" "$TMP/ec.key" "$PORT" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?)"
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
@@ -461,5 +510,48 @@ touch -t 203001010000 "$TMP/rr/h/f.txt"
 LM=$(curl -s -I $B/h/f.txt | tr -d '\r' | awk -F': ' 'tolower($1)=="last-modified"{print $2}')
 check "If-Range: date in the current second is weak" 200 "$(code -r 0-3 -H "If-Range: $LM" $B/h/f.txt)"
 check "alias continued by the URI" "in img|in imgx|in imga" "$(curl -s $B/img/a.txt)|$(curl -s $B/imgx/a.txt)|$(curl -s $B/al/a)"
+
+# limit_req / limit_conn, absolute index, $host:$server_port, refusals (R55-R59)
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+mkdir -p "$TMP/lim/lim" "$TMP/lim/limb" "$TMP/lim/cl"
+for d in lim limb cl; do echo "$d" > "$TMP/lim/$d/a.txt"; done
+echo "abs index" > "$TMP/lim/home.html"; echo "secret" > "$TMP/lim/secret.html"
+cat > "$TMP/lim.conf" <<EOF
+worker_processes 1;
+http { access_log off;
+  limit_req_zone \$binary_remote_addr zone=one:1m rate=1r/m;
+  limit_req_zone \$binary_remote_addr zone=b2:1m rate=1r/m;
+  limit_req_zone \$binary_remote_addr zone=r1s:1m rate=1r/s;
+  limit_conn_zone \$binary_remote_addr zone=c1:1m;
+  server { listen 127.0.0.1:$PORT;
+    location /lim/ { limit_req zone=one; root $TMP/lim; }
+    location /limb/ { limit_req zone=b2 burst=2 nodelay; limit_req_status 429; root $TMP/lim; }
+    location /cl/ { limit_req zone=r1s burst=5; limit_conn c1 1; root $TMP/lim; }
+    location /d/ { root $TMP/lim; index /home.html; }
+    location /d2/ { root $TMP/lim; index /secret.html; }
+    location /d3/ { root $TMP/lim; index none.html /home.html; }
+    location = /home.html { root $TMP/lim; }
+    location = /secret.html { deny all; root $TMP/lim; }
+    location /retabs/ { return 301 http://\$host:\$server_port\$uri\$is_args\$args; }
+  }
+}
+EOF
+"$BIN" -c "$TMP/lim.conf" 2>/dev/null & SRV=$!
+i=0; until curl -s -o /dev/null "$B/d/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
+check "limit_req: second request refused (503)" "200 503" "$(code $B/lim/a.txt) $(code $B/lim/a.txt)"
+check "limit_req burst=2 nodelay, limit_req_status 429" "200 200 200 429" "$(code $B/limb/a.txt) $(code $B/limb/a.txt) $(code $B/limb/a.txt) $(code $B/limb/a.txt)"
+code $B/cl/a.txt > "$TMP/cl1"; ( code $B/cl/a.txt > "$TMP/cl2" ) & CL=$!; sleep 0.3
+check "limit_conn 1: a request while one is held is refused" "200 503" "$(cat "$TMP/cl1") $(code $B/cl/a.txt)"
+wait $CL
+check "limit_req delay: the held request is answered" 200 "$(cat "$TMP/cl2")"
+check "absolute index: internal redirect with the query" "abs index" "$(curl -s "$B/d/?q=1")"
+check "absolute index: the target location's deny applies" 403 "$(code $B/d2/)"
+check "absolute index after a missing name: 404 when the directory does not exist (nginx)" "404 abs index" "$(code $B/d3/nodir/) $(mkdir -p "$TMP/lim/d3/sub"; curl -s $B/d3/sub/)"
+check "redirect to \$host:\$server_port" "http://127.0.0.1:$PORT/retabs/x?a=1" "$(curl -s -D - -o /dev/null "$B/retabs/x?a=1" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
+limconf() { printf 'worker_processes 1;http{%s server{listen 127.0.0.1:%d;%s}}\n' "$1" "$PORT" "$2" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?; }
+check "-t: limit zones with one worker; undeclared zone, other key, limit 0 refused" "0 1 1 1" "$(limconf 'limit_req_zone $binary_remote_addr zone=z:1m rate=1r/s; limit_conn_zone $binary_remote_addr zone=c:1m;' 'location / { limit_req zone=z burst=5 nodelay; limit_conn c 2; }') $(limconf '' 'limit_req zone=nope;') $(limconf 'limit_req_zone $remote_addr zone=z:1m rate=1r/s;' '') $(limconf 'limit_conn_zone $binary_remote_addr zone=c:1m;' 'limit_conn c 0;')"
+check "-t: return 401, limit_req_status 401, add_header Upgrade/Keep-Alive refused" "1 1 1 1" "$(rejconf 'return 401;') $(rejconf 'limit_req_status 401;') $(rejconf 'add_header Upgrade h2c;') $(rejconf 'add_header Keep-Alive timeout=5;')"
+check "-t: regex server name, nested location, error_page =code refused" "1 1 1" "$(rejconf 'server_name ~^www;') $(rejconf 'location /a { location /a/b { } }') $(rejconf 'error_page 404 =200 /x;')"
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 
 [ $fail = 0 ] && echo "all smoke checks passed" || { echo "some smoke checks FAILED"; exit 1; }

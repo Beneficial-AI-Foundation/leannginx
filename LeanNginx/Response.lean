@@ -9,7 +9,8 @@ and the autoindex listing.
 
 Header injection is impossible by construction: `renderHead` drops every byte that is not a
 legal field byte from names and values, so a CR or LF can never reach the wire inside a header
-(specs `renderHead_values_safe`, `renderHead_names_safe`). Ranges are proved to stay inside the
+(specs `renderHead_values_safe`, `renderHead_names_safe`), and every field line it writes matches
+RFC 9110's `field-line` grammar (`SpecGrammar.lean`, R70). Ranges are proved to stay inside the
 file (`resolveRange_bounds`).
 -/
 namespace LeanNginx
@@ -20,7 +21,7 @@ def reason (code : Nat) : Bytes :=
   match code with
   | 100 => b!"Continue" | 103 => b!"Early Hints" | 200 => b!"OK" | 201 => b!"Created" | 204 => b!"No Content"
   | 205 => b!"Reset Content"
-  | 206 => b!"Partial Content" | 301 => b!"Moved Permanently" | 302 => b!"Found"
+  | 206 => b!"Partial Content" | 301 => b!"Moved Permanently" | 302 => b!"Moved Temporarily"
   | 303 => b!"See Other" | 304 => b!"Not Modified" | 307 => b!"Temporary Redirect"
   | 308 => b!"Permanent Redirect" | 400 => b!"Bad Request" | 401 => b!"Unauthorized"
   | 403 => b!"Forbidden" | 404 => b!"Not Found" | 405 => b!"Not Allowed"
@@ -37,8 +38,16 @@ def reason (code : Nat) : Bytes :=
 def statusLine (code : Nat) : Bytes :=
   b!"HTTP/1.1 " ++ decDigits code ++ (32 :: reason code) ++ crlf
 
-def cleanName (n : Bytes) : Bytes := n.filter isTChar
-def cleanValue (v : Bytes) : Bytes := v.filter fieldByteOk
+/-- A field name as written: its `tchar` bytes. A name with none (which `nginx -t` and the
+parsers never let through: `add_header` and `proxy_set_header` names and upstream field names are
+tokens) is written `X`, so that every line is a `field-line` (a token is not empty). -/
+def cleanName (n : Bytes) : Bytes :=
+  let m := n.filter isTChar
+  if m.isEmpty then b!"X" else m
+
+/-- A field value as written: its legal field bytes, without leading or trailing blanks (RFC 9110
+§5.5: a `field-value` neither starts nor ends with whitespace). -/
+def cleanValue (v : Bytes) : Bytes := trimWS (v.filter fieldByteOk)
 
 def renderField (f : Bytes × Bytes) : Bytes := cleanName f.1 ++ b!": " ++ cleanValue f.2 ++ crlf
 
@@ -49,6 +58,11 @@ def renderHead (code : Nat) (hs : List (Bytes × Bytes)) : Bytes :=
 /-- Status codes whose responses never carry content (RFC 9110 §6.4.1): 1xx, 204, 304. A body
 after such a head would be read by the client as the start of the next response. -/
 def bodyless (code : Nat) : Bool := code / 100 == 1 || code == 204 || code == 304
+
+/-- The `Content-Type` field of an in-memory answer: none when the type is empty (an error status
+without a built-in page, as nginx sends it: `return 418` is an empty 418 without a type). -/
+def ctypeField (ctype : Bytes) : List (Bytes × Bytes) :=
+  if ctype.isEmpty then [] else [(b!"Content-Type", ctype)]
 
 /-- The bytes of a response whose body is in memory (`return`, error pages, directory listings).
 `pre` and `post` are the headers around the content headers (`Server`/`Date`, and
@@ -61,7 +75,7 @@ def simpleWire (head : Bool) (code : Nat) (pre : List (Bytes × Bytes)) (ctype b
   if bodyless code then renderHead code (pre ++ post)
   else if code == 205 then renderHead code (pre ++ [(b!"Content-Length", b!"0")] ++ post)
   else
-    renderHead code (pre ++ [(b!"Content-Type", ctype), (b!"Content-Length", decDigits body.length)] ++ post) ++
+    renderHead code (pre ++ ctypeField ctype ++ [(b!"Content-Length", decDigits body.length)] ++ post) ++
       (if head then [] else body)
 
 /-! ## HTML -/
@@ -74,11 +88,29 @@ def htmlEscape : Bytes → Bytes
 
 def serverName (tokens : Bool) : Bytes := if tokens then b!"leannginx/0.1.0" else b!"leannginx"
 
+/-- The words in the title of nginx's built-in page for `code`: the reason phrase, except for 302
+(nginx's status line says `Moved Temporarily`, its page `Found`) and 401 (`Authorization
+Required`). -/
+def pageReason (code : Nat) : Bytes :=
+  if code == 302 then b!"Found" else if code == 401 then b!"Authorization Required" else reason code
+
+/-- The statuses nginx has a built-in page for (`ngx_http_error_pages`), plus the two statuses only
+leannginx sends (431, 508). For every other status nginx sends no content (`return 418` is an
+empty 418). -/
+def hasPage (code : Nat) : Bool :=
+  [301, 302, 303, 307, 308].contains code || (400 ≤ code && code ≤ 416) || code == 421 ||
+    code == 429 || code == 431 || (500 ≤ code && code ≤ 505) || code == 507 || code == 508
+
 /-- nginx's built-in error page. -/
 def errorPage (code : Nat) (tokens : Bool) : Bytes :=
-  let title := decDigits code ++ (let r := reason code; if r.isEmpty then [] else 32 :: r)
+  let title := decDigits code ++ (let r := pageReason code; if r.isEmpty then [] else 32 :: r)
   b!"<html>\r\n<head><title>" ++ title ++ b!"</title></head>\r\n<body>\r\n<center><h1>" ++ title ++
   b!"</h1></center>\r\n<hr><center>" ++ serverName tokens ++ b!"</center>\r\n</body>\r\n</html>\r\n"
+
+/-- The `Content-Type` and content of nginx's answer for an error `code`: its built-in page, or
+nothing (no type, no content) for a status without one. -/
+def errorBody (code : Nat) (tokens : Bool) : Bytes × Bytes :=
+  if hasPage code then (b!"text/html", errorPage code tokens) else ([], [])
 
 /-! ## MIME types -/
 
@@ -272,38 +304,91 @@ def etag (size : Nat) (mtime : Int) : Bytes :=
 
 /-! ## Ranges (RFC 9110 §14) -/
 
+/-- What a `Range` field asks of a file: the whole file (no usable `Range`), one range (first and
+last byte), several ranges (multipart, `multi`, at least two), or nothing satisfiable (416). -/
 inductive RangeRes where
   | full
   | part (first last : Nat)
   | unsat
+  | multi (ps : List (Nat × Nat))
   deriving Repr, DecidableEq
 
 def stripPrefix? (p b : Bytes) : Option Bytes := if p.isPrefixOf b then some (b.drop p.length) else none
 
-/-- A single `bytes=` range against a file of `size` bytes. Multiple ranges and malformed
-headers are ignored (the whole file is sent), as RFC 9110 allows. A range whose last byte is
-before its first (`bytes=2000-1000`) is invalid, not unsatisfiable: it is ignored (RFC 9110
-§14.1.1, "invalid if the last-pos value is present and less than the first-pos"), whatever the
-file size. -/
+/-- One `range-spec` of a `bytes` range set (RFC 9110 §14.1.2): `first-last` (`span`, with
+`first ≤ last`), `first-` (`tail`) or `-length` (`suffix`). -/
+inductive ByteSpec where
+  | span (first last : Nat)
+  | tail (first : Nat)
+  | suffix (len : Nat)
+  deriving Repr, DecidableEq
+
+/-- One element of a byte range set, or `none` if it does not match the `int-range` /
+`suffix-range` grammar (digits only; a `last` before `first` is invalid, §14.1.1). -/
+def parseByteSpec (e : Bytes) : Option ByteSpec :=
+  match splitFirst 45 e with
+  | (a, some b) =>
+    if a.isEmpty then (parseNat? b).map .suffix
+    else match parseNat? a with
+      | none => none
+      | some f =>
+        if b.isEmpty then some (.tail f)
+        else match parseNat? b with
+          | some l => if l < f then none else some (.span f l)
+          | none => none
+  | _ => none
+
+/-- The first and last byte a range-spec selects in a `size`-byte representation, if it is
+satisfiable (§14.1.1: a first position before the end, or a non-zero suffix of a non-empty
+representation; a last position past the end, or a suffix longer than the representation, is cut
+to it, §14.1.2). -/
+def ByteSpec.sel (size : Nat) : ByteSpec → Option (Nat × Nat)
+  | .span f l => if f < size && f ≤ l then some (f, min l (size - 1)) else none
+  | .tail f => if f < size then some (f, size - 1) else none
+  | .suffix n => if n == 0 || size == 0 then none else some (size - min n size, size - 1)
+
+/-- The range-specs of a `Range` field value: `none` when its unit is not `bytes` (compared without
+regard to case, §14.1: the field is then ignored) or the range set is empty (`bytes=`, ignored as
+nginx does), `some none` when it is `bytes` but the range set is invalid, else the specs in order. The set is a comma-separated list; whitespace around an
+element and empty elements are skipped (§5.6.1.2), as nginx does. -/
+def rangeSpecs (v : Bytes) : Option (Option (List ByteSpec)) :=
+  match splitFirst 61 v with
+  | (u, some r) =>
+    if lowerB u == b!"bytes" then
+      let es := ((splitOnByte 44 r).map trimWS).filter (fun e => !e.isEmpty)
+      if es.isEmpty then none else some (es.mapM parseByteSpec)
+    else none
+  | _ => none
+
+/-- The total length of the parts `(first, last)`. -/
+def partsLen (ps : List (Nat × Nat)) : Nat := (ps.map fun p => p.2 + 1 - p.1).sum
+
+/-- At most this many bytes in all are sent as a multipart answer; a request for more gets the
+whole file (RFC 9110 §14.2: a server MAY ignore a `Range`). The parts are read into memory to
+choose a boundary that does not occur in them. -/
+def maxMultipart : Nat := 1048576
+
+/-- The answer for the satisfiable parts of a range set, in the order asked: none is 416, one is a
+single part, several are a multipart answer unless together they are longer than the file or
+than `maxMultipart` (then the whole file). -/
+def rangeOfParts (size : Nat) : List (Nat × Nat) → RangeRes
+  | [] => .unsat
+  | [p] => .part p.1 p.2
+  | p :: q :: rest =>
+    if size < partsLen (p :: q :: rest) || maxMultipart < partsLen (p :: q :: rest) then .full
+    else .multi (p :: q :: rest)
+
+/-- A `Range` value against a file of `size` bytes. Another unit: the whole file (§14.2, MUST
+ignore). An invalid range set: 416 (§14.2 allows a server to reject it; nginx answers 416). Of a
+valid set, the satisfiable specs select the parts, in the order asked: none is 416, one is a
+single part, several are a multipart answer, unless together they are longer than the file
+(nginx's limit against overlapping-range attacks, §14.2) or than `maxMultipart`: then the whole
+file. -/
 def resolveRange (size : Nat) (spec : Bytes) : RangeRes :=
-  match stripPrefix? b!"bytes=" spec with
+  match rangeSpecs spec with
   | none => .full
-  | some r =>
-    if r.contains 44 then .full else
-    match splitFirst 45 r with
-    | (a, some b) =>
-      if a.isEmpty then
-        match parseNat? b with
-        | some n => if n == 0 || size == 0 then .unsat else .part (size - min n size) (size - 1)
-        | none => .full
-      else match parseNat? a with
-        | none => .full
-        | some s =>
-          if b.isEmpty then (if size ≤ s then .unsat else .part s (size - 1))
-          else match parseNat? b with
-            | some e => if e < s then .full else if size ≤ s then .unsat else .part s (min e (size - 1))
-            | none => .full
-    | _ => .full
+  | some none => .unsat
+  | some (some ss) => rangeOfParts size (ss.filterMap (·.sel size))
 
 /-! ## Static file responses -/
 
@@ -312,6 +397,10 @@ structure FileResp where
   headers : List (Bytes × Bytes)
   /-- `(offset, length)` of the file to send; `none` = no body. -/
   body : Option (Nat × Nat)
+  /-- A multipart answer (`multipart/byteranges`): the parts `(first, last)` it carries, in order;
+  empty otherwise. Its body and its `Content-Type` and `Content-Length` are built by
+  `multipartAnswer` once the parts are read. -/
+  parts : List (Nat × Nat) := []
   deriving Repr
 
 /-! ## Conditional requests (RFC 9110 §13) -/
@@ -328,8 +417,19 @@ def strongMatch (a b : Bytes) : Bool := !weakTag a && !weakTag b && a == b
 /-- Weak comparison (§8.8.3.2): the opaque tags are equal, whether or not either is weak. -/
 def weakMatch (a b : Bytes) : Bool := opaqueTag a == opaqueTag b
 
-/-- The members of an entity-tag list field, trimmed. -/
-def tagList (v : Bytes) : List Bytes := (splitOnByte 44 v).map trimWS
+/-- Split a field value at the commas that are outside double quotes (`q`: inside a quoted
+string; `cur`: the member so far, reversed). An entity tag may contain a comma (`etagc` includes
+`%x2C`, RFC 9110 §8.8.3), so a list of tags is not split inside one. -/
+def splitTags : Bool → Bytes → Bytes → List Bytes
+  | _, cur, [] => [cur.reverse]
+  | q, cur, c :: cs =>
+    if c == 34 then splitTags (!q) (c :: cur) cs
+    else if c == 44 && !q then cur.reverse :: splitTags false [] cs
+    else splitTags q (c :: cur) cs
+
+/-- The members of an entity-tag list field (`If-Match`, `If-None-Match`): split at commas outside
+quoted strings, trimmed, empty members dropped (§5.6.1.2). Spec: `tagList_joinWith`. -/
+def tagList (v : Bytes) : List Bytes := ((splitTags false [] v).map trimWS).filter (fun t => !t.isEmpty)
 
 /-- `If-None-Match` matches (§13.1.2): it is `*` or lists a tag weakly equal to `tag`. -/
 def etagMatches (inm tag : Bytes) : Bool :=
@@ -403,6 +503,8 @@ inductive FileAnswer where
   | whole
   /-- 206, bytes `a` to `b`. -/
   | part (a b : Nat)
+  /-- 206, a multipart answer with these parts. -/
+  | multi (ps : List (Nat × Nat))
   /-- 416 Range Not Satisfiable. -/
   | unsat
   /-- 304 Not Modified. -/
@@ -428,6 +530,10 @@ def fileAnswer (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) : FileA
         match header? req.headers b!"if-range" with
         | some ir => if ifRangeHolds ir tag lm now then .part a b else .whole
         | none => .part a b
+      | .multi ps =>
+        match header? req.headers b!"if-range" with
+        | some ir => if ifRangeHolds ir tag lm now then .multi ps else .whole
+        | none => .multi ps
       | _ => .whole
 
 def rangeResponse (mime : Bytes) (size : Nat) (tag lm : Bytes) : RangeRes → FileResp
@@ -443,6 +549,9 @@ def rangeResponse (mime : Bytes) (size : Nat) (tag lm : Bytes) : RangeRes → Fi
   | .unsat =>
     { status := 416, body := none,
       headers := [(b!"Content-Range", b!"bytes */" ++ decDigits size), (b!"Content-Length", b!"0")] }
+  | .multi ps =>
+    { status := 206, body := none, parts := ps,
+      headers := [(b!"Last-Modified", lm), (b!"ETag", tag)] }
 
 /-- Status, headers and byte range for serving a file of `size` bytes modified at `mtime`, at time
 `now`; `tag` is the entity tag its 200 carries (the file's `etag`, or its weak form when the answer
@@ -458,6 +567,7 @@ def fileResponse (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (
   | .failed => { status := 412, headers := [(b!"Content-Length", b!"0")], body := none }
   | .unsat => rangeResponse mime size tag lm .unsat
   | .part a b => rangeResponse mime size tag lm (.part a b)
+  | .multi ps => rangeResponse mime size tag lm (.multi ps)
   | .whole => rangeResponse mime size tag lm .full
 
 /-! ## gzip (the compressor itself is lean-zip's, with its roundtrip theorem) -/

@@ -778,7 +778,8 @@ theorem redirectTarget_written_host (v : Vars) (c : UInt8) (s a r : Bytes)
     leadingVar_plain _ (by intro x hx; simp at hx; subst hx; exact (hac a0 List.mem_cons_self).2.2)
   obtain ⟨ht1, ht2⟩ := takeWhile_append_stop authLitByte (a0 :: a') r hlit hrl
   have hat : authText (a0 :: a' ++ r) = (a0 :: a', r) := by
-    unfold authText; rw [hlv]; simp only [List.nil_append]; rw [ht1, ht2]
+    unfold authText portAfterHost; rw [hlv]; simp only [List.nil_append, List.isEmpty_nil, ite_true]
+    rw [ht1, ht2]
   have h36 : 36 ∉ a0 :: a' := fun hm => (hac 36 hm).2.2 rfl
   unfold redirectTarget
   rw [hsp]
@@ -834,7 +835,7 @@ theorem redirectTarget_accepted_host (v : Vars) (t s rest : Bytes) (he : redirec
   obtain ⟨c, s0, rfl, hc, hall, ht⟩ := splitScheme_parts t s _ (schemePrefix_some t s rest hp)
   have hlv := leadingVar_empty rest hv
   have hat : authText rest = (rest.takeWhile authLitByte, rest.dropWhile authLitByte) := by
-    unfold authText; rw [hv, hlv]; rfl
+    unfold authText portAfterHost; rw [hv, hlv]; simp
   unfold redirectTextError at he
   rw [hp] at he
   dsimp only at he
@@ -1165,12 +1166,17 @@ theorem serveLoop_locs (c : ServeCtx) (o : Bytes → Option Kind) :
   | 0, np, q, m, e, _ => True.intro
   | fuel + 1, np, q, m, e, hi => by
     simp only [serveLoop]
+    split
+    · exact True.intro
     rw [run_andThen]
-    generalize hb : (c.hop np q m).run o = b
+    generalize hb : (c.hopAt np q m (fuel + 1)).run o = b
     split
     · rename_i f hf
       exact hopOf_final_locs c np q m e b f hi
-        (fun code loc hr => hop_redirect c o np q m code loc (hb.trans hr)) hf
+        (fun code loc hr => by
+          rcases hopAt_cases c np q m (fuel + 1) with ⟨code', he⟩ | he
+          · rw [he] at hb; simp only [Step.run] at hb; subst hb; cases hr
+          · rw [he] at hb; exact hop_redirect c o np q m code loc (hb.trans hr)) hf
     · rename_i np' q' m' e' hf
       exact serveLoop_locs c o fuel np' q' m' e' (hopOf_again_noLoc c np q m e b np' q' m' e' hi hf)
 
@@ -1182,6 +1188,7 @@ theorem locs_mono (P Q : Bytes × Bytes → Prop) (hPQ : ∀ fld, P fld → Q fl
   | .close, _ => trivial
   | .proxy .., _ => trivial
   | .cycle _, _ => trivial
+  | .limit .., _ => trivial
 
 theorem condFinal_locs (h : HttpConf) (req : Request) (P : Bytes × Bytes → Prop) (f : Final)
     (hf : f.Locs P) : (condFinal h req f).Locs P := by
@@ -1241,10 +1248,14 @@ theorem answerRequest_locations (h : HttpConf) (port : Nat) (tls : Bool) (sni : 
 theorem locByte_field (c : UInt8) (h : locByteOk c = true) : fieldByteOk c = true :=
   u8_forall_rfc (P := fun c => locByteOk c = true → fieldByteOk c = true) (by decide +kernel) c h
 
+theorem locByte_not_ws (c : UInt8) (h : locByteOk c = true) : isWS c = false :=
+  u8_forall_rfc (P := fun c => locByteOk c = true → isWS c = false) (by decide +kernel) c h
+
 theorem cleanValue_location (loc : Bytes) (h : ∀ c ∈ loc, locByteOk c = true) :
     cleanValue loc = loc := by
   unfold cleanValue
-  exact List.filter_eq_self.mpr (fun c hc => locByte_field c (h c hc))
+  rw [List.filter_eq_self.mpr (fun c hc => locByte_field c (h c hc))]
+  exact trimWS_noWS loc (fun c hc => locByte_not_ws c (h c hc))
 
 /-! ## 4. `nginx -t`: no redirect through an empty `$server_name` -/
 
@@ -1306,6 +1317,10 @@ theorem lookup_isSome_iff (v : Vars) (n : Bytes) : (v.lookup n).isSome = routeVa
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩ := hk
     unfold Vars.lookup routeVarKnown
     simp [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, routeVarNames, varPrefixes]
+    by_cases p0 : isCapName n = true
+    · rw [if_pos p0]; simp [p0]
+    rw [if_neg p0]
+    have q0 : isCapName n = false := by simpa using p0
     by_cases p1 : isPrefixB b!"arg_" n = true ∧ 4 < n.length
     · rw [if_pos p1]; simp [p1.1, p1.2]
     rw [if_neg p1]
@@ -1321,7 +1336,7 @@ theorem lookup_isSome_iff (v : Vars) (n : Bytes) : (v.lookup n).isSome = routeVa
     rw [if_neg p3]
     have q3 : (isPrefixB b!"cookie_" n && decide (7 < n.length)) = false := by
       cases hp : isPrefixB b!"cookie_" n <;> simp_all
-    rw [q1, q2, q3]; rfl
+    rw [q0, q1, q2, q3]; rfl
 
 /-- **A directive's arguments as `nginx -t` accepts them** (`argsError` gives nothing): in an
 expanding directive (`return`, `try_files`) every variable is one routing knows (so none is sent
@@ -1333,7 +1348,7 @@ theorem argsError_expanding (d : Directive) (h : argsError d = none)
   unfold argsError at h
   rw [if_pos hd] at h
   split at h
-  · split at h <;> simp at h
+  · split at h <;> (try split at h) <;> simp at h
   · rename_i hf
     refine ⟨fun x hx => ?_, fun hn t ht => ?_⟩
     · rw [List.find?_eq_none] at hf
@@ -1341,12 +1356,16 @@ theorem argsError_expanding (d : Directive) (h : argsError d = none)
     · rw [if_pos (by simp [hn]), ht] at h
       simpa using h
 
-/-- **No variable in a directive that is not expanded**, and no absolute `index` file: for the
-directives whose arguments are used as written (`alias`, `root`, `index`, `error_page`,
-`add_header`, `proxy_pass`, …), an accepted directive refers to no variable at all. -/
+/-- **No variable in a directive that is not expanded**, and an absolute `index` file only last:
+for the directives whose arguments are used as written (`alias`, `root`, `index`, `error_page`,
+`add_header`, …; `proxy_pass` takes regex captures only), an accepted directive refers to no
+variable at all; in an accepted
+`index`, only the last name may be absolute (nginx: "only the last index … should be absolute"),
+and an absolute name is a path that normalises. -/
 theorem argsError_literal (d : Directive) (h : argsError d = none)
     (hd : literalDirectives.contains d.name = true) :
-    argRefs d.args = [] ∧ (d.name = b!"index" → ∀ a ∈ d.args, a.head? ≠ some 47) := by
+    argRefs d.args = [] ∧ (d.name = b!"index" → (∀ a ∈ d.args.dropLast, a.head? ≠ some 47) ∧
+      ∀ a ∈ d.args, a.head? = some 47 → (normalizeDecoded a).isSome = true) := by
   have hdis : ∀ n, literalDirectives.contains n = true → expandingDirectives.contains n = false := by
     intro n hn
     simp only [literalDirectives, List.contains_cons, List.contains_nil, Bool.or_false,
@@ -1358,25 +1377,46 @@ theorem argsError_literal (d : Directive) (h : argsError d = none)
   split at h
   · simp at h
   · rename_i hh
-    refine ⟨List.head?_eq_none_iff.mp hh, fun hn a ha hs => ?_⟩
-    rw [if_pos (by simp only [hn, beq_self_eq_true, Bool.true_and, List.any_eq_true]; exact ⟨a, ha, by simp [hs]⟩)] at h
-    simp at h
+    refine ⟨List.head?_eq_none_iff.mp hh, fun hn => ?_⟩
+    split at h
+    · simp at h
+    · rename_i hc
+      constructor
+      · intro a ha hs
+        apply hc
+        rw [hn, beq_self_eq_true, Bool.true_and, Bool.or_eq_true]
+        exact Or.inl (List.any_eq_true.mpr ⟨a, ha, by simp [hs]⟩)
+      · intro a ha hs
+        cases hn' : normalizeDecoded a with
+        | some _ => rfl
+        | none =>
+          exfalso; apply hc
+          rw [hn, beq_self_eq_true, Bool.true_and, Bool.or_eq_true]
+          exact Or.inr (List.any_eq_true.mpr ⟨a, ha, by simp [hs, hn']⟩)
 
 /-- **Accepted directives pass `argsError`** (part of `Accepted`, which `nginx -t` checks for every
 directive of every block, R28). -/
 theorem accepted_args (ctx : Ctx) (d : Directive) (h : Accepted ctx d) : argsError d = none := h.2.1
 
-/-- **The re-review's unknown variables are refused**: `return 200 "cap=$1"`, `return 200 "[$foo]"`,
-`alias /srv/$host/`, `error_page 404 /e/$uri`, `proxy_pass http://h/$uri`, `index /index.html`
-and the redirects `https://example.com@evil.com/`, `https://$args/`, `http://:80/` are refused;
-`$arg_a`, `$http_user_agent`, `$cookie_c` and `https://$host$request_uri` are accepted. -/
+/-- **The re-review's unknown variables are refused**: `return 200 "cap=$0"` (`$0` is not a
+capture in nginx), `return 200 "[$foo]"`,
+`alias /srv/$host/`, `error_page 404 /e/$uri`, `proxy_pass http://h/$uri`, `index /index.html a.html`
+(absolute but not last), `index /../x.html`, and the redirects `https://example.com@evil.com/`, `https://$args/`, `http://:80/` are refused;
+`http://example.com:$server_port/` and `http://$host$server_port/` are refused;
+`$arg_a`, `$http_user_agent`, `$cookie_c`, `https://$host$request_uri`, `index a.html /index.html`
+and `http://$host:$server_port$uri$is_args$args` are accepted. -/
 theorem vector_args_refused :
-    (argsError (.mk b!"return" [b!"200", b!"cap=$1"] none)).isSome = true ∧
+    (argsError (.mk b!"return" [b!"200", b!"cap=$0"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"200", b!"[$foo]"] none)).isSome = true ∧
     (argsError (.mk b!"alias" [b!"/srv/$host/"] none)).isSome = true ∧
     (argsError (.mk b!"error_page" [b!"404", b!"/e/$uri"] none)).isSome = true ∧
     (argsError (.mk b!"proxy_pass" [b!"http://h/$uri"] none)).isSome = true ∧
-    (argsError (.mk b!"index" [b!"/index.html"] none)).isSome = true ∧
+    (argsError (.mk b!"index" [b!"/index.html", b!"a.html"] none)).isSome = true ∧
+    (argsError (.mk b!"index" [b!"/../x.html"] none)).isSome = true ∧
+    argsError (.mk b!"index" [b!"a.html", b!"/index.html"] none) = none ∧
+    argsError (.mk b!"return" [b!"301", b!"http://$host:$server_port$uri$is_args$args"] none) = none ∧
+    (argsError (.mk b!"return" [b!"301", b!"http://example.com:$server_port/"] none)).isSome = true ∧
+    (argsError (.mk b!"return" [b!"301", b!"http://$host$server_port/"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"302", b!"https://example.com@evil.com/"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"302", b!"https://$args/"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"302", b!"http://:80/"] none)).isSome = true ∧
@@ -1394,7 +1434,8 @@ theorem vector_request_vars :
     ({ (default : Vars) with headers := [(b!"cookie", b!"x=1; c=v; c=w")] }).lookup b!"cookie_c" =
       some b!"v" ∧
     ({ (default : Vars) with args := b!"b=1" }).lookup b!"arg_a" = some [] ∧
-    (default : Vars).lookup b!"1" = none ∧ (default : Vars).lookup b!"foo" = none := by
+    (default : Vars).lookup b!"1" = some [] ∧ (default : Vars).lookup b!"0" = none ∧
+    (default : Vars).lookup b!"foo" = none := by
   decide +kernel
 
 /-! ## 4c. `ssl` is per address and port -/
@@ -1469,9 +1510,7 @@ theorem parseVersion_ok (v : Bytes) (m : Nat) :
 
 /-- **Response field names are made of `tchar`s** (RFC 9110 §5.1): `renderHead` writes
 `cleanName n`, which keeps exactly the token bytes of `n`. -/
-theorem cleanName_tchar (n : Bytes) : ∀ c ∈ cleanName n, isTChar c = true := by
-  intro c hc
-  unfold cleanName at hc
-  exact (List.mem_filter.mp hc).2
+theorem cleanName_tchar (n : Bytes) : ∀ c ∈ cleanName n, isTChar c = true :=
+  fun c hc => mem_cleanName n c hc
 
 end LeanNginx.Spec

@@ -510,20 +510,21 @@ theorem proxyPlan_set_value (pseudo : Bytes) (minor : Nat) (method host : Bytes)
 theorem setHost_eq (es : List (Bytes × Bytes)) (dflt : Bytes) :
     setHost es dflt =
       match (es.find? (fun e => wireName e.1 == b!"host")).map (·.2) with
-      | some v => if v.isEmpty then dflt else v
+      | some v => if hostOk v then v else dflt
       | none => dflt := by
   unfold setHost
   cases es.find? (fun e => wireName e.1 == b!"host") <;> rfl
 
 /-- **R36 (c), R31 kept: exactly one `Host` towards the upstream**: the `proxy_set_header Host`
-value when it expands to something, else the configured upstream's. -/
+value when it expands to a valid authority (`hostOk`, RFC 9112 §3.2), else the configured
+upstream's. -/
 theorem proxyPlan_host (pseudo : Bytes) (minor : Nat) (method host : Bytes)
     (hs : List (Bytes × Bytes)) (bodyLen : Nat) (look : Bytes → Option Bytes)
     (sets fs : List (Bytes × Bytes))
     (h : proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs) :
     fs.filter (fun f => wireName f.1 == b!"host") =
       [(b!"Host", match setValue look sets b!"host" with
-        | some v => if v.isEmpty then host else v
+        | some v => if hostOk v then v else host
         | none => host)] := by
   obtain ⟨_, mf, rfl, _⟩ := proxyPlan_forward pseudo minor method host hs bodyLen look sets fs h
   rw [proxyFields_eq]

@@ -414,12 +414,12 @@ theorem renderHead_status_line (code : Nat) (hs : List (Bytes × Bytes)) :
         hs.flatMap renderField ++ [13, 10] := by
   simp [renderHead, statusLine, crlf]
 
-/-- **The upstream request line says HTTP/1.0** (RFC 9110 §6.2: a client sends the version it
-conforms to; the proxy frames its request by `Content-Length` only and sends `Connection: close`,
-both HTTP/1.0 behaviour). -/
+/-- **The upstream request line says HTTP/1.1** (RFC 9110 §6.2, RFC 9112 §2.3: a client sends
+the highest version it conforms to; the proxy reads chunked and close-delimited upstream bodies,
+frames its own request by `Content-Length` and sends `Connection: close`). -/
 theorem upstreamHead_request_line (m t host : Bytes) (hs : List (Bytes × Bytes)) (n : Nat) :
     upstreamHead m t host hs n =
-      m ++ [32] ++ t ++ b!" HTTP/1.0" ++ [13, 10] ++
+      m ++ [32] ++ t ++ b!" HTTP/1.1" ++ [13, 10] ++
         (upstreamFields host m hs n).flatMap renderField ++ [13, 10] := by
   simp [upstreamHead, upstreamLine, crlf]
 
@@ -437,8 +437,8 @@ theorem renderField_shape (f : Bytes × Bytes) :
     renderField f = cleanName f.1 ++ [58, 32] ++ cleanValue f.2 ++ [13, 10] ∧
       ∀ c ∈ cleanName f.1, isTChar c = true ∧ isWS c = false := by
   refine ⟨by simp [renderField, crlf], fun c hc => ?_⟩
-  simp only [cleanName, List.mem_filter] at hc
-  exact ⟨hc.2, tchar_not_ws c hc.2⟩
+  have h2 := mem_cleanName f.1 c hc
+  exact ⟨h2, tchar_not_ws c h2⟩
 
 /-- **No whitespace between the start line and the first field** (RFC 9112 §2.2). In every
 response head, the byte after the status line is not a space or tab (it is the first field's
@@ -478,7 +478,7 @@ theorem upstreamHead_host_first (m t host : Bytes) (hs : List (Bytes × Bytes)) 
 `method SP target SP HTTP/1.0 CRLF`, then one line per field and the empty line. -/
 theorem proxyHead_request_line (m t : Bytes) (fs : List (Bytes × Bytes)) :
     proxyHead m t fs =
-      m ++ [32] ++ t ++ b!" HTTP/1.0" ++ [13, 10] ++ fs.flatMap renderField ++ [13, 10] := by
+      m ++ [32] ++ t ++ b!" HTTP/1.1" ++ [13, 10] ++ fs.flatMap renderField ++ [13, 10] := by
   simp [proxyHead, upstreamLine, crlf]
 
 /-- **A forwarded request's first field is `Host`** (RFC 9112 §3.2: a client sends `Host` first
@@ -963,7 +963,9 @@ theorem filePlan_head (types : List (Bytes × Bytes)) (req : Request) (path : By
     filePlan types { req with method := b!"HEAD" } path size mtime now eff err =
       match filePlan types { req with method := b!"GET" } path size mtime now eff err with
       | .plain st hs _ => .plain st hs none
-      | .gzip l hd _ => .gzip l hd false := by
+      | .gzip l hd _ => .gzip l hd false
+      | .page c ex => .page c ex
+      | .multipart m sz hs ps _ => .multipart m sz hs ps false := by
   cases err with
   | some e => simp [filePlan]
   | none =>
@@ -978,8 +980,18 @@ theorem filePlan_head (types : List (Bytes × Bytes)) (req : Request) (path : By
         intro t l; simp [preconditions]
       simp only [fileResponse, fileAnswer, h1, h3]
     have hg : gzipApplies eff { req with method := b!"HEAD" } = gzipApplies eff { req with method := b!"GET" } := rfl
-    simp only [hf, hg]
-    split <;> simp
+    have hg2 : gzipApplies eff (withoutRange { req with method := b!"HEAD" }) =
+        gzipApplies eff (withoutRange { req with method := b!"GET" }) := rfl
+    simp only [hf, hg, hg2]
+    generalize gzipApplies eff { req with method := b!"GET" }
+      (mimeFor types (eff.defaultType.getD b!"text/plain") path) size = gz
+    generalize gzipApplies eff (withoutRange { req with method := b!"GET" })
+      (mimeFor types (eff.defaultType.getD b!"text/plain") path) size = gz2
+    generalize fileResponse { req with method := b!"GET" }
+      (mimeFor types (eff.defaultType.getD b!"text/plain") path) size mtime now (fileTag (gz || sameSecond mtime now) size mtime) = fr
+    cases hA : (fr.status == 200 && gz) <;> cases hB : (fr.status == 412) <;>
+      cases hC : (fr.status == 416) <;> cases hD : fr.parts.isEmpty <;>
+      simp [hA, hB, hC, hD, plainPlan]
 
 /-- **No `Content-Length` on a 304 file answer** (RFC 9110 §8.6, §15.4.5), and no body. For every
 request, time and file answered normally (not as an `error_page`), if the answer is 304 its fields
@@ -993,13 +1005,13 @@ theorem filePlan_304_no_length (types : List (Bytes × Bytes)) (req : Request) (
   obtain ⟨mime, hst, hhs, hb⟩ := filePlan_plain types req path size mtime now eff 304 hs body h
   have hs304 := hst.symm
   rw [fileResponse_status] at hs304
-  generalize hfa : fileAnswer req size (fileTag (gzipApplies eff req mime size) size mtime)
+  generalize hfa : fileAnswer req size (fileTag (gzipApplies eff req mime size || sameSecond mtime now) size mtime)
     (lastModified mtime now) now = fa at hs304
   cases fa <;> simp at hs304
-  have hfr : fileResponse req mime size mtime now (fileTag (gzipApplies eff req mime size) size mtime) =
+  have hfr : fileResponse req mime size mtime now (fileTag (gzipApplies eff req mime size || sameSecond mtime now) size mtime) =
       { status := 304, body := none,
         headers := [(b!"Last-Modified", httpDate (lastModified mtime now)),
-          (b!"ETag", fileTag (gzipApplies eff req mime size) size mtime)] } := by
+          (b!"ETag", fileTag (gzipApplies eff req mime size || sameSecond mtime now) size mtime)] } := by
     unfold fileResponse; simp only; rw [hfa]
   rw [hfr] at hhs hb
   simp only at hhs hb
@@ -1189,8 +1201,8 @@ theorem route_proxy_origin (h : HttpConf) (sv : Server) (req : Request) (v : Var
       · simp [Step.run] at hr
       · split at hr
         · simp [Step.run] at hr
-        · simp only [Step.run, Action.proxy.injEq] at hr
-          obtain ⟨rfl, rfl⟩ := hr
+        · simp only [Step.run] at hr
+          obtain ⟨rfl, rfl, -, -⟩ := proxyTo_proxy hr
           apply withQuery_head
           split
           · rename_i u hu'
@@ -1254,6 +1266,7 @@ theorem fileResponse_cases (req : Request) (mime : Bytes) (size : Nat) (mtime no
   · exact .inr (.inr ⟨_, rfl⟩)
   · exact .inr (.inr ⟨_, rfl⟩)
   · exact .inr (.inr ⟨_, rfl⟩)
+  · exact .inr (.inr ⟨_, rfl⟩)
 
 /-- **A file answer names no field twice** (RFC 9110 §5.3: a sender does not generate several
 field lines with the same name unless the field is a list). For every request, file and location
@@ -1274,24 +1287,31 @@ theorem filePlan_fields_distinct (types : List (Bytes × Bytes)) (req : Request)
     obtain ⟨mime, -, rfl, -⟩ := filePlan_plain types req path size mtime now eff st hs b h
     rw [ha]
     generalize gzipApplies eff req mime size = gz
+    generalize gzipApplies eff (withoutRange req) mime size = gz2
     generalize eff.gzipVary.getD false = vary
-    rcases fileResponse_cases req mime size mtime now (fileTag gz size mtime) with
+    rcases fileResponse_cases req mime size mtime now (fileTag (gz || sameSecond mtime now) size mtime) with
       ⟨h1, h2⟩ | ⟨h1, h2⟩ | ⟨rr, h2⟩
     · rw [h1, h2]
-      cases gz <;> cases vary <;>
+      cases gz <;> cases gz2 <;> cases vary <;>
         simp only [fileVary, baseHeaders, connHeader, List.map, List.cons_append,
           List.nil_append, List.append_nil, Bool.and_true, Bool.and_false, Bool.false_eq_true,
           ite_true, ite_false, beq_self_eq_true] <;> decide
     · rw [h1, h2]
       simp only [baseHeaders, connHeader, List.map, List.cons_append,
         List.nil_append, List.append_nil, ite_false]
-      cases keep <;> cases gz <;> cases vary <;> decide
-    · have hn : ((rangeResponse mime size (fileTag gz size mtime) (httpDate (lastModified mtime now))
+      cases keep <;> cases gz <;> cases gz2 <;> cases vary <;> decide
+    · have hn : ((rangeResponse mime size (fileTag (gz || sameSecond mtime now) size mtime) (httpDate (lastModified mtime now))
           rr).status == 304) = false := by cases rr <;> rfl
       rw [h2, hn]
       cases rr <;> simp only [rangeResponse, baseHeaders, connHeader, List.map, List.cons_append,
         List.nil_append, List.append_nil, ite_false, Bool.false_eq_true] <;>
-        cases keep <;> decide
+        cases keep <;> cases gz2 <;> cases vary <;>
+        first
+          | decide
+          | (simp only [show ((200 : Nat) == 206) = false from rfl, show ((206 : Nat) == 206) = true from rfl,
+              show ((416 : Nat) == 206) = false from rfl, ite_true, ite_false, Bool.false_eq_true,
+              fileVary, List.map, List.cons_append, List.nil_append, List.append_nil,
+              Bool.and_true, Bool.and_false]; decide)
   · intro l hd sb h z
     simp only [filePlan] at h
     split at h
@@ -1301,7 +1321,7 @@ theorem filePlan_fields_distinct (types : List (Bytes × Bytes)) (req : Request)
       cases eff.gzipVary.getD false <;>
         simp only [gzipHeaders, baseHeaders, connHeader, List.map, List.cons_append, List.nil_append,
           List.append_nil, ite_true, ite_false, Bool.false_eq_true] <;> decide
-    · cases h
+    · (repeat' split at h) <;> simp [plainPlan] at h
 
 /-- **The proxy's own fields never repeat a relayed one** (RFC 9110 §5.3). The fields the proxy
 generates in a proxied response (`Server`, `Date`, `Content-Length`, `Connection`) are never among

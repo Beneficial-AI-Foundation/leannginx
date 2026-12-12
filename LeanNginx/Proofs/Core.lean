@@ -13,7 +13,7 @@ open LeanNginx
 /-- Everything `parseRequest` checked, tied to the bytes of the head. -/
 theorem parseRequest_shape (head : Bytes) (r : Request) (h : parseRequest head = .ok r) :
     ∃ line rest v thost, headLines head = line :: rest ∧
-      splitOnByte 32 line = [r.method, r.target, v] ∧ isToken r.method = true ∧
+      (∃ t, splitOnByte 32 line = [r.method, t, v] ∧ r.target = dropFragment t) ∧ isToken r.method = true ∧
       parseVersion v = .ok r.minor ∧ parseTarget r.target = .ok (thost, r.path, r.query) ∧
       parseFields rest = some r.headers ∧
       bodyFraming r.minor r.headers = .ok r.chunked ∧ singletonsOk r.headers = true ∧
@@ -23,7 +23,7 @@ theorem parseRequest_shape (head : Bytes) (r : Request) (h : parseRequest head =
   repeat' (first | split at h | (simp at h; done) | cases h)
   rename_i line rest hl _ m t v hs hm _ minor hv _ thost path query ht _ fields hf _ chunked hte hsg _ cl hcl
     _ host hh hok
-  refine ⟨line, rest, v, thost, hl, hs, ?_, hv, ht, hf, ?_, ?_, hcl, hh, hok⟩
+  refine ⟨line, rest, v, thost, hl, ⟨t, hs, rfl⟩, ?_, hv, ht, hf, ?_, ?_, hcl, hh, hok⟩
   · simpa using hm
   · simpa using hte
   · simpa using hsg
@@ -309,8 +309,16 @@ theorem serveDir_ends (P : Action → Prop) (eff : Settings) (np : NPath) (base 
       intro r
       split
       · exact hint _ _
+      · simp only [Step.Ends]
+        intro r'
+        split
+        · exact serveDir_ends P eff np base segs hint hauto herr rest
+        · exact herr 404 (by decide) (by decide)
+    · split
+      · rcases absIndex_cases idx with ⟨np', _, he⟩ | he <;> rw [he]
+        · exact hint _ _
+        · exact herr 500 (by decide) (by decide)
       · exact serveDir_ends P eff np base segs hint hauto herr rest
-    · exact serveDir_ends P eff np base segs hint hauto herr rest
 
 theorem tryFilesCode_range (c : Bytes) : 400 ≤ tryFilesCode c ∧ tryFilesCode c ≤ 599 := by
   unfold tryFilesCode
@@ -399,7 +407,10 @@ theorem route_ends (P : Action → Prop) (h : HttpConf) (sv : Server) (req : Req
       · exact herr 405 (by decide) (by decide)
       · split
         · exact herr 400 (by decide) (by decide)
-        · exact hproxy _ _
+        · show P _
+          unfold proxyTo
+          (repeat' split) <;> first | exact hproxy _ _ | exact herr 400 (by decide) (by decide) |
+            exact herr 414 (by decide) (by decide)
     · rename_i hl _
       split
       · show P _
@@ -467,28 +478,6 @@ theorem stripPrefix_app (p b : Bytes) : stripPrefix? p (p ++ b) = some b := by
   simp [stripPrefix?]
 
 /-- `resolveRange` on a well-formed `bytes=first-last` range-spec. -/
-theorem resolveRange_first_last (size : Nat) (a b : Bytes) (s e : Nat) (ha : parseNat? a = some s)
-    (hb : parseNat? b = some e) :
-    resolveRange size (b!"bytes=" ++ a ++ 45 :: b) =
-      if e < s then .full else if size ≤ s then .unsat else .part s (min e (size - 1)) := by
-  obtain ⟨hane, hadig⟩ := parseNat_digits a s ha
-  obtain ⟨hbne, hbdig⟩ := parseNat_digits b e hb
-  have hsep : (45 : UInt8) ∉ a := fun hm => (isDigit_ne _ (hadig _ hm)).2 rfl
-  have hnc : (a ++ 45 :: b).contains 44 = false := by
-    simp only [List.contains_eq_any_beq, List.any_eq_false, beq_iff_eq]
-    intro x hx e
-    subst e
-    rcases List.mem_append.mp hx with hm | hm
-    · exact (isDigit_ne _ (hadig _ hm)).1 rfl
-    · rcases List.mem_cons.mp hm with e | hm
-      · cases e
-      · exact (isDigit_ne _ (hbdig _ hm)).1 rfl
-  have hae : a.isEmpty = false := by cases a <;> simp_all
-  have hbe : b.isEmpty = false := by cases b <;> simp_all
-  unfold resolveRange
-  rw [List.append_assoc, stripPrefix_app]
-  simp only [hnc, Bool.false_eq_true, ↓reduceIte, splitFirst_app 45 a b hsep, hae, ha, hbe, hb]
-
 theorem acceptsGzip_refused' (hs : List (Bytes × Bytes)) (i : Bytes × List Bytes)
     (hi : i ∈ aeItems hs) (hg : i.1 = b!"gzip") (hr : aeRefused i.2 = true) :
     acceptsGzip hs = false := by
@@ -524,14 +513,23 @@ theorem acceptsGzip_star' (hs : List (Bytes × Bytes))
 
 /-! ## Variable expansion -/
 
+theorem takeVarChars_sub : ∀ b : Bytes, ∀ c ∈ (takeVarChars b).2, c ∈ b
+  | [] => by simp [takeVarChars]
+  | x :: rest => by
+    intro c hc
+    simp only [takeVarChars] at hc
+    split at hc
+    · exact List.mem_cons_of_mem _ (takeVarChars_sub rest c hc)
+    · exact hc
+
 theorem takeVarName_sub : ∀ b : Bytes, ∀ c ∈ (takeVarName b).2, c ∈ b
   | [] => by simp [takeVarName]
   | x :: rest => by
     intro c hc
     simp only [takeVarName] at hc
     split at hc
-    · exact List.mem_cons_of_mem _ (takeVarName_sub rest c hc)
-    · exact hc
+    · exact List.mem_cons_of_mem _ hc
+    · exact takeVarChars_sub _ c hc
 
 theorem expandAux_plain (v : Vars) : ∀ fuel (b : Bytes), 36 ∉ b → expandAux v fuel b = b
   | 0, b, _ => by simp [expandAux]
@@ -609,16 +607,31 @@ def statFile : Option Kind → Bool
   | some (.file _ _) => true
   | _ => false
 
+/-- Does `stat` report a directory? -/
+def statDir : Option Kind → Bool
+  | some .dir => true
+  | _ => false
+
 theorem serveDir_run (eff : Settings) (np : NPath) (base : Bytes) (segs : List Bytes)
     (o : Bytes → Option Kind) : ∀ idxs, (serveDir eff np base segs idxs).run o =
-      match idxs.find? (fun i => segOk i && statFile (o (base ++ joinSegs (segs ++ [i])))) with
-      | some i => .internal ⟨np.segs ++ [i], false⟩ none
+      if ((idxs.takeWhile (fun i => !(segOk i && statFile (o (base ++ joinSegs (segs ++ [i]))) ||
+          i.head? == some 47))).any segOk && !statDir (o (base ++ joinSegs segs))) = true then .error 404
+      else
+      match idxs.find? (fun i => segOk i && statFile (o (base ++ joinSegs (segs ++ [i]))) ||
+          i.head? == some 47) with
+      | some i =>
+        if i.head? == some 47 then
+          (match normalizeDecoded i with
+           | some np' => .internal np' none
+           | none => .error 500)
+        else .internal ⟨np.segs ++ [i], false⟩ none
       | none =>
         match o (base ++ joinSegs segs) with
         | some .dir => if eff.autoindex.getD false then .autoindex (base ++ joinSegs segs) else .error 403
         | _ => .error 404
   | [] => by
-    simp only [serveDir, Step.run, List.find?_nil]
+    simp only [serveDir, Step.run, List.find?_nil, List.takeWhile_nil, List.any_nil, Bool.false_and,
+      Bool.false_eq_true, ↓reduceIte]
     cases o (base ++ joinSegs segs) with
     | none => rfl
     | some k => cases k <;> rfl
@@ -626,15 +639,32 @@ theorem serveDir_run (eff : Settings) (np : NPath) (base : Bytes) (segs : List B
     have ih := serveDir_run eff np base segs o rest
     simp only [serveDir]
     by_cases hok : segOk idx = true
-    · simp only [hok, ↓reduceIte, Step.run, List.find?_cons, Bool.true_and]
-      cases hk : o (base ++ joinSegs (segs ++ [idx])) with
-      | none => simpa [statFile] using ih
-      | some k =>
-        cases k with
-        | file s m => simp [statFile]; rfl
-        | dir => simpa [statFile] using ih
-    · simp only [hok, Bool.false_eq_true, ↓reduceIte, List.find?_cons, Bool.false_and]
-      exact ih
+    · have h47 : (idx.head? == some 47) = false := beq_eq_false_iff_ne.mpr (segOk_head_ne idx hok)
+      simp only [hok, ↓reduceIte, Step.run, List.find?_cons, List.takeWhile_cons, Bool.true_and, h47,
+        Bool.or_false]
+      rcases hk : o (base ++ joinSegs (segs ++ [idx])) with _ | ⟨s, m⟩ | _
+      rotate_left
+      · simp [statFile, h47]; rfl
+      all_goals
+        simp only [statFile, Step.run, List.any_cons, hok, Bool.true_or, Bool.true_and,
+          Bool.false_eq_true, Bool.false_or, Bool.not_false]
+        cases hd : o (base ++ joinSegs segs) with
+        | none => simp [statDir, Step.run, hok]
+        | some k =>
+          cases k with
+          | file s m => simp [statDir, Step.run, hok]
+          | dir => simpa [statDir, statFile, hd] using ih
+    · by_cases h47 : (idx.head? == some 47) = true
+      · simp only [hok, h47, Bool.false_eq_true, ↓reduceIte, List.find?_cons, Bool.false_and,
+          Bool.false_or, List.takeWhile_cons, Bool.not_true, List.any_nil]
+        rcases absIndex_cases idx with ⟨np', hn, he⟩ | he <;> rw [he]
+        · simp only [Step.run, hn]
+        · have hn : normalizeDecoded idx = none := by
+            unfold absIndex at he; revert he; cases normalizeDecoded idx <;> simp
+          simp only [Step.run, hn]
+      · simp only [hok, h47, Bool.false_eq_true, ↓reduceIte, List.find?_cons, Bool.false_and,
+          Bool.false_or, List.takeWhile_cons, Bool.not_false, List.any_cons]
+        exact ih
 
 /-! ## MIME types -/
 
@@ -852,11 +882,13 @@ theorem bestWildcard_max' (h : Bytes) (cands : List Server) (s : Server)
 /-! ## File responses -/
 
 theorem rangeResponse_content (mime : Bytes) (size : Nat) (tag lm : Bytes) (rr : RangeRes)
-    (hs : (rangeResponse mime size tag lm rr).status ≠ 416) :
+    (hs : (rangeResponse mime size tag lm rr).status ≠ 416) (hm : ∀ ps, rr ≠ .multi ps) :
     (b!"Content-Type", mime) ∈ (rangeResponse mime size tag lm rr).headers ∧
     (b!"Last-Modified", lm) ∈ (rangeResponse mime size tag lm rr).headers ∧
     (b!"ETag", tag) ∈ (rangeResponse mime size tag lm rr).headers := by
-  cases rr <;> simp_all [rangeResponse]
+  cases rr with
+  | multi ps => exact absurd rfl (hm ps)
+  | _ => simp_all [rangeResponse]
 
 /-! ## Listing pages -/
 

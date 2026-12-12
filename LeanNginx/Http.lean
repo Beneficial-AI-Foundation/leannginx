@@ -165,9 +165,13 @@ def splitAuthority (rest : Bytes) : Bytes × Option Bytes :=
   | [] => (a, none)
   | x => (a, some x)
 
+/-- The target without a fragment: everything before the first `#` (RFC 3986 §3.5: the fragment
+is not part of what a request asks for; a client should not send it, and nginx drops it). -/
+def dropFragment (t : Bytes) : Bytes := t.takeWhile (· != 35)
+
 /-- Origin-form `/p?q`, or absolute-form `http://host/p?q` or `https://host/p?q` (its host
 overrides `Host`). Whether an `https` target may be answered on this connection is decided later
-(`misdirected`). -/
+(`misdirected`). The request line's fragment, if any, is dropped before (`dropFragment`). -/
 def parseTarget (t : Bytes) : Except Nat (Option Bytes × Bytes × Option Bytes) :=
   if t.length > maxTarget then .error 414
   else if !t.all targetByteOk then .error 400
@@ -236,7 +240,7 @@ def parseRequest (head : Bytes) : Except Nat Request :=
       match parseVersion v with
       | .error e => .error e
       | .ok minor =>
-      match parseTarget t with
+      match parseTarget (dropFragment t) with
       | .error e => .error e
       | .ok (thost, path, query) =>
       match parseFields rest with
@@ -253,7 +257,7 @@ def parseRequest (head : Bytes) : Except Nat Request :=
       | .error e => .error e
       | .ok host =>
       if hostOk' host then
-        .ok { method := m, target := t, path, query, minor, headers := fields, host,
+        .ok { method := m, target := dropFragment t, path, query, minor, headers := fields, host,
               contentLength := cl, chunked }
       else .error 400
     | _ => .error 400
@@ -271,7 +275,7 @@ def requestLineError (line : Bytes) : Option Nat :=
     match parseVersion v with
     | .error e => some e
     | .ok _ =>
-      match parseTarget t with
+      match parseTarget (dropFragment t) with
       | .error e => some e
       | .ok _ => none
   | _ => some 400

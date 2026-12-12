@@ -161,7 +161,7 @@ theorem serveRequest_405_allow (h : HttpConf) (port : Nat) (req : Request) (vars
   · split
     · simp [SStep.run, errorFinal, Final.HasAllow]
     · exact serveLoop_inv _ o (fun e => ∀ ex, e = some (405, ex) → allowField ∈ ex) Final.HasAllow
-        (fun _ => trivial)
+        (fun _ => trivial) (fun _ _ => trivial)
         (fun np q m e a f hi hf => hopOf_allow _ np q m e a f hi hf)
         (fun np q m e a np' q' m' e' hi hf => hopOf_again_allow _ np q m e a np' q' m' e' hi hf)
         _ _ _ _ _ (by simp)
@@ -188,7 +188,7 @@ theorem serveRequest_errorPage_headers (h : HttpConf) (port : Nat) (req : Reques
         (fun f => ∀ p size mtime eff code ex, f = .file p size mtime eff (some (code, ex)) →
           ∃ np, ex = errorExtraHeaders (ServeCtx.eff ⟨h, sv, req, vars sv, port, users,
             header? req.headers b!"authorization"⟩ np) code)
-        (fun _ => by simp)
+        (fun _ => by simp) (fun _ _ => by simp)
         (fun np q m e a f hi hf => hopOf_file_errFrom _ np q m e a f hi hf)
         (fun np q m e a np' q' m' e' hi hf => hopOf_again_errFrom _ np q m e a np' q' m' e' hi hf)
         maxHops np₀ req.query req.method none (fun _ _ h => nomatch h)
@@ -236,34 +236,42 @@ theorem vector_serve_loop :
 /-! ## 2. File answers (nginx-tests: `http_error_page.t`, `gzip.t`) -/
 
 /-- **An `error_page` file is sent with the error's status and headers.** Its head has the error's
-code, `Content-Type`, `Content-Length` equal to the file's size, then the error's extra headers;
-the whole file follows unless the request was HEAD. -/
+code, `Content-Type`, `Content-Length` equal to the file's size, the file's `ETag` (as nginx sends
+it, weak when the file changed in the current second; no `Last-Modified`), then the error's extra headers; the whole file follows unless the request
+was HEAD. -/
 theorem filePlan_error (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat)
     (mtime now : Int) (eff : Settings) (code : Nat) (ex : List (Bytes × Bytes)) :
     ∃ mime, filePlan types req path size mtime now eff (some (code, ex)) =
-      .plain code ([(b!"Content-Type", mime), (b!"Content-Length", decDigits size)] ++ ex)
+      .plain code ([(b!"Content-Type", mime), (b!"Content-Length", decDigits size),
+          (b!"ETag", fileTag (sameSecond mtime now) size mtime)] ++ ex)
         (if req.method == b!"HEAD" then none else some (0, size)) :=
   ⟨_, rfl⟩
 
 /-- **A plain file answer is `fileResponse` plus `add_header`.** When the file is not compressed,
 the plan's status and byte range are `fileResponse`'s (so R19/R20 apply: `Content-Length` is the
 range's length and the range lies in the file), with the entity tag the 200 would carry; its
-headers are `fileResponse`'s, then (for a 304) the `Vary` the 200 would carry, then the
+headers are `fileResponse`'s, then (for a 304) the `Vary` the 200 would carry (for a 206: the
+`Vary` the 200 to the request without `Range` would carry, RFC 9110 §15.3.7), then the
 `add_header` fields for that status, and HEAD gets no body. -/
 theorem filePlan_plain (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat)
     (mtime now : Int) (eff : Settings) (st : Nat) (hs : List (Bytes × Bytes)) (body : Option (Nat × Nat))
     (h : filePlan types req path size mtime now eff none = .plain st hs body) :
     ∃ mime, let gz := gzipApplies eff req mime size
-      let fr := fileResponse req mime size mtime now (fileTag gz size mtime)
+      let fr := fileResponse req mime size mtime now (fileTag (gz || sameSecond mtime now) size mtime)
       st = fr.status ∧
-      hs = fr.headers ++ (if fr.status == 304 then fileVary gz (eff.gzipVary.getD false) else []) ++
+      hs = fr.headers ++ (if fr.status == 304 then fileVary gz (eff.gzipVary.getD false)
+          else if fr.status == 206 then
+            fileVary (gzipApplies eff (withoutRange req) mime size) (eff.gzipVary.getD false)
+          else []) ++
         addFor (eff.addHeaders.getD []) fr.status ∧
       body = (if req.method == b!"HEAD" then none else fr.body) := by
   simp only [filePlan] at h
   split at h
   · simp at h
-  · simp only [FilePlan.plain.injEq] at h
-    exact ⟨_, h.1.symm, h.2.1.symm, h.2.2.symm⟩
+  · (repeat' split at h) <;> first
+      | (simp at h; done)
+      | (simp only [plainPlan, FilePlan.plain.injEq] at h
+         exact ⟨_, h.1.symm, h.2.1.symm, h.2.2.symm⟩)
 
 /-- **gzip only where it may be, with honest headers.** A gzip plan is chosen only for a 200
 `fileResponse` (no range, no 304, no 412) where `gzipApplies` holds, its headers for `z`
@@ -286,12 +294,12 @@ theorem filePlan_gzip (types : List (Bytes × Bytes)) (req : Request) (path : By
     · rename_i hc
       simp only [Bool.and_eq_true, beq_iff_eq] at hc
       simp only [FilePlan.gzip.injEq] at h
-      have hg : fileTag (gzipApplies eff req (mimeFor types (eff.defaultType.getD b!"text/plain") path) size)
-          size mtime = weakEtag (etag size mtime) := by simp [fileTag, hc.2]
+      have hg : fileTag (gzipApplies eff req (mimeFor types (eff.defaultType.getD b!"text/plain") path) size ||
+          sameSecond mtime now) size mtime = weakEtag (etag size mtime) := by simp [fileTag, hc.2]
       rw [hg] at hc
       refine ⟨rfl, h.2.2.symm, _, hc.1, hc.2, fun z => ?_⟩
       rw [← h.2.1, hg]
-    · simp at h
+    · (repeat' split at h) <;> simp [plainPlan] at h
 
 /-- **gzip headers** (RFC 9110 §8.4, §8.6, §8.8.3, §12.5.5): `Content-Encoding: gzip`, a
 `Content-Length` equal to the compressed size (exactly one), the `ETag` given (a compressed file

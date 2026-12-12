@@ -80,11 +80,14 @@ def usableSets (look : Bytes → Option Bytes) (sets : List (Bytes × Bytes)) : 
 def setValue (look : Bytes → Option Bytes) (sets : List (Bytes × Bytes)) (n : Bytes) : Option Bytes :=
   ((usableSets look sets).find? (fun e => wireName e.1 == n)).map (·.2)
 
-/-- `Host` for the upstream: the `proxy_set_header Host` value if it expands to something, else
-`dflt` (the configured upstream's, nginx's `$proxy_host`). -/
+/-- `Host` for the upstream: the `proxy_set_header Host` value if it expands to a valid
+authority (`hostOk`: a reg-name or bracketed IPv6 literal with an optional port, RFC 9112 §3.2,
+RFC 3986 §3.2, the rule the server applies to its clients' `Host`), else `dflt` (the configured
+upstream's, nginx's `$proxy_host`). An empty value is not one. nginx sends whatever the value
+expands to (`$http_host` can be anything the client sent, a server name can be `*.example.com`). -/
 def setHost (es : List (Bytes × Bytes)) (dflt : Bytes) : Bytes :=
   match es.find? (fun e => wireName e.1 == b!"host") with
-  | some (_, v) => if v.isEmpty then dflt else v
+  | some (_, v) => if hostOk v then v else dflt
   | none => dflt
 
 /-! ## `Via` -/

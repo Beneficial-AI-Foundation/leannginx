@@ -57,13 +57,15 @@ theorem rfc850Year_range (yy : Nat) (h : yy < 100) : 1970 ≤ rfc850Year yy ∧ 
 
 /-! ## 2. Preconditions, step by step (RFC 9110 §13.2.2) -/
 
-/-- §13.2.2 steps 5 and 6. Step 5: a GET with `Range` and `If-Range` gets the range if `If-Range`
-holds and the range applies to the file, otherwise the whole file. Step 6: otherwise the method is
+/-- §13.2.2 steps 5 and 6. Step 5: a GET with `Range` and `If-Range` gets the range (or ranges,
+§14.6) if `If-Range` holds and the range applies to the file, otherwise the whole file. Step 6: otherwise the method is
 performed: the range if one applies, else the whole file. -/
 def rfcStep5 (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) : FileAnswer :=
   match rangeFor req size, header? req.headers b!"if-range" with
   | .part a b, some ir => if ifRangeHolds ir tag lm now then .part a b else .whole
   | .part a b, none => .part a b
+  | .multi ps, some ir => if ifRangeHolds ir tag lm now then .multi ps else .whole
+  | .multi ps, none => .multi ps
   | _, _ => .whole
 
 /-- §13.2.2 step 4: for GET or HEAD without `If-None-Match`, a valid `If-Modified-Since` is
@@ -139,7 +141,8 @@ theorem fileAnswer_rfc (req : Request) (size : Nat) (tag : Bytes) (lm now : Int)
 theorem fileResponse_status (req : Request) (mime : Bytes) (size : Nat) (mtime now : Int) (tag : Bytes) :
     (fileResponse req mime size mtime now tag).status =
       match fileAnswer req size tag (lastModified mtime now) now with
-      | .whole => 200 | .part _ _ => 206 | .unsat => 416 | .notModified => 304 | .failed => 412 := by
+      | .whole => 200 | .part _ _ => 206 | .multi _ => 206 | .unsat => 416 | .notModified => 304
+      | .failed => 412 := by
   unfold fileResponse
   simp only
   cases fileAnswer req size tag (lastModified mtime now) now <;> rfl
@@ -332,8 +335,8 @@ theorem filePlan_304 (types : List (Bytes × Bytes)) (req : Request) (path : Byt
     (h : filePlan types req path size mtime now eff none = .plain 304 hs body) :
     ∃ mime, let gz := gzipApplies eff req mime size
       body = none ∧
-      fileAnswer req size (fileTag gz size mtime) (lastModified mtime now) now = .notModified ∧
-      (b!"ETag", fileTag gz size mtime) ∈ hs ∧
+      fileAnswer req size (fileTag (gz || sameSecond mtime now) size mtime) (lastModified mtime now) now = .notModified ∧
+      (b!"ETag", fileTag (gz || sameSecond mtime now) size mtime) ∈ hs ∧
       (b!"Last-Modified", httpDate (lastModified mtime now)) ∈ hs ∧
       (∀ f ∈ fileVary gz (eff.gzipVary.getD false), f ∈ hs) ∧
       ∀ f ∈ addFor (eff.addHeaders.getD []) 200, f ∈ hs := by
@@ -342,13 +345,13 @@ theorem filePlan_304 (types : List (Bytes × Bytes)) (req : Request) (path : Byt
   simp only at hst hhs hb ⊢
   have hs304 := hst.symm
   rw [fileResponse_status] at hs304
-  generalize hfa : fileAnswer req size (fileTag (gzipApplies eff req mime size) size mtime)
+  generalize hfa : fileAnswer req size (fileTag (gzipApplies eff req mime size || sameSecond mtime now) size mtime)
     (lastModified mtime now) now = fa at hs304
   cases fa <;> simp at hs304
-  have hfr : fileResponse req mime size mtime now (fileTag (gzipApplies eff req mime size) size mtime) =
+  have hfr : fileResponse req mime size mtime now (fileTag (gzipApplies eff req mime size || sameSecond mtime now) size mtime) =
       { status := 304, body := none,
         headers := [(b!"Last-Modified", httpDate (lastModified mtime now)),
-          (b!"ETag", fileTag (gzipApplies eff req mime size) size mtime)] } := by
+          (b!"ETag", fileTag (gzipApplies eff req mime size || sameSecond mtime now) size mtime)] } := by
     unfold fileResponse; simp only; rw [hfa]
   rw [hfr] at hhs hb
   simp only at hhs hb
@@ -405,12 +408,12 @@ extra headers, no content) or 412 (nginx's error page) exactly as `preconditions
 answer without validators; every other answer is unchanged. -/
 theorem condFinal_spec (h : HttpConf) (req : Request) :
     (∀ ct body ex, condFinal h req (.simple 200 ct body ex) =
-      match preconditions req.method req.headers none none with
+      match condOutcome req with
       | .proceed => .simple 200 ct body ex
       | .notModified => .simple 304 ct [] ex
       | .failed => errorFinal h 412 []) ∧
     (∀ dir uri ex, condFinal h req (.listing dir uri 200 ex) =
-      match preconditions req.method req.headers none none with
+      match condOutcome req with
       | .proceed => .listing dir uri 200 ex
       | .notModified => .simple 304 b!"text/html" [] ex
       | .failed => errorFinal h 412 []) ∧

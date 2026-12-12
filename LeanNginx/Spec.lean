@@ -721,7 +721,7 @@ theorem tryFiles_uri_serves_request_file (h : HttpConf) (sv : Server) (req : Req
     (hitems : ∀ i ∈ items, i = b!"$uri" ∨ i = b!"$uri/")
     (path : Bytes) (size : Nat) (mtime : Int)
     (hr : (route h sv req v np).run o = .file path size mtime) :
-    path = dropTrailingSlash ((effective h sv l).root.getD defaultRoot) ++ np.uri := by
+    np.dir = false ∧ path = dropTrailingSlash ((effective h sv l).root.getD defaultRoot) ++ np.uri := by
   obtain ⟨d, _, hd⟩ := normalizePath_decoded raw np hn
   have hs := normalizeDecoded_safe d np hd
   have hroot := normalizeDecoded_root_dir d np hd
@@ -735,7 +735,7 @@ theorem tryFiles_uri_serves_request_file (h : HttpConf) (sv : Server) (req : Req
     · simp only [hl] at hst
       split at hst
       · subst hst; exact absurd hrun (retAction_ne_file _ _ _ _ _)
-      · subst hst; split at hrun <;> (try split at hrun) <;> simp [Step.run] at hrun
+      · subst hst; split at hrun <;> (try split at hrun) <;> simp [Step.run, proxyTo_eq] at hrun
       · split at hst
         · subst hst; simp [Step.run] at hrun
         · simp only [htf] at hst
@@ -743,7 +743,7 @@ theorem tryFiles_uri_serves_request_file (h : HttpConf) (sv : Server) (req : Req
           exact tryFiles_uri_file l _ v req.query _ _ np hs hroot hv hal o last items hitems
             path size mtime hrun
   obtain ⟨hdir, hp⟩ := key _ rfl hr
-  rw [hp, normalizeDecoded_file_uri d np hd hdir]
+  exact ⟨hdir, by rw [hp, normalizeDecoded_file_uri d np hd hdir]⟩
 
 /-- **Internal redirects stay normalised.** For every configuration, request and file system: when
 routing a path of safe segments ends in an internal redirect (an index file was found, or
@@ -1005,15 +1005,17 @@ theorem fileResponse_body_in_file (req : Request) (mime : Bytes) (size : Nat) (m
     simp only [rangeResponse, Option.some.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     exact ⟨by omega, by simp [rangeResponse]⟩
+  | multi ps => simp [rangeResponse] at h
 
-/-- Ranges: first-last, suffix, open-ended, unsatisfiable, multiple (ignored). -/
+/-- Ranges: first-last, suffix, open-ended, unsatisfiable, several (a multipart answer), another
+unit (ignored). -/
 theorem vector_ranges :
     resolveRange 1000 b!"bytes=0-499" = .part 0 499 ∧
     resolveRange 1000 b!"bytes=-500" = .part 500 999 ∧
     resolveRange 1000 b!"bytes=900-" = .part 900 999 ∧
     resolveRange 1000 b!"bytes=900-5000" = .part 900 999 ∧
     resolveRange 1000 b!"bytes=1000-" = .unsat ∧
-    resolveRange 1000 b!"bytes=0-1,5-6" = .full ∧
+    resolveRange 1000 b!"bytes=0-1,5-6" = .multi [(0, 1), (5, 6)] ∧
     resolveRange 1000 b!"items=0-1" = .full := by
   decide +kernel
 
@@ -1050,25 +1052,29 @@ the one a GET gets, and no body follows). -/
 theorem simpleWire_framed (head : Bool) (code : Nat) (pre : List (Bytes × Bytes)) (ct body : Bytes)
     (post : List (Bytes × Bytes)) (h : bodyless code = false) (h205 : code ≠ 205) :
     simpleWire head code pre ct body post =
-      renderHead code (pre ++ [(b!"Content-Type", ct), (b!"Content-Length", decDigits body.length)] ++ post) ++
+      renderHead code (pre ++ ctypeField ct ++ [(b!"Content-Length", decDigits body.length)] ++ post) ++
         (if head then [] else body) := by
   simp [simpleWire, h, h205]
 
-/-- **Every file answer is framed.** For every range outcome (whole file, one range, or
-unsatisfiable) the head carries a `Content-Length` equal to the number of body bytes that go with
-it: the range length, or 0 for a 416 (which used to have none, so a keep-alive client waited for
-the connection to close). -/
-theorem rangeResponse_framed (mime : Bytes) (size : Nat) (tag lm : Bytes) (rr : RangeRes) :
+/-- **Every file answer is framed.** For every range outcome but a multipart one (whole file, one
+range, or unsatisfiable) the head carries a `Content-Length` equal to the number of body bytes
+that go with it: the range length, or 0 for a 416 (which used to have none, so a keep-alive client
+waited for the connection to close). A multipart answer's `Content-Length` is that of the body
+`multipartAnswer` builds (`multipartAnswer_framed`). -/
+theorem rangeResponse_framed (mime : Bytes) (size : Nat) (tag lm : Bytes) (rr : RangeRes)
+    (hm : ∀ ps, rr ≠ .multi ps) :
     (b!"Content-Length", decDigits (((rangeResponse mime size tag lm rr).body.map (·.2)).getD 0)) ∈
       (rangeResponse mime size tag lm rr).headers := by
-  cases rr <;> simp [rangeResponse] <;> first | done | decide
+  cases rr with
+  | multi ps => exact absurd rfl (hm ps)
+  | _ => simp [rangeResponse] <;> first | done | decide
 
 /-- `return` only produces final statuses (200–599) or nginx's 444; never 1xx, which a client
 reads as interim, and never a number that is not a status code. -/
 theorem parseReturn_code (args : List Bytes) (c : Nat) (t : Option Bytes)
     (h : parseReturn args = .ok (c, t)) : (200 ≤ c ∧ c ≤ 599) ∨ c = 444 := by
   have key : returnCodeOk c = true → (200 ≤ c ∧ c ≤ 599) ∨ c = 444 := by
-    simp [returnCodeOk]
+    intro hc; simp [returnCodeOk] at hc; omega
   apply key
   unfold parseReturn at h
   repeat' (first | split at h | (simp at h; done))
@@ -1563,8 +1569,8 @@ theorem route_proxy_target (h : HttpConf) (sv : Server) (req : Request) (v : Var
       split at hr
       · simp [Step.run] at hr
       · rename_i hamb
-        simp only [Step.run, Action.proxy.injEq] at hr
-        obtain ⟨rfl, rfl⟩ := hr
+        simp only [Step.run] at hr
+        obtain ⟨rfl, rfl, -, -⟩ := proxyTo_proxy hr
         refine ⟨percentEncodeStrict np.uri, by simp [hu], Proofs.percentDecode_percentEncodeStrict _,
           Proofs.percentEncodeStrict_bytes _, ?_⟩
         intro s hs
@@ -1628,8 +1634,8 @@ theorem route_proxy_target_clean (h : HttpConf) (sv : Server) (req : Request) (v
       · simp [Step.run] at hr
       split at hr
       · simp [Step.run] at hr
-      · simp only [Step.run, Action.proxy.injEq] at hr
-        obtain ⟨rfl, rfl⟩ := hr
+      · simp only [Step.run] at hr
+        obtain ⟨rfl, rfl, -, -⟩ := proxyTo_proxy hr
         apply hpath
         split
         · intro c hc

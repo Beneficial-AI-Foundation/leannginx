@@ -134,10 +134,109 @@ theorem htmlEscape_safe : ∀ b, ∀ c ∈ htmlEscape b, c ≠ 60 ∧ c ≠ 62 �
 theorem fieldByteOk_nat : ∀ n, n < 256 → fieldByteOk n.toUInt8 = true → n ≠ 0 ∧ n ≠ 10 ∧ n ≠ 13 := by
   decide +kernel
 
+theorem dropWhile_head_not {p : UInt8 → Bool} : ∀ (l : Bytes) (c : UInt8),
+    (l.dropWhile p).head? = some c → p c = false
+  | [], c, h => by simp at h
+  | a :: l, c, h => by
+    rw [List.dropWhile_cons] at h
+    split at h
+    · exact dropWhile_head_not l c h
+    · rename_i ha; simp at h; subst h; simpa using ha
+
+theorem dropWhile_getLast {p : UInt8 → Bool} : ∀ (l : Bytes) (c : UInt8),
+    (l.dropWhile p).getLast? = some c → l.getLast? = some c
+  | [], c, h => by simp at h
+  | a :: l, c, h => by
+    rw [List.dropWhile_cons] at h
+    split at h
+    · have := dropWhile_getLast l c h
+      cases l with
+      | nil => simp at this
+      | cons b l' => rw [List.getLast?_cons_cons]; exact this
+    · exact h
+
+theorem mem_dropWhile {p : UInt8 → Bool} : ∀ (l : Bytes) (c : UInt8), c ∈ l.dropWhile p → c ∈ l
+  | [], c, h => by simp at h
+  | a :: l, c, h => by
+    rw [List.dropWhile_cons] at h
+    split at h
+    · exact List.mem_cons_of_mem _ (mem_dropWhile l c h)
+    · exact h
+
+theorem dropWhile_self {p : UInt8 → Bool} : ∀ (l : Bytes), (∀ c ∈ l, p c = false) → l.dropWhile p = l
+  | [], _ => rfl
+  | a :: l, h => by
+    rw [List.dropWhile_cons, if_neg (by simp [h a List.mem_cons_self])]
+
+theorem trimWS_mem (b : Bytes) (c : UInt8) (h : c ∈ trimWS b) : c ∈ b := by
+  unfold trimWS at h
+  rw [List.mem_reverse] at h
+  have h2 := mem_dropWhile _ c h
+  rw [List.mem_reverse] at h2
+  exact mem_dropWhile _ c h2
+
+/-- A trimmed value starts with no blank. -/
+theorem trimWS_head (b : Bytes) (c : UInt8) (h : (trimWS b).head? = some c) : isWS c = false := by
+  unfold trimWS at h
+  rw [List.head?_reverse] at h
+  have h2 := dropWhile_getLast _ c h
+  rw [List.getLast?_reverse] at h2
+  exact dropWhile_head_not _ c h2
+
+/-- A trimmed value ends with no blank. -/
+theorem trimWS_last (b : Bytes) (c : UInt8) (h : (trimWS b).getLast? = some c) : isWS c = false := by
+  unfold trimWS at h
+  rw [List.getLast?_reverse] at h
+  exact dropWhile_head_not _ c h
+
+theorem trimWS_noWS (b : Bytes) (h : ∀ c ∈ b, isWS c = false) : trimWS b = b := by
+  unfold trimWS
+  rw [dropWhile_self b h, dropWhile_self b.reverse (fun c hc => h c (List.mem_reverse.mp hc)),
+    List.reverse_reverse]
+
+theorem trimWS_eq_self (x : Bytes) (h1 : ∀ c, x.head? = some c → isWS c = false)
+    (h2 : ∀ c, x.getLast? = some c → isWS c = false) : trimWS x = x := by
+  unfold trimWS
+  have e1 : x.dropWhile isWS = x := by
+    cases x with
+    | nil => rfl
+    | cons a l => rw [List.dropWhile_cons, if_neg (by simp [h1 a rfl])]
+  rw [e1]
+  have e2 : x.reverse.dropWhile isWS = x.reverse := by
+    cases hx : x.reverse with
+    | nil => rfl
+    | cons a l =>
+      have : x.getLast? = some a := by rw [← List.head?_reverse, hx]; rfl
+      rw [List.dropWhile_cons, if_neg (by simp [h2 a this])]
+  rw [e2, List.reverse_reverse]
+
+theorem trimWS_cons_ws (c : UInt8) (x : Bytes) (hc : isWS c = true) : trimWS (c :: x) = trimWS x := by
+  unfold trimWS; rw [List.dropWhile_cons, if_pos hc]
+
+theorem trimWS_trimWS (b : Bytes) : trimWS (trimWS b) = trimWS b :=
+  trimWS_eq_self _ (trimWS_head b) (trimWS_last b)
+
+theorem mem_cleanValue (v : Bytes) (c : UInt8) (h : c ∈ cleanValue v) : fieldByteOk c = true := by
+  unfold cleanValue at h
+  exact (List.mem_filter.mp (trimWS_mem _ c h)).2
+
+theorem mem_cleanName (n : Bytes) (c : UInt8) (h : c ∈ cleanName n) : isTChar c = true := by
+  unfold cleanName at h
+  dsimp only at h
+  split at h
+  · simp at h; rcases h with rfl | rfl <;> decide
+  · exact (List.mem_filter.mp h).2
+
+theorem cleanName_ne_nil (n : Bytes) : cleanName n ≠ [] := by
+  unfold cleanName
+  dsimp only
+  split
+  · simp
+  · rename_i h; simpa using h
+
 theorem cleanValue_safe (v : Bytes) : ∀ c ∈ cleanValue v, c ≠ 0 ∧ c ≠ 10 ∧ c ≠ 13 := by
   intro c hc
-  simp only [cleanValue, List.mem_filter] at hc
-  have := fieldByteOk_nat c.toNat c.toNat_lt (by simpa using hc.2)
+  have := fieldByteOk_nat c.toNat c.toNat_lt (by simpa using mem_cleanValue v c hc)
   refine ⟨?_, ?_, ?_⟩ <;> intro e <;> subst e <;> simp at this
 
 theorem tchar_nat : ∀ n, n < 256 → isTChar n.toUInt8 = true →
@@ -146,21 +245,85 @@ theorem tchar_nat : ∀ n, n < 256 → isTChar n.toUInt8 = true →
 
 theorem cleanName_safe (n : Bytes) : ∀ c ∈ cleanName n, c ≠ 0 ∧ c ≠ 10 ∧ c ≠ 13 ∧ c ≠ 32 ∧ c ≠ 58 := by
   intro c hc
-  simp only [cleanName, List.mem_filter] at hc
-  have := tchar_nat c.toNat c.toNat_lt (by simpa using hc.2)
+  have := tchar_nat c.toNat c.toNat_lt (by simpa using mem_cleanName n c hc)
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> intro e <;> subst e <;> simp at this
 
 /-! ## Ranges -/
 
+theorem sel_bounds (size : Nat) (s : ByteSpec) (a b : Nat) (h : s.sel size = some (a, b)) :
+    a ≤ b ∧ b < size := by
+  cases s with
+  | span f l =>
+    simp only [ByteSpec.sel] at h
+    split at h
+    · rename_i hc
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+      simp only [Option.some.injEq, Prod.mk.injEq] at h; omega
+    · cases h
+  | tail f =>
+    simp only [ByteSpec.sel] at h
+    split at h
+    · simp only [Option.some.injEq, Prod.mk.injEq] at h; omega
+    · cases h
+  | suffix n =>
+    simp only [ByteSpec.sel] at h
+    split at h
+    · cases h
+    · rename_i hz
+      simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hz
+      simp only [Option.some.injEq, Prod.mk.injEq] at h; omega
+
+theorem mem_sel (size : Nat) (ss : List ByteSpec) (p : Nat × Nat)
+    (h : p ∈ ss.filterMap (·.sel size)) : p.1 ≤ p.2 ∧ p.2 < size := by
+  obtain ⟨s, -, hs⟩ := List.mem_filterMap.mp h
+  exact sel_bounds size s p.1 p.2 hs
+
+/-- The parts a range answer carries lie inside the file; a multipart answer has at least two,
+and together they are not longer than the file or `maxMultipart`. -/
+theorem rangeOfParts_bounds (size : Nat) (ps : List (Nat × Nat))
+    (hp : ∀ p ∈ ps, p.1 ≤ p.2 ∧ p.2 < size) :
+    (∀ a b, rangeOfParts size ps = .part a b → a ≤ b ∧ b < size) ∧
+    (∀ qs, rangeOfParts size ps = .multi qs →
+      qs = ps ∧ 2 ≤ qs.length ∧ partsLen qs ≤ size ∧ partsLen qs ≤ maxMultipart) := by
+  match ps with
+  | [] => simp [rangeOfParts]
+  | [p] =>
+    refine ⟨fun a b h => ?_, fun qs h => by simp [rangeOfParts] at h⟩
+    simp only [rangeOfParts, RangeRes.part.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact hp p (by simp)
+  | p :: q :: rest =>
+    constructor
+    · intro a b h
+      simp only [rangeOfParts] at h
+      split at h <;> cases h
+    · intro qs h
+      simp only [rangeOfParts] at h
+      split at h
+      · cases h
+      · rename_i hc
+        simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_lt] at hc
+        cases h
+        exact ⟨rfl, by simp, hc.1, hc.2⟩
+
+theorem resolveRange_parts (size : Nat) (spec : Bytes) :
+    (∀ a b, resolveRange size spec = .part a b → a ≤ b ∧ b < size) ∧
+    (∀ qs, resolveRange size spec = .multi qs →
+      (∀ p ∈ qs, p.1 ≤ p.2 ∧ p.2 < size) ∧ 2 ≤ qs.length ∧ partsLen qs ≤ size ∧
+        partsLen qs ≤ maxMultipart) := by
+  unfold resolveRange
+  split
+  · simp
+  · simp
+  · rename_i ss _
+    have hb := rangeOfParts_bounds size _ (mem_sel size ss)
+    refine ⟨hb.1, fun qs h => ?_⟩
+    obtain ⟨rfl, h2, h3, h4⟩ := hb.2 qs h
+    exact ⟨mem_sel size ss, h2, h3, h4⟩
+
 theorem resolveRange_bounds (size : Nat) (spec : Bytes) (a b : Nat)
-    (h : resolveRange size spec = .part a b) : a ≤ b ∧ b < size := by
-  unfold resolveRange at h
-  repeat' (first | split at h | (cases h; done))
-  all_goals (cases h)
-  all_goals first
-    | omega
-    | (rename_i hz; simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hz; omega)
-    | (simp_all; omega)
+    (h : resolveRange size spec = .part a b) : a ≤ b ∧ b < size :=
+  (resolveRange_parts size spec).1 a b h
 
 theorem rangeFor_bounds (req : Request) (size : Nat) (a b : Nat)
     (h : rangeFor req size = .part a b) : a ≤ b ∧ b < size := by
@@ -187,7 +350,49 @@ theorem fileAnswer_part (req : Request) (size : Nat) (tag : Bytes) (lm now : Int
           · cases h; exact hrr
           · cases h
         · cases h; exact hrr
+      · split at h
+        · split at h <;> cases h
+        · cases h
       · cases h
+
+theorem fileAnswer_multi (req : Request) (size : Nat) (tag : Bytes) (lm now : Int)
+    (ps : List (Nat × Nat)) (h : fileAnswer req size tag lm now = .multi ps) :
+    rangeFor req size = .multi ps := by
+  unfold fileAnswer at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · cases h
+    · split at h
+      · split at h
+        · split at h <;> cases h
+        · cases h
+      · rename_i hrr
+        split at h
+        · split at h
+          · cases h; exact hrr
+          · cases h
+        · cases h; exact hrr
+      · cases h
+
+theorem rangeFor_multi (req : Request) (size : Nat) (ps : List (Nat × Nat))
+    (h : rangeFor req size = .multi ps) : ∃ spec, resolveRange size spec = .multi ps := by
+  unfold rangeFor at h
+  split at h
+  · split at h
+    · exact ⟨_, h⟩
+    · cases h
+  · cases h
+
+/-- The parts of a multipart answer lie inside the file: at least two, together not longer than
+the file or `maxMultipart`. -/
+theorem fileAnswer_multi_bounds (req : Request) (size : Nat) (tag : Bytes) (lm now : Int)
+    (ps : List (Nat × Nat)) (h : fileAnswer req size tag lm now = .multi ps) :
+    (∀ p ∈ ps, p.1 ≤ p.2 ∧ p.2 < size) ∧ 2 ≤ ps.length ∧ partsLen ps ≤ size ∧
+      partsLen ps ≤ maxMultipart := by
+  obtain ⟨spec, hs⟩ := rangeFor_multi req size ps (fileAnswer_multi req size tag lm now ps h)
+  exact (resolveRange_parts size spec).2 ps hs
 
 theorem fileAnswer_part_bounds (req : Request) (size : Nat) (tag : Bytes) (lm now : Int) (a b : Nat)
     (h : fileAnswer req size tag lm now = .part a b) : a ≤ b ∧ b < size :=

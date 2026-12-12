@@ -16,13 +16,13 @@ ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 # Only these may use such axioms; anywhere else they fail the audit.
 BV_DECIDE_OK = {"LeanNginx.Spec.gzip_roundtrip", "LeanNginx.Requirements.R22_gzip"}
 # Spec files beside Spec.lean (namespace LeanNginx.Spec). Add new ones here and in audit.sh.
-SPEC_MODULES = ["SpecConfig", "SpecCore", "SpecServe", "SpecAuthRegex", "SpecAccess", "SpecProxy2", "SpecRfc", "SpecChunked", "SpecCond", "SpecReqLine", "SpecConn", "SpecVhost", "SpecRouting"]
+SPEC_MODULES = ["SpecConfig", "SpecCore", "SpecServe", "SpecAuthRegex", "SpecAccess", "SpecProxy2", "SpecRfc", "SpecChunked", "SpecCond", "SpecReqLine", "SpecConn", "SpecVhost", "SpecRouting", "SpecShell", "SpecShellProxy", "SpecShellConn", "SpecConfigText", "SpecAccessExact", "SpecRfc2", "SpecFeat", "SpecRfc3", "SpecFeat2", "SpecShellLimit", "SpecGrammar", "SpecRfc4", "SpecCapture", "SpecTls", "SpecChallenge", "SpecRfc5"]
 FILES = ([("LeanNginx/Requirements.lean", "LeanNginx.Requirements"),
           ("LeanNginx/Spec.lean", "LeanNginx.Spec")] +
          [(f"LeanNginx/{m}.lean", "LeanNginx.Spec") for m in SPEC_MODULES])
 
 names = [f"{ns}.{m.group(1)}" for path, ns in FILES for line in open(path, encoding="utf-8")
-         if (m := re.match(r"theorem\s+([A-Za-z0-9_']+)", line))]
+         if (m := re.match(r"theorem\s+([A-Za-z0-9_'.]+)", line))]
 
 HEADER = "import LeanNginx.Requirements\n" + "".join(f"import LeanNginx.{m}\n" for m in SPEC_MODULES)
 probe = HEADER + "".join(f"#print axioms {n}\n" for n in names)

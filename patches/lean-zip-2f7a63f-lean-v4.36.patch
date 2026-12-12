@@ -1,0 +1,80 @@
+diff --git a/Zip/Native/Deflate.lean b/Zip/Native/Deflate.lean
+index 9bdc2b0..8ff067e 100644
+--- a/Zip/Native/Deflate.lean
++++ b/Zip/Native/Deflate.lean
+@@ -477,8 +477,9 @@ theorem unpackTok_packTok (t : LZ77Token)
+   match t with
+   | .literal b =>
+     have h1 : (b.toUInt32 &&& ((1 : UInt32) <<< 31)) = 0 := by bv_decide
++    have h1n : (b.toUInt32 &&& 2147483648) = 0 := by bv_decide
+     have h2 : b.toUInt32.toUInt8 = b := by bv_decide
+-    simp [unpackTok, packTok, h1, h2]
++    simp [unpackTok, packTok, h1, h1n, h2]
+   | .reference len dist =>
+     obtain ⟨_, h258, h1d, h32768⟩ := h
+     have hl : len.toUInt32.toNat = len := by simp [Nat.toUInt32]; omega
+diff --git a/Zip/Spec/DeflateFreqsFusedCorrect.lean b/Zip/Spec/DeflateFreqsFusedCorrect.lean
+index cc4f157..bcf1612 100644
+--- a/Zip/Spec/DeflateFreqsFusedCorrect.lean
++++ b/Zip/Spec/DeflateFreqsFusedCorrect.lean
+@@ -1871,7 +1871,7 @@ theorem bumpRefFreqU64_rep (f : FusedFreqBytes) (ws : Array UInt32) (w : UInt32)
+       rw [getFusedFreqBytes_bump_same]
+       · rw [getFusedFreqBytes_bump_ne]
+         · rw [hrep.2 _ hd]
+-          simp [hc, dIdx]
++          simp [hc, show ¬ w &&& 2147483648 = 0 by simpa using hc, dIdx]
+         · omega
+       · rw [getFusedFreqBytes_bump_ne]
+         · rw [hrep.2 _ hd]
+diff --git a/Zip/Spec/SplitWalkerPackedCorrect.lean b/Zip/Spec/SplitWalkerPackedCorrect.lean
+index 13e4e4d..9958c96 100644
+--- a/Zip/Spec/SplitWalkerPackedCorrect.lean
++++ b/Zip/Spec/SplitWalkerPackedCorrect.lean
+@@ -491,16 +491,19 @@ private theorem splitUnpack15_bump (cls a b c : UInt64)
+   by_cases hc1 : cls = 1
+   · subst cls
+     have hf := splitField15_add15 a h1
++    rw [show ((1 : UInt64) <<< 15) = 32768 by decide] at hf
+     simp [splitBumpPacked15, splitUnpack15, splitBumpU, hf.1, hf.2.1,
+       hf.2.2.1, hf.2.2.2, hu1, ← USize.toNat_inj]
+   by_cases hc2 : cls = 2
+   · subst cls
+     have hf := splitField15_add30 a h2
++    rw [show ((1 : UInt64) <<< 30) = 1073741824 by decide] at hf
+     simp [splitBumpPacked15, splitUnpack15, splitBumpU, hf.1, hf.2.1,
+       hf.2.2.1, hf.2.2.2, hu2, ← USize.toNat_inj]
+   by_cases hc3 : cls = 3
+   · subst cls
+     have hf := splitField15_add45 a h3
++    rw [show ((1 : UInt64) <<< 45) = 35184372088832 by decide] at hf
+     simp [splitBumpPacked15, splitUnpack15, splitBumpU, hf.1, hf.2.1,
+       hf.2.2.1, hf.2.2.2, hu3, ← USize.toNat_inj]
+   by_cases hc4 : cls = 4
+@@ -511,16 +514,19 @@ private theorem splitUnpack15_bump (cls a b c : UInt64)
+   by_cases hc5 : cls = 5
+   · subst cls
+     have hf := splitField15_add15 b h5
++    rw [show ((1 : UInt64) <<< 15) = 32768 by decide] at hf
+     simp [splitBumpPacked15, splitUnpack15, splitBumpU, hf.1, hf.2.1,
+       hf.2.2.1, hf.2.2.2, hu5, ← USize.toNat_inj]
+   by_cases hc6 : cls = 6
+   · subst cls
+     have hf := splitField15_add30 b h6
++    rw [show ((1 : UInt64) <<< 30) = 1073741824 by decide] at hf
+     simp [splitBumpPacked15, splitUnpack15, splitBumpU, hf.1, hf.2.1,
+       hf.2.2.1, hf.2.2.2, hu6, ← USize.toNat_inj]
+   by_cases hc7 : cls = 7
+   · subst cls
+     have hf := splitField15_add45 b h7
++    rw [show ((1 : UInt64) <<< 45) = 35184372088832 by decide] at hf
+     simp [splitBumpPacked15, splitUnpack15, splitBumpU, hf.1, hf.2.1,
+       hf.2.2.1, hf.2.2.2, hu7, ← USize.toNat_inj]
+   by_cases hc8 : cls = 8
+@@ -531,6 +537,7 @@ private theorem splitUnpack15_bump (cls a b c : UInt64)
+   have hc9 : cls = 9 := by bv_decide
+   subst cls
+   have hf := splitField15_add15 c h9
++  rw [show ((1 : UInt64) <<< 15) = 32768 by decide] at hf
+   simp [splitBumpPacked15, splitUnpack15, splitBumpU, hf.1, hf.2.1, hu9,
+     ← USize.toNat_inj]
+ 

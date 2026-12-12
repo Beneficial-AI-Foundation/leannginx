@@ -565,7 +565,8 @@ theorem elabLocation_ok (d : Directive) (l : Location) (h : elabLocation d = .ok
       rw [ebind_ok] at h
       obtain ⟨l1, hl1, h⟩ := h
       refine ⟨body, hb, kind, uri, hh, ?_⟩
-      split at h <;> (try split at h) <;> simp_all [ethrow_ok, ebind_ok, epure_ok, emap_ok]
+      split at h <;> (try split at h) <;> (try split at h) <;> (try split at h) <;>
+        simp_all [ethrow_ok, ebind_ok, epure_ok, emap_ok]
     · simp [ethrow_ok, ebind_ok, emap_ok] at h
   · simp [ethrow_ok, ebind_ok, emap_ok] at h
 
@@ -670,7 +671,27 @@ theorem elabHttp_ok (d : Directive) (hc : HttpConf) (h : elabHttp d = .ok hc) :
   rw [ebind_ok] at h
   obtain ⟨body, hb, h⟩ := h
   obtain ⟨ha, hblk⟩ := (blockBody_ok d body).mp hb
-  exact ⟨body, ha, hblk, h⟩
+  rw [ebind_ok] at h
+  obtain ⟨h1, hf, h⟩ := h
+  rw [ebind_ok] at h
+  obtain ⟨_, _, h⟩ := h
+  rw [epure_ok] at h
+  subst h
+  exact ⟨body, ha, hblk, hf⟩
+
+/-- An accepted `http` block names only declared zones (`checkLimitZones`). -/
+theorem elabHttp_zones (d : Directive) (hc : HttpConf) (h : elabHttp d = .ok hc) :
+    checkLimitZones hc = .ok () := by
+  unfold elabHttp at h
+  rw [ebind_ok] at h
+  obtain ⟨body, _, h⟩ := h
+  rw [ebind_ok] at h
+  obtain ⟨h1, _, h⟩ := h
+  rw [ebind_ok] at h
+  obtain ⟨u, hu, h⟩ := h
+  rw [epure_ok] at h
+  subst h
+  exact hu
 
 /-- `http` directives of the main level. -/
 def httpDirs (ds : List Directive) : List Directive := ds.filter (·.name == b!"http")
@@ -711,8 +732,29 @@ theorem elabConfig_ok (ds : List Directive) (cfg : Config) (w : List String)
     split at h
     · simp [ethrow_ok, ebind_ok, emap_ok] at h
     · rename_i hh
+      rw [ebind_ok] at h
+      obtain ⟨_, _, h⟩ := h
       simp only [epure_ok, Prod.mk.injEq] at h
       exact ⟨st, hst, by simpa using hh, h.1.symm, h.2.symm, hc⟩
+
+/-- An accepted configuration with zones has `worker_processes 1` (`limitWorkers`). -/
+theorem elabConfig_limitWorkers (ds : List Directive) (cfg : Config) (w : List String)
+    (h : elabConfig ds = .ok (cfg, w)) : limitWorkers cfg = .ok () := by
+  unfold elabConfig at h
+  rw [ebind_ok] at h
+  obtain ⟨st, hst, h⟩ := h
+  cases hc : sslConflict st.cfg.http.servers with
+  | some l =>
+    simp only [hc] at h
+    split at h <;> simp [ethrow_ok, ebind_ok, emap_ok] at h
+  | none =>
+    simp only [hc] at h
+    split at h
+    · simp [ethrow_ok, ebind_ok, emap_ok] at h
+    · rw [ebind_ok] at h
+      obtain ⟨u, hu, h⟩ := h
+      simp only [epure_ok, Prod.mk.injEq] at h
+      rw [← h.1]; exact hu
 
 
 theorem Forall2.mem_right {α β : Type} {R : α → β → Prop} :
@@ -794,8 +836,9 @@ theorem locOwn_ret (r : Bool) (k : Known) (d : Directive) (l l' : Location)
     cases k <;> simp [locOwn, notAllowed, ebind_ok, emap_ok, epure_ok, setOnce_ok, ethrow_ok,
       -Bool.exists_bool] at hk ⊢
     all_goals (repeat' constructor) <;> intros <;> subst_vars <;> try rfl
-    all_goals (rename_i hh; split at hh <;> simp [ethrow_ok, ebind_ok, epure_ok, emap_ok, setOnce_ok] at hh)
-    all_goals (obtain ⟨_, _, hh⟩ := hh; subst hh; rfl)
+    all_goals (rename_i hh; split at hh <;> (try split at hh) <;>
+      (try simp [ethrow_ok, ebind_ok, epure_ok, emap_ok, setOnce_ok] at hh))
+    all_goals (try (obtain ⟨_, _, hh⟩ := hh; subst hh; rfl))
 
 theorem locStep_ret (r : Bool) (l : Location) (d : Directive) (l' : Location)
     (h : locStep r l d = .ok l') :

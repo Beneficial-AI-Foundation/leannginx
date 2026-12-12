@@ -270,6 +270,9 @@ inductive Final where
   /-- More than `maxHops` internal redirects (an `error_page` or `try_files` cycle): answer
   `cycleFinal` and log `cycleLogLine uri`. -/
   | cycle (uri : Bytes)
+  /-- Hop `hop` has limits `ask` that are not decided yet: the shell asks the limiter
+  (`limitDecide`) and runs the request again with the decision (`Vars.gates`). -/
+  | limit (ask : LimitAsk) (hop : Nat)
   deriving Inhabited
 
 /-- The action whose content a final answer hands out (a file, a listing, an upstream). -/
@@ -281,7 +284,7 @@ def Final.source : Final → Option Action
 
 /-- An error answer: nginx's page for `code`. -/
 def errorFinal (h : HttpConf) (code : Nat) (extra : List (Bytes × Bytes)) : Final :=
-  .simple code b!"text/html" (errorPage code h.serverTokens) extra
+  .simple code (errorBody code h.serverTokens).1 (errorBody code h.serverTokens).2 extra
 
 /-- The answer after an internal redirection cycle. -/
 def cycleFinal (h : HttpConf) : Final := errorFinal h 500 []
@@ -324,14 +327,34 @@ def ServeCtx.loc (c : ServeCtx) (np : NPath) : Location :=
 
 def ServeCtx.eff (c : ServeCtx) (np : NPath) : Settings := effective c.h c.sv (c.loc np)
 
-/-- The variables of one hop. -/
+/-- The variables of one hop (with the regex captures of the hop's location, `locCaps`). -/
 def ServeCtx.vars (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes) : Vars :=
-  { c.v0 with uri := np.uri, args := query.getD [], method }
+  { c.v0 with uri := np.uri, args := query.getD [], method, caps := locCaps (c.loc np) np.uri }
 
 /-- The routing program of one hop: `routeAuth` on the hop's path, with the hop's method and
 query and the request's own credentials. -/
 def ServeCtx.hop (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes) : Step :=
   routeAuth c.h c.sv { c.req with method, query } (c.vars np query method) np c.users c.authz
+
+/-- The limits a hop applies: its location's effective `limit_req`/`limit_conn` lists and
+statuses, none when a `return` answers (nginx runs `return` in the rewrite phase, before the
+limits, which run before `allow`/`deny` and `auth_basic`). -/
+def Settings.limitAsk (s : Settings) : LimitAsk :=
+  { reqs := s.limitReqs.getD [], reqStatus := s.limitReqStatus.getD 503,
+    conns := s.limitConns.getD [], connStatus := s.limitConnStatus.getD 503 }
+
+def ServeCtx.limits (c : ServeCtx) (np : NPath) : LimitAsk :=
+  if c.sv.ret.isNone && (c.loc np).ret.isNone then (c.eff np).limitAsk else {}
+
+/-- What hop `n` on path `np` does about limits. -/
+def ServeCtx.gate (c : ServeCtx) (np : NPath) (n : Nat) : GateAt := gateAt c.v0.gates (c.limits np) n
+
+/-- The routing program of hop `n`: the refusal status when its limit refused the request (no
+`allow`/`deny`, `auth_basic` or file is looked at), else `hop`. -/
+def ServeCtx.hopAt (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes) (n : Nat) : Step :=
+  match c.gate np n with
+  | .refuse code => .done (.error code)
+  | _ => c.hop np query method
 
 /-- After one hop: a final answer, or the next hop's path, query, method and pending error. -/
 inductive Hop where
@@ -368,7 +391,7 @@ def hopOf (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes)
       ((b!"Location", loc) ::
         (allowFor code ++ addFor ((c.eff np).addHeaders.getD []) code)))
   | .text code t =>
-    .final (.simple code ((c.eff np).defaultType.getD b!"text/plain") t
+    .final (.simple code (mimeFor c.h.types ((c.eff np).defaultType.getD b!"text/plain") np.uri) t
       (allowFor code ++ addFor ((c.eff np).addHeaders.getD []) code))
   | .close => .final .close
   | .proxy up t => .final (.proxy up t method err.isNone ((c.eff np).addHeaders.getD [])
@@ -378,7 +401,8 @@ def hopOf (c : ServeCtx) (np : NPath) (query : Option Bytes) (method : Bytes)
 def serveLoop (c : ServeCtx) : Nat → NPath → Option Bytes → Bytes → Option (Nat × List (Bytes × Bytes)) → SStep
   | 0, np, _, _, _ => .done (.cycle np.uri)
   | fuel + 1, np, query, method, err =>
-    (c.hop np query method).andThen fun a =>
+    if c.gate np (fuel + 1) = .ask then .done (.limit (c.limits np) (fuel + 1))
+    else (c.hopAt np query method (fuel + 1)).andThen fun a =>
       match hopOf c np query method err a with
       | .final f => .done f
       | .again np' q m e => serveLoop c fuel np' q m e
@@ -417,15 +441,43 @@ inductive FilePlan where
   | gzip (level : Nat) (headers : Nat → List (Bytes × Bytes)) (sendBody : Bool)
   /-- Status, headers, and the `(offset, length)` of the file to send (`none`: no body). -/
   | plain (status : Nat) (headers : List (Bytes × Bytes)) (body : Option (Nat × Nat))
+  /-- nginx's error page for `code` (a failed precondition, 412, or an unsatisfiable range, 416),
+  in memory, with these fields after its content fields (the 416's `Content-Range`). -/
+  | page (code : Nat) (extra : List (Bytes × Bytes))
+  /-- 206 with several parts (`multipart/byteranges`): the representation's type `mime` and size,
+  the fields besides `Content-Type` and `Content-Length`, the parts `(first, last)`; the body
+  follows when `sendBody` (not HEAD). `multipartAnswer` builds the rest from the parts' bytes. -/
+  | multipart (mime : Bytes) (size : Nat) (headers : List (Bytes × Bytes)) (parts : List (Nat × Nat))
+      (sendBody : Bool)
 
-/-- The entity tag of a file's 200: weak when it is compressed (RFC 9110 §8.8.3, as nginx). -/
+/-- The entity tag of a file's 200: weak when it is compressed (RFC 9110 §8.8.3, as nginx), or
+when the file changed in the current second (`sameSecond`). -/
 def fileTag (gz : Bool) (size : Nat) (mtime : Int) : Bytes :=
   if gz then weakEtag (etag size mtime) else etag size mtime
+
+/-- Did the file change in the second the answer is made (or later)? Its modification time has a
+one-second resolution, so another change in that second could keep the size and the time: the
+tag built from them is then not a strong validator (RFC 9110 §8.8.1) and is sent weak (nginx sends
+it strong). -/
+def sameSecond (mtime now : Int) : Bool := decide (now ≤ mtime)
+
+/-- The request without its `Range` fields: the request whose 200 a 206 answers for. -/
+def withoutRange (req : Request) : Request :=
+  { req with headers := req.headers.filter (·.1 != b!"range") }
 
 /-- The `Vary` field of a file's 200: `Vary: Accept-Encoding` when it is compressed and
 `gzip_vary` is on. -/
 def fileVary (gz vary : Bool) : List (Bytes × Bytes) :=
   if gz && vary then [(b!"Vary", b!"Accept-Encoding")] else []
+
+/-- The plan of a file answer `fr` sent as it is: its status, its fields, the `Vary` of the 200
+for a 304 (`vary`) or a 206 (`vary206`: the `Vary` the 200 to the request without `Range` has,
+RFC 9110 §15.3.7), the `add_header` fields for its status, and its byte range unless the request
+is HEAD. -/
+def plainPlan (fr : FileResp) (vary vary206 adds : List (Bytes × Bytes)) (head : Bool) : FilePlan :=
+  .plain fr.status (fr.headers ++ (if fr.status == 304 then vary else if fr.status == 206 then vary206
+      else []) ++ addFor adds fr.status)
+    (if head then none else fr.body)
 
 /-- The answer for a file at time `now`: an `error_page` file gets the error's status and extra
 headers; a normal one gets `fileResponse` (preconditions, ranges), gzip when `gzipApplies`, and
@@ -438,36 +490,50 @@ def filePlan (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (siz
   let adds := eff.addHeaders.getD []
   match err with
   | some (code, ex) =>
-    .plain code ([(b!"Content-Type", mime), (b!"Content-Length", decDigits size)] ++ ex)
+    .plain code ([(b!"Content-Type", mime), (b!"Content-Length", decDigits size),
+        (b!"ETag", fileTag (sameSecond mtime now) size mtime)] ++ ex)
       (if head then none else some (0, size))
   | none =>
     let gz := gzipApplies eff req mime size
-    let tag := fileTag gz size mtime
+    let tag := fileTag (gz || sameSecond mtime now) size mtime
     let vary := fileVary gz (eff.gzipVary.getD false)
+    let vary206 := fileVary (gzipApplies eff (withoutRange req) mime size) (eff.gzipVary.getD false)
     let fr := fileResponse req mime size mtime now tag
     if fr.status == 200 && gz then
       .gzip (eff.gzipLevel.getD 1)
         (fun z => gzipHeaders mime (httpDate (lastModified mtime now)) tag z (eff.gzipVary.getD false) ++
           addFor adds 200) !head
-    else
-      .plain fr.status (fr.headers ++ (if fr.status == 304 then vary else []) ++ addFor adds fr.status)
-        (if head then none else fr.body)
+    else if fr.status == 412 then .page 412 []
+    else if fr.status == 416 then .page 416 [(b!"Content-Range", b!"bytes */" ++ decDigits size)]
+    else if !fr.parts.isEmpty then
+      .multipart mime size (fr.headers ++ vary206 ++ addFor adds fr.status) fr.parts !head
+    else plainPlan fr vary vary206 adds head
 
 /-! ## Preconditions on in-memory answers -/
+
+/-- Methods that do not select or modify a representation (RFC 9110 §13.2.1: "such as CONNECT,
+OPTIONS, or TRACE"): their conditional fields are ignored. -/
+def noSelection (m : Bytes) : Bool := m == b!"CONNECT" || m == b!"OPTIONS" || m == b!"TRACE"
+
+/-- The outcome of the preconditions of an in-memory answer (no validators): `proceed` for a
+method that selects no representation (`noSelection`), else `preconditions`. -/
+def condOutcome (req : Request) : Cond :=
+  if noSelection req.method then .proceed else preconditions req.method req.headers none none
 
 /-- RFC 9110 §13 for a `return` text or a directory listing answered 200. They have no entity tag
 and no modification date, so `If-Unmodified-Since` and `If-Modified-Since` are ignored, a listed
 `If-Match` tag never matches (412), `If-Match: *` holds, and `If-None-Match: *` gives 304 (412 for
-other methods than GET and HEAD). Every other answer is left alone. A 304 keeps the 200's extra
-headers (`add_header`), without content. -/
+other methods than GET and HEAD); for CONNECT, OPTIONS and TRACE they are all ignored
+(`condOutcome`; nginx evaluates them). Every other answer is left alone. A 304 keeps the 200's
+extra headers (`add_header`), without content. -/
 def condFinal (h : HttpConf) (req : Request) : Final → Final
   | .simple 200 ct body ex =>
-    match preconditions req.method req.headers none none with
+    match condOutcome req with
     | .proceed => .simple 200 ct body ex
     | .notModified => .simple 304 ct [] ex
     | .failed => errorFinal h 412 []
   | .listing dir uri 200 ex =>
-    match preconditions req.method req.headers none none with
+    match condOutcome req with
     | .proceed => .listing dir uri 200 ex
     | .notModified => .simple 304 b!"text/html" [] ex
     | .failed => errorFinal h 412 []
@@ -531,6 +597,10 @@ def requestVars (port : Nat) (peer : Bytes) (client : ClientAddr) (scheme : Byte
   { uri := [], requestUri := req.originTarget, args := [], host := hostFor req sv,
     method := req.method, remoteAddr := peer, serverPort := decDigits port, scheme,
     serverName := sv.primaryName, client, headers := req.headers }
+
+/-- The request's variables with the limiter's decisions so far (`handle` runs the request
+again after each `Final.limit`). -/
+def withGates (g : Gates) (vars : Server → Vars) : Server → Vars := fun sv => { vars sv with gates := g }
 
 /-- The `auth_basic_user_file` table: each file the shell could read, keyed by its path as written
 in the configuration, with its entries in file order (`parseUsers` of its bytes). -/

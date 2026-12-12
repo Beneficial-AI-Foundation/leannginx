@@ -379,26 +379,38 @@ theorem serveRequest_content_access (h : HttpConf) (port : Nat) (req : Request)
 
 /-- **The request's own location refuses the client: nginx's 403 page.** For every
 configuration, request, credentials and file system: when the server is selected, the path
-normalises, no `return` answers first, the location's effective `allow`/`deny` refuse the client
-and the location has no `error_page` for 403, the answer is the 403 error page (no extra header),
-whatever the file system holds and whatever credentials were sent. -/
+normalises, no `return` answers first, `limit_req`/`limit_conn` (which nginx checks before
+`allow`/`deny`) let the request through or the location has none (`gateAt … = .go`), the
+location's effective `allow`/`deny` refuse the client and the location has no `error_page` for
+403, the answer is the 403 error page (no extra header), whatever the file system holds and
+whatever credentials were sent. -/
 theorem serveRequest_access_denied (h : HttpConf) (port : Nat) (req : Request)
     (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind)
     (sv : Server) (np : NPath)
     (hsv : selectServer h.servers port req.host = some sv) (hnp : normalizePath req.path = some np)
     (hs : sv.ret = none)
     (hl : ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none)
+    (hg : gateAt (vars sv).gates
+      (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)).limitAsk maxHops = .go)
     (ha : accessDenied (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation))
       (vars sv).client = true)
     (hep : (((effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)).errorPages.getD []).lookup 403) = none) :
     (serveRequest h port req vars users).run o = errorFinal h 403 [] := by
   rw [serveRequest_loop h port req vars users sv np hsv hnp]
   have hmax : maxHops = 9 + 1 := rfl
-  rw [hmax]
+  rw [hmax] at hg ⊢
+  have hgate : (ServeCtx.gate ⟨h, sv, req, vars sv, port, users, header? req.headers b!"authorization"⟩
+      np (9 + 1)) = .go := by
+    unfold ServeCtx.gate ServeCtx.limits ServeCtx.eff ServeCtx.loc
+    simp only [hs, hl, Option.isNone_none, Bool.and_self, ite_true]
+    exact hg
   simp only [serveLoop]
+  rw [if_neg (by rw [hgate]; decide)]
   rw [run_andThen]
-  have hhop : (ServeCtx.hop ⟨h, sv, req, vars sv, port, users, header? req.headers b!"authorization"⟩
-      np req.query req.method) = .done (.error 403) := by
+  have hhop : (ServeCtx.hopAt ⟨h, sv, req, vars sv, port, users, header? req.headers b!"authorization"⟩
+      np req.query req.method (9 + 1)) = .done (.error 403) := by
+    unfold ServeCtx.hopAt
+    rw [hgate]
     unfold ServeCtx.hop
     exact routeAuth_access_denied h sv _ _ np users _ hs hl ha
   rw [hhop]
@@ -415,6 +427,8 @@ theorem serveRequest_deny_all (h : HttpConf) (port : Nat) (req : Request)
     (hsv : selectServer h.servers port req.host = some sv) (hnp : normalizePath req.path = some np)
     (hs : sv.ret = none)
     (hl : ((selectLocation sv.locations np.uri).getD defaultLocation).ret = none)
+    (hg : gateAt (vars sv).gates
+      (effective h sv ((selectLocation sv.locations np.uri).getD defaultLocation)).limitAsk maxHops = .go)
     (hrules : ((selectLocation sv.locations np.uri).getD defaultLocation).s.access =
       some (pre ++ ⟨false, .all⟩ :: post))
     (hpre : ∀ r ∈ pre, r.allow = false)
@@ -427,7 +441,7 @@ theorem serveRequest_deny_all (h : HttpConf) (port : Nat) (req : Request)
     apply accessDenied_deny_all _ pre post _ hpre
     rw [effective_access, hrules]; rfl
   exact ⟨fun v => hall v.client,
-    serveRequest_access_denied h port req vars users o sv np hsv hnp hs hl (hall _) hep⟩
+    serveRequest_access_denied h port req vars users o sv np hsv hnp hs hl hg (hall _) hep⟩
 
 /-- **A `try_files` entry into a location that refuses the client leaks nothing.** For every
 configuration, request, client and file system: when the request's location runs `try_files`

@@ -31,6 +31,7 @@ import LeanNginx.SpecRfc
 import LeanNginx.Proofs.Frame
 import LeanNginx.Proofs.Proxy
 import LeanNginx.ProxyManners
+import LeanNginx.Shell
 import LeanNginx.SpecProxy2
 import LeanNginx.Chunked
 import LeanNginx.Proofs.Chunked
@@ -43,3 +44,4 @@ import LeanNginx.SpecConn
 import LeanNginx.SpecVhost
 import LeanNginx.Proofs.RegexStates
 import LeanNginx.SpecRouting
+import LeanNginx.Multipart

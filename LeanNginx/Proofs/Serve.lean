@@ -40,8 +40,16 @@ theorem serveDir_autoindex (eff : Settings) (np : NPath) (base : Bytes) (segs : 
       generalize o (base ++ joinSegs (segs ++ [idx])) = r
       intro h
       rcases r with _ | ⟨_, _⟩ | _ <;> simp only [Step.run] at h
-      all_goals first | exact serveDir_autoindex eff np base segs o rest p h | cases h
-    · exact serveDir_autoindex eff np base segs o rest p h
+      all_goals first
+        | cases h
+        | (revert h
+           generalize o (base ++ joinSegs segs) = r2
+           intro h
+           rcases r2 with _ | ⟨_, _⟩ | _ <;> simp only [Step.run] at h
+           all_goals first | exact serveDir_autoindex eff np base segs o rest p h | cases h)
+    · split at h
+      · rcases absIndex_cases idx with ⟨np', _, he⟩ | he <;> rw [he] at h <;> cases h
+      · exact serveDir_autoindex eff np base segs o rest p h
 
 theorem tryFiles_autoindex (l : Location) (eff : Settings) (v : Vars) (q : Option Bytes)
     (own guarded : NPath → Bool) (o : Bytes → Option Kind) :
@@ -110,7 +118,7 @@ theorem route_autoindex' (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
   · simp only at hr
     split at hr
     · exact absurd hr (retAction_ne_autoindex _ _ _)
-    · split at hr <;> (try split at hr) <;> simp [Step.run] at hr
+    · split at hr <;> (try split at hr) <;> simp [Step.run, proxyTo_eq] at hr
     · split at hr
       · simp [Step.run] at hr
       · split at hr
@@ -359,10 +367,12 @@ theorem normalizeDecoded_root_dir (d : Bytes) (np : NPath) (h : normalizeDecoded
 /-! ## `try_files $uri $uri/ …` -/
 
 theorem expand_uri (v : Vars) : expand v b!"$uri" = v.uri := by
-  simp [expand, expandAux, takeVarName, isVarChar, isAlpha, isUpper, isLowerA, isDigit, Vars.lookup]
+  simp [expand, expandAux, takeVarName, takeVarChars, isCapName, isVarChar, isAlpha, isUpper, isLowerA,
+    isDigit, Vars.lookup]
 
 theorem expand_uri_slash (v : Vars) : expand v b!"$uri/" = v.uri ++ [47] := by
-  simp [expand, expandAux, takeVarName, isVarChar, isAlpha, isUpper, isLowerA, isDigit, Vars.lookup]
+  simp [expand, expandAux, takeVarName, takeVarChars, isCapName, isVarChar, isAlpha, isUpper, isLowerA,
+    isDigit, Vars.lookup]
 
 theorem serveDir_ne_file (eff : Settings) (np : NPath) (base : Bytes) (segs : List Bytes)
     (o : Bytes → Option Kind) :
@@ -382,8 +392,16 @@ theorem serveDir_ne_file (eff : Settings) (np : NPath) (base : Bytes) (segs : Li
       generalize o (base ++ joinSegs (segs ++ [idx])) = r
       intro h
       rcases r with _ | ⟨_, _⟩ | _ <;> simp only [Step.run] at h
-      all_goals first | exact serveDir_ne_file eff np base segs o rest p size mtime h | cases h
-    · exact serveDir_ne_file eff np base segs o rest p size mtime h
+      all_goals first
+        | cases h
+        | (revert h
+           generalize o (base ++ joinSegs segs) = r2
+           intro h
+           rcases r2 with _ | ⟨_, _⟩ | _ <;> simp only [Step.run] at h
+           all_goals first | exact serveDir_ne_file eff np base segs o rest p size mtime h | cases h)
+    · split at h
+      · rcases absIndex_cases idx with ⟨np', _, he⟩ | he <;> rw [he] at h <;> cases h
+      · exact serveDir_ne_file eff np base segs o rest p size mtime h
 
 theorem retAction_ne_file (v : Vars) (r : Nat × Option Bytes) (p : Bytes) (size : Nat)
     (mtime : Int) : (Step.done (retAction v r)).run o ≠ .file p size mtime := by
@@ -534,7 +552,7 @@ theorem route_file_own (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (
   · simp only at hr
     split at hr
     · exact absurd hr (retAction_ne_file _ _ _ _ _)
-    · split at hr <;> (try split at hr) <;> simp [Step.run] at hr
+    · split at hr <;> (try split at hr) <;> simp [Step.run, proxyTo_eq] at hr
     · split at hr
       · simp [Step.run] at hr
       · split at hr

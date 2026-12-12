@@ -1,6 +1,8 @@
 import LeanNginx.Http
 import LeanNginx.Regex
+import LeanNginx.RegexCap
 import LeanNginx.Access
+import LeanNginx.Limit
 /-!
 # nginx configuration files
 
@@ -141,6 +143,9 @@ structure Upstream where
   port : Nat
   /-- `proxy_pass http://h:p/uri` replaces the matched location prefix with `uri`. -/
   uri : Option Bytes
+  /-- In a regex location, `proxy_pass http://h:p/uri$1…`: `uri` is the text before the first
+  regex capture, `capTail` the rest, expanded with the captures (`$1` … `$9`). -/
+  capTail : Option Bytes := none
   deriving Repr, Inhabited, DecidableEq
 
 /-- Settings inherited http → server → location (a lower level overrides, as in nginx). -/
@@ -170,6 +175,15 @@ structure Settings where
   /-- `proxy_set_header name value` entries of this level, in text order (values unexpanded). As in
   nginx, a level with any `proxy_set_header` replaces the outer level's list entirely. -/
   proxyHeaders : Option (List (Bytes × Bytes)) := none
+  /-- `limit_req` lines of this level, in text order; `none` when the level has none (it then
+  inherits the enclosing level's list, else it replaces it, as in nginx). -/
+  limitReqs : Option (List LimitReq) := none
+  /-- `limit_req_status` (nginx's default 503). -/
+  limitReqStatus : Option Nat := none
+  /-- `limit_conn` lines of this level, inherited like `limitReqs`. -/
+  limitConns : Option (List LimitConn) := none
+  /-- `limit_conn_status` (nginx's default 503). -/
+  limitConnStatus : Option Nat := none
   deriving Repr, Inhabited, DecidableEq
 
 def Settings.merge (child parent : Settings) : Settings where
@@ -191,6 +205,10 @@ def Settings.merge (child parent : Settings) : Settings where
   authUserFile := child.authUserFile <|> parent.authUserFile
   access := child.access <|> parent.access
   proxyHeaders := child.proxyHeaders <|> parent.proxyHeaders
+  limitReqs := child.limitReqs <|> parent.limitReqs
+  limitReqStatus := child.limitReqStatus <|> parent.limitReqStatus
+  limitConns := child.limitConns <|> parent.limitConns
+  limitConnStatus := child.limitConnStatus <|> parent.limitConnStatus
 
 structure Location where
   kind : LocKind
@@ -230,6 +248,10 @@ structure HttpConf where
   accessLog : Option Bytes := some b!"logs/access.log"
   keepaliveTimeout : Nat := 75
   serverTokens : Bool := true
+  /-- `limit_req_zone`s, in text order. -/
+  reqZones : List ReqZone := []
+  /-- `limit_conn_zone`s, in text order. -/
+  connZones : List ConnZone := []
   deriving Repr, Inhabited
 
 structure Config where
@@ -304,7 +326,20 @@ def parseListen (args : List Bytes) : Except String Listen := do
         throw s!"host not found in \"{toStr a}\" of the \"listen\" directive (only IPv4/IPv6 addresses, \"*\" and \"localhost\" are supported)"
     pure { addr, port, default := dflt, ssl := opts.contains b!"ssl" }
 
-/-- `proxy_pass http://host[:port][/uri]` -/
+/-- A regex capture reference starts here: `$` and a digit `1`…`9` (nginx's `$1` … `$9`). -/
+def capRefAt : Bytes → Bool
+  | 36 :: d :: _ => 49 ≤ d && d ≤ 57
+  | _ => false
+
+/-- The URI part of `proxy_pass` split before its first regex capture. -/
+def capSplit : Bytes → Bytes × Bytes
+  | [] => ([], [])
+  | c :: rest =>
+    if capRefAt (c :: rest) then ([], c :: rest)
+    else let (a, b) := capSplit rest; (c :: a, b)
+
+/-- `proxy_pass http://host[:port][/uri]`; in a regex location the URI may use the captures
+(`http://host/x/$1`, `capTail`). -/
 def parseUpstream (u : Bytes) : Except String Upstream := do
   unless isPrefixB b!"http://" (lowerB u) do
     if isPrefixB b!"https://" (lowerB u) then throw "proxy_pass to https:// is not supported (yet)"
@@ -324,9 +359,32 @@ def parseUpstream (u : Bytes) : Except String Upstream := do
       | none => throw s!"invalid port in upstream \"{toStr u}\""
   pure { host := toStr h, port, uri := (fun p => 47 :: p) <$> path? }
 
+/-- `proxy_pass` in a location (`isRegex`: a regex location): a URI part that uses regex captures
+(`http://h/x/$1`) is split before its first capture (`capTail`, expanded per request), and is
+only allowed in a regex location; in a regex location a URI part without captures is refused, as
+by nginx; a variable in the host is refused. -/
+def upCaps (isRegex : Bool) (a : Bytes) (up : Upstream) : Except String Upstream :=
+  if (splitFirst 47 (a.drop 7)).1.contains 36 then .error "variables in the host of \"proxy_pass\" are not supported by leannginx"
+  else
+    match up.uri with
+    | some p =>
+      match capSplit p with
+      | (_, []) =>
+        if isRegex then
+          .error "\"proxy_pass\" cannot have a URI part in a location given by a regular expression (unless it uses captures)"
+        else .ok up
+      | (pre, tail) =>
+        if isRegex then .ok { up with uri := some pre, capTail := some tail }
+        else .error "regex captures in \"proxy_pass\" need a regex location"
+    | none => .ok up
+
 /-- Header names a configuration may not add: the server alone frames a response
-(`Content-Length`, `Transfer-Encoding`) and decides the connection's fate (`Connection`). -/
-def framingHeaders : List Bytes := [b!"content-length", b!"transfer-encoding", b!"connection"]
+(`Content-Length`, `Transfer-Encoding`) and decides the connection's fate (`Connection`), and the
+other connection-specific fields of RFC 9110 §7.6.1 (`Keep-Alive`, `TE`, `Upgrade`,
+`Proxy-Connection`) would have to be listed in a `Connection` field the server does not write. -/
+def framingHeaders : List Bytes :=
+  [b!"content-length", b!"transfer-encoding", b!"connection", b!"keep-alive", b!"te", b!"upgrade",
+   b!"proxy-connection"]
 
 /-- A `server_name` we can match: no `*` except as a leading `*.` (nginx also has trailing
 wildcards, `www.example.*`, which leannginx does not implement and therefore refuses). -/
@@ -337,8 +395,10 @@ def serverNameOk (n : Bytes) : Bool :=
 def errorPageCodeOk (k : Nat) : Bool := 300 ≤ k && k ≤ 599 && k != 304
 
 /-- `return` codes: a final status (200..599) or nginx's 444 (close without answering). 1xx would
-be read as an interim response and leave the client waiting; below 100 is not a status code. -/
-def returnCodeOk (c : Nat) : Bool := (200 ≤ c && c ≤ 599) || c == 444
+be read as an interim response and leave the client waiting; below 100 is not a status code.
+401 is refused (nginx accepts it): a 401 must carry a `WWW-Authenticate` challenge (RFC 9110
+§11.6.1), which only `auth_basic` gives. -/
+def returnCodeOk (c : Nat) : Bool := ((200 ≤ c && c ≤ 599) && c != 401) || c == 444
 
 def parseReturn (args : List Bytes) : Except String (Nat × Option Bytes) :=
   match args with
@@ -368,29 +428,36 @@ given once per block, like in nginx ("is duplicate"); `index`, `add_header`, `er
 phase stops at the first). Two `location`s with the same URI and kind (`=`, or prefix/`^~`) are
 refused ("duplicate location"). -/
 
-/-- Tuning knobs of nginx's process model and buffers: accepted silently, no effect. -/
+/-- Tuning knobs of nginx's process model and buffers: accepted silently, no effect. None of
+them changes what a client is answered, which connections are accepted or how long they live
+(those are in `ignoredDirectives`, with a warning). -/
 def silentDirectives : List Bytes :=
   [b!"pid", b!"sendfile", b!"tcp_nopush",
    b!"tcp_nodelay", b!"types_hash_max_size", b!"types_hash_bucket_size",
    b!"server_names_hash_bucket_size", b!"server_names_hash_max_size",
-   b!"worker_rlimit_nofile", b!"client_body_buffer_size", b!"keepalive_requests",
-   b!"reset_timedout_connection", b!"open_file_cache", b!"client_header_timeout",
-   b!"client_body_timeout", b!"send_timeout", b!"proxy_http_version", b!"proxy_buffering",
-   b!"proxy_read_timeout", b!"proxy_connect_timeout", b!"proxy_send_timeout",
-   b!"port_in_redirect",
-   b!"ssl_protocols", b!"ssl_ciphers", b!"ssl_prefer_server_ciphers", b!"ssl_session_cache",
-   b!"ssl_session_timeout", b!"ssl_session_tickets", b!"ssl_stapling", b!"ssl_stapling_verify",
-   b!"ssl_trusted_certificate", b!"ssl_dhparam", b!"ssl_ecdh_curve", b!"ssl_buffer_size",
-   b!"ssl_early_data", b!"http2"]
+   b!"worker_rlimit_nofile", b!"client_body_buffer_size",
+   b!"reset_timedout_connection", b!"open_file_cache", b!"ssl_buffer_size"]
 
-/-- Accepted for compatibility but with no effect that a client could notice: warned about. -/
+/-- Accepted for compatibility but with no effect: warned about (`ignoredWarning`). Among them
+the limits leannginx does not take from the configuration (its built-in ones apply: 60 s for
+every read and write, `Watch.limit`, no limit on requests per connection) and the TLS knobs (the
+TLS stack has its own fixed protocol version and cipher suites, LeanTLS). -/
 def ignoredDirectives : List Bytes :=
   [b!"log_format", b!"gzip_proxied", b!"gzip_http_version", b!"gzip_buffers",
    b!"gzip_disable", b!"gzip_static", b!"charset", b!"proxy_redirect", b!"etag",
    b!"if_modified_since", b!"expires",
    -- redirects are always relative (issue #8), as with `absolute_redirect off`, so neither
    -- directive can make a redirect carry the client's `Host`
-   b!"absolute_redirect", b!"server_name_in_redirect"]
+   b!"absolute_redirect", b!"server_name_in_redirect", b!"port_in_redirect",
+   -- limits and timeouts: the built-in ones apply
+   b!"keepalive_requests", b!"client_header_timeout", b!"client_body_timeout", b!"send_timeout",
+   b!"proxy_read_timeout", b!"proxy_connect_timeout", b!"proxy_send_timeout",
+   b!"proxy_http_version", b!"proxy_buffering",
+   -- TLS: LeanTLS's own protocol version and cipher suites apply
+   b!"ssl_protocols", b!"ssl_ciphers", b!"ssl_prefer_server_ciphers", b!"ssl_session_cache",
+   b!"ssl_session_timeout", b!"ssl_session_tickets", b!"ssl_stapling", b!"ssl_stapling_verify",
+   b!"ssl_trusted_certificate", b!"ssl_dhparam", b!"ssl_ecdh_curve", b!"ssl_early_data",
+   b!"http2"]
 
 /-- Unsupported directives whose *silent* acceptance would turn off a protection the operator
 asked for. These fail `nginx -t` with an explanation, so the operator is never left trusting a
@@ -410,15 +477,30 @@ implement (`$1`, `$foo`, …) and any variable in a directive that is not expand
 
 def isVarByte (c : UInt8) : Bool := isAlpha c || isDigit c || c == 95
 
-/-- The variable names a value refers to (`$name`, `${name}`), in order. -/
+/-- A regex capture's name: one digit `1`…`9`. -/
+def isCapName (n : Bytes) : Bool :=
+  match n with
+  | [d] => 49 ≤ d && d ≤ 57
+  | _ => false
+
+/-- The name after an unbraced `$`: one digit `1`…`9` (a regex capture: nginx reads `$12` as `$1`
+and `2`), else the longest run of name bytes. -/
+def capOr (rest : Bytes) : Bytes :=
+  match rest with
+  | d :: _ => if isCapName [d] then [d] else rest.takeWhile isVarByte
+  | [] => []
+
+/-- The variable names a value refers to (`$name`, `${name}`), in order (a braced digit `${1}`
+as `{1`, which no directive knows). -/
 def varRefs : Nat → Bytes → List Bytes
   | 0, _ => []
   | _, [] => []
   | fuel + 1, 36 :: 123 :: rest =>
     let n := rest.takeWhile isVarByte
-    n :: varRefs fuel (rest.drop n.length)
+    -- `${1}` is not a capture in nginx but an (unknown) variable named `1`: kept as `{1`.
+    (if isCapName n then 123 :: n else n) :: varRefs fuel (rest.drop n.length)
   | fuel + 1, 36 :: rest =>
-    let n := rest.takeWhile isVarByte
+    let n := capOr rest
     (if n.isEmpty then [] else [n]) ++ varRefs fuel (rest.drop n.length)
   | fuel + 1, _ :: rest => varRefs fuel rest
 
@@ -436,7 +518,7 @@ def varPrefixes : List Bytes := [b!"arg_", b!"http_", b!"cookie_"]
 
 /-- A variable routing knows (`Vars.lookup` gives a value for it, for every request). -/
 def routeVarKnown (n : Bytes) : Bool :=
-  routeVarNames.contains n || varPrefixes.any fun p => isPrefixB p n && p.length < n.length
+  routeVarNames.contains n || isCapName n || varPrefixes.any fun p => isPrefixB p n && p.length < n.length
 
 /-- The request field `$http_<name>` reads: `_` as `-`, lower case. -/
 def httpVarField (n : Bytes) : Bytes := lowerB (n.map fun c => if c == 95 then 45 else c)
@@ -508,10 +590,26 @@ def leadingVar (b : Bytes) : Bytes × Bytes :=
 /-- A byte of the written part of an authority: not `/ \ ? #` and not `$`. -/
 def authLitByte (c : UInt8) : Bool := !authEndB c && c != 36
 
+/-- `$server_port` written as the port of a host variable: `$host:$server_port`. -/
+def portVarRefs : List Bytes := [b!"$server_port", b!"${server_port}"]
+
+/-- The port variable that continues an authority `a` led by the host variable `v` (`a` ends with
+`:`) at the start of `r`, if any. A written host never takes one (`redirectTextError` refuses a
+variable after it). -/
+def portAfterHost (v a r : Bytes) : Option Bytes :=
+  if v.isEmpty then none
+  else if a.getLast? != some 58 then none
+  else portVarRefs.find? (isPrefixB · r)
+
 /-- The authority text at the start of what follows `scheme://`: a leading variable reference, if
-any, then the bytes up to the first `/ \ ? #` or `$`; and the rest. -/
+any, then the bytes up to the first `/ \ ? #` or `$`, and `$server_port` right after a `:` that
+follows a host variable (`$host:$server_port`); and the rest. -/
 def authText (b : Bytes) : Bytes × Bytes :=
-  ((leadingVar b).1 ++ (leadingVar b).2.takeWhile authLitByte, (leadingVar b).2.dropWhile authLitByte)
+  let a := (leadingVar b).1 ++ (leadingVar b).2.takeWhile authLitByte
+  let r := (leadingVar b).2.dropWhile authLitByte
+  match portAfterHost (leadingVar b).1 a r with
+  | some p => (a ++ p, r.drop p.length)
+  | none => (a, r)
 
 /-- Host variables an authority may consist of: `$host` and `$server_name` (`${…}` too). -/
 def hostVarRefs : List Bytes := [b!"$host", b!"${host}", b!"$server_name", b!"${server_name}"]
@@ -557,21 +655,24 @@ def returnRedirectText (args : List Bytes) : Option Bytes :=
 def expandingDirectives : List Bytes := [b!"return", b!"try_files"]
 
 /-- Directives whose arguments are used as written: a variable there would be sent or used as
-text, so `nginx -t` refuses it. -/
+text, so `nginx -t` refuses it. (`proxy_pass` takes regex captures only, `argsError`.) -/
 def literalDirectives : List Bytes :=
-  [b!"root", b!"alias", b!"index", b!"error_page", b!"add_header", b!"proxy_pass", b!"auth_basic",
+  [b!"root", b!"alias", b!"index", b!"error_page", b!"add_header", b!"auth_basic",
    b!"auth_basic_user_file", b!"ssl_certificate", b!"ssl_certificate_key", b!"default_type"]
 
 /-- `nginx -t`'s checks of a directive's arguments, before anything else: variables only where
-they are expanded and only known ones (regex captures `$1`…`$9` are not implemented), no absolute
-`index` file (nginx's internal redirect to it is not implemented), and a safe host in a
-redirect (`redirectTextError`). -/
+they are expanded and only known ones (regex captures `$1`…`$9` are not implemented), an absolute
+`index` file only as the directive's last name and only a path that normalises (nginx warns
+that only the last index should be absolute), no `=code` in `error_page`, no regex
+`server_name`, and a safe host in a redirect (`redirectTextError`). -/
 def argsError (d : Directive) : Option String :=
   if expandingDirectives.contains d.name then
     match (argRefs d.args).find? (fun x => !routeVarKnown x) with
     | some x =>
-      if !x.isEmpty && x.all isDigit then
-        some s!"regex capture \"${toStr x}\" in \"{toStr d.name}\" is not supported by leannginx"
+      if x.head? == some 123 then
+        some s!"unknown \"{toStr x.tail}\" variable in \"{toStr d.name}\" (regex captures are written $1 … $9)"
+      else if !x.isEmpty && x.all isDigit then
+        some s!"regex capture \"${toStr x}\" in \"{toStr d.name}\": only $1 … $9 are regex captures"
       else some s!"unknown \"{toStr x}\" variable in \"{toStr d.name}\" (or not supported by leannginx)"
     | none =>
       if d.name == b!"return" then (returnRedirectText d.args).bind redirectTextError else none
@@ -579,9 +680,18 @@ def argsError (d : Directive) : Option String :=
     match (argRefs d.args).head? with
     | some x => some s!"variables are not supported in \"{toStr d.name}\" (\"${toStr x}\" would be used as written)"
     | none =>
-      if d.name == b!"index" && d.args.any (·.head? == some 47) then
-        some "an absolute \"index\" file (an internal redirect in nginx) is not supported by leannginx; use a relative name or try_files"
+      if d.name == b!"index" && (d.args.dropLast.any (·.head? == some 47) ||
+          d.args.any (fun a => a.head? == some 47 && (normalizeDecoded a).isNone)) then
+        some "only the last index in \"index\" directive may be absolute, and it must be a plain path"
+      else if d.name == b!"error_page" && d.args.dropLast.any (·.head? == some 61) then
+        some "\"=code\" responses in \"error_page\" are not supported by leannginx"
       else none
+  else if d.name == b!"server_name" && d.args.any (·.head? == some 126) then
+    some "regex server names (\"~…\") are not supported by leannginx"
+  else if d.name == b!"proxy_pass" then
+    match (argRefs d.args).find? (fun x => !isCapName x) with
+    | some x => some s!"only regex captures ($1 … $9) are supported in \"proxy_pass\", not \"${toStr x}\""
+    | none => none
   else none
 
 /-- The block a directive appears in. -/
@@ -600,6 +710,7 @@ inductive Known where
   | authBasic | authBasicUserFile | allow | deny
   | sslCertificate | sslCertificateKey | clientMaxBodySize
   | proxySetHeader
+  | limitReq | limitReqStatus | limitConn | limitConnStatus
   | alias | tryFiles | proxyPass
   | ret
   | listen | serverName | location
@@ -607,6 +718,7 @@ inductive Known where
   | http | events | workerProcesses
   | errorLog
   | workerConnections | use | multiAccept | acceptMutex | acceptMutexDelay | workerAioRequests
+  | limitReqZone | limitConnZone
   deriving Repr, DecidableEq, Inhabited
 
 def Known.name : Known → Bytes
@@ -619,6 +731,9 @@ def Known.name : Known → Bytes
   | .sslCertificate => b!"ssl_certificate"
   | .sslCertificateKey => b!"ssl_certificate_key"
   | .clientMaxBodySize => b!"client_max_body_size" | .proxySetHeader => b!"proxy_set_header"
+  | .limitReq => b!"limit_req" | .limitReqStatus => b!"limit_req_status"
+  | .limitConn => b!"limit_conn" | .limitConnStatus => b!"limit_conn_status"
+  | .limitReqZone => b!"limit_req_zone" | .limitConnZone => b!"limit_conn_zone"
   | .alias => b!"alias"
   | .tryFiles => b!"try_files" | .proxyPass => b!"proxy_pass" | .ret => b!"return"
   | .listen => b!"listen" | .serverName => b!"server_name" | .location => b!"location"
@@ -637,7 +752,8 @@ def Known.all : List Known :=
    .proxyPass,
    .ret, .listen, .serverName, .location, .server, .types, .accessLog, .keepaliveTimeout,
    .serverTokens, .http, .events, .workerProcesses, .errorLog, .workerConnections, .use,
-   .multiAccept, .acceptMutex, .acceptMutexDelay, .workerAioRequests]
+   .multiAccept, .acceptMutex, .acceptMutexDelay, .workerAioRequests,
+   .limitReq, .limitReqStatus, .limitConn, .limitConnStatus, .limitReqZone, .limitConnZone]
 
 def Known.ofName (n : Bytes) : Option Known := Known.all.find? (·.name == n)
 
@@ -646,7 +762,8 @@ def Known.isSetting : Known → Bool
   | .root | .index | .autoindex | .addHeader | .errorPage | .defaultType | .gzip | .gzipVary
   | .gzipTypes | .gzipMinLength | .gzipCompLevel | .authBasic | .authBasicUserFile
   | .allow | .deny
-  | .sslCertificate | .sslCertificateKey | .clientMaxBodySize | .proxySetHeader => true
+  | .sslCertificate | .sslCertificateKey | .clientMaxBodySize | .proxySetHeader
+  | .limitReq | .limitReqStatus | .limitConn | .limitConnStatus => true
   | _ => false
 
 /-- The blocks a directive may appear in. `client_max_body_size` is enforced only at `http`
@@ -655,14 +772,16 @@ TLS certificates belong to servers, not locations. -/
 def Known.ctxs : Known → List Ctx
   | .root | .index | .autoindex | .addHeader | .errorPage | .defaultType | .gzip | .gzipVary
   | .gzipTypes | .gzipMinLength | .gzipCompLevel | .authBasic | .authBasicUserFile
-  | .allow | .deny | .proxySetHeader =>
+  | .allow | .deny | .proxySetHeader
+  | .limitReq | .limitReqStatus | .limitConn | .limitConnStatus =>
     [.http, .server, .location]
   | .sslCertificate | .sslCertificateKey => [.http, .server]
   | .clientMaxBodySize => [.http]
   | .alias | .tryFiles | .proxyPass => [.location]
   | .ret => [.server, .location]
   | .listen | .serverName | .location => [.server]
-  | .server | .types | .accessLog | .keepaliveTimeout | .serverTokens => [.http]
+  | .server | .types | .accessLog | .keepaliveTimeout | .serverTokens
+  | .limitReqZone | .limitConnZone => [.http]
   | .http | .events | .workerProcesses => [.main]
   | .errorLog => [.main, .http, .server, .location]
   | .workerConnections | .use | .multiAccept | .acceptMutex | .acceptMutexDelay
@@ -769,7 +888,7 @@ def proxySetRefused : List Bytes :=
 /-- Variables a `proxy_set_header` value may use: the routing variables (`routeVarKnown`) and the
 proxy's own (`$proxy_host`, `$proxy_port`, `$proxy_add_x_forwarded_for`). -/
 def proxyVarKnown (n : Bytes) : Bool :=
-  routeVarKnown n || [b!"proxy_host", b!"proxy_port", b!"proxy_add_x_forwarded_for"].contains n
+  (routeVarKnown n && !isCapName n) || [b!"proxy_host", b!"proxy_port", b!"proxy_add_x_forwarded_for"].contains n
 
 /-- The arguments of `proxy_set_header name value`: a token name that is not refused
 (`proxySetRefused`) and not already set in this block, a value of legal field bytes whose
@@ -813,6 +932,123 @@ def errorPageArgs (d : Directive) : Except String (List (Nat × Bytes)) := do
   let uri := d.args.getLast?.getD []
   let codes ← errorPageCodes d.args.dropLast
   pure (codes.map (·, uri))
+
+/-! ### `limit_req`, `limit_conn` and their zones (nginx's `ngx_http_limit_req_module`,
+`ngx_http_limit_conn_module`) -/
+
+/-- The value of parameter `name=` among `args` (the first one). -/
+def paramVal (name : Bytes) (args : List Bytes) : Option Bytes :=
+  (args.find? (isPrefixB (name ++ b!"="))).map (·.drop (name.length + 1))
+
+/-- A status code for `limit_req_status`/`limit_conn_status`: 400..599, as nginx, except 401 (a
+401 must carry a challenge, RFC 9110 §11.6.1, which a limit cannot give). -/
+def limitStatusArg (d : Directive) : Except String Nat := do
+  let a ← oneArg d
+  match parseNat? a with
+  | some n => if 400 ≤ n && n ≤ 599 && n != 401 then pure n
+              else throw s!"value must be between 400 and 599, and not 401, in \"{toStr d.name}\" directive"
+  | none => throw s!"invalid value \"{toStr a}\" in \"{toStr d.name}\" directive"
+
+/-- `limit_req zone=name [burst=n] [nodelay | delay=n]`: nginx refuses a missing zone, a burst or
+delay that is not a positive number, unknown parameters, and a zone named twice in one block. -/
+def limitReqArgs (d : Directive) (cur : List LimitReq) : Except String LimitReq := do
+  needArgs d 1 3; noBlock d
+  let some zone := paramVal b!"zone" d.args | throw "\"limit_req\" must have \"zone\" parameter"
+  if zone.isEmpty then throw "\"limit_req\" must have \"zone\" parameter"
+  let mut burst := 0
+  let mut delay : Option Nat := some 0
+  for a in d.args do
+    if isPrefixB b!"zone=" a then pure ()
+    else if isPrefixB b!"burst=" a then
+      match parseNat? (a.drop 6) with
+      | some n => if n == 0 then throw s!"invalid burst value \"{toStr a}\"" else burst := n
+      | none => throw s!"invalid burst value \"{toStr a}\""
+    else if isPrefixB b!"delay=" a then
+      match parseNat? (a.drop 6) with
+      | some n => if n == 0 then throw s!"invalid delay value \"{toStr a}\"" else delay := some n
+      | none => throw s!"invalid delay value \"{toStr a}\""
+    else if a == b!"nodelay" then delay := none
+    else throw s!"invalid parameter \"{toStr a}\""
+  if cur.any (·.zone == zone) then throw s!"limit_req \"{toStr zone}\" is duplicate"
+  pure { zone, burst, delay }
+
+/-- `limit_conn zone number`: 1..65535, as nginx, and a zone named once per block. -/
+def limitConnArgs (d : Directive) (cur : List LimitConn) : Except String LimitConn := do
+  needArgs d 2 2; noBlock d
+  match d.args with
+  | [zone, n] =>
+    match parseNat? n with
+    | some m =>
+      if m == 0 then throw s!"invalid number of connections \"{toStr n}\""
+      else if 65535 < m then throw "connection limit must be less 65536"
+      else if cur.any (·.zone == zone) then throw s!"limit_conn \"{toStr zone}\" is duplicate"
+      else pure { zone, max := m }
+    | none => throw s!"invalid number of connections \"{toStr n}\""
+  | _ => throw "invalid number of arguments in \"limit_conn\" directive"
+
+/-- nginx's smallest zone (8 pages of 4 KiB). -/
+def minZoneSize : Nat := 32768
+
+/-- `zone=name:size` of a `limit_*_zone`: the name and the size in bytes (at least
+`minZoneSize`, nginx: "zone … is too small"). -/
+def zoneSpec (dn : Bytes) (args : List Bytes) : Except String (Bytes × Nat) :=
+  match paramVal b!"zone" args with
+  | none => .error s!"no zone in \"{toStr dn}\""
+  | some z =>
+    match splitFirst 58 z with
+    | (name, some sz) =>
+      if name.isEmpty then .error s!"invalid zone size \"zone={toStr z}\""
+      else match parseSize sz with
+        | some n => if n < minZoneSize then .error s!"zone \"{toStr name}\" is too small"
+                    else .ok (name, n)
+        | none => .error s!"invalid zone size \"zone={toStr z}\""
+    | (_, none) => .error s!"invalid zone size \"zone={toStr z}\""
+
+/-- The key of a `limit_*_zone`: only `$binary_remote_addr` (the client's address). -/
+def zoneKeyOk (dn : Bytes) (args : List Bytes) : Except String Unit :=
+  match args.head? with
+  | some k =>
+    if k == b!"$binary_remote_addr" then .ok ()
+    else .error s!"\"{toStr dn}\" key \"{toStr k}\" is not supported: leannginx limits by the client's address only (\"$binary_remote_addr\")"
+  | none => .error s!"invalid number of arguments in \"{toStr dn}\" directive"
+
+/-- `rate=Nr/s` or `rate=Nr/m` in nginx's units (milli-requests per second, `N·1000/60` for
+`r/m`, rounded down as nginx does); 1r/s when absent (nginx's default). -/
+def rateArg (args : List Bytes) : Except String Nat :=
+  match paramVal b!"rate" args with
+  | none => .ok 1000
+  | some r =>
+    let (num, scale) :=
+      if isPrefixB b!"s/r" r.reverse then (r.dropLast.dropLast.dropLast, 1)
+      else if isPrefixB b!"m/r" r.reverse then (r.dropLast.dropLast.dropLast, 60)
+      else (r, 1)
+    match parseNat? num with
+    | some n => if n == 0 || n * 1000 / scale == 0 then .error s!"invalid rate \"rate={toStr r}\""
+                else .ok (n * 1000 / scale)
+    | none => .error s!"invalid rate \"rate={toStr r}\""
+
+/-- `limit_req_zone $binary_remote_addr zone=name:size rate=…`: every argument is the key, `zone=`
+or `rate=` (nginx: "invalid parameter"); a zone name is declared once. A request state takes
+64 bytes (`zoneSets`). -/
+def reqZoneArgs (d : Directive) (cur : List ReqZone) : Except String ReqZone := do
+  needArgs d 2 3; noBlock d
+  zoneKeyOk d.name d.args
+  for a in d.args.drop 1 do
+    if !(isPrefixB b!"zone=" a || isPrefixB b!"rate=" a) then throw s!"invalid parameter \"{toStr a}\""
+  let (name, size) ← zoneSpec d.name d.args
+  let rate ← rateArg d.args
+  if cur.any (·.name == name) then
+    throw s!"limit_req_zone \"{toStr name}\" is already bound to key \"$binary_remote_addr\""
+  pure { name, sets := zoneSets size 64, rate }
+
+/-- `limit_conn_zone $binary_remote_addr zone=name:size` (a connection state takes 32 bytes). -/
+def connZoneArgs (d : Directive) (cur : List ConnZone) : Except String ConnZone := do
+  needArgs d 2 2; noBlock d
+  zoneKeyOk d.name d.args
+  let (name, size) ← zoneSpec d.name d.args
+  if cur.any (·.name == name) then
+    throw s!"limit_conn_zone \"{toStr name}\" is already bound to key \"$binary_remote_addr\""
+  pure { name, sets := zoneSets size 32 }
 
 /-- A settings directive (valid at http, server and location level, see `Known.ctxs`). Each
 branch checks the arguments, then sets one field: once per block for single-valued ones
@@ -859,16 +1095,26 @@ def elabSetting (k : Known) (d : Directive) (s : Settings) : Except String Setti
   | .proxySetHeader => do
     let e ← proxySetArgs d (s.proxyHeaders.getD [])
     pure { s with proxyHeaders := some (s.proxyHeaders.getD [] ++ [e]) }
+  | .limitReq => do
+    let r ← limitReqArgs d (s.limitReqs.getD [])
+    pure { s with limitReqs := some (s.limitReqs.getD [] ++ [r]) }
+  | .limitReqStatus => do
+    let n ← limitStatusArg d; let v ← setOnce d s.limitReqStatus n; pure { s with limitReqStatus := v }
+  | .limitConn => do
+    let c ← limitConnArgs d (s.limitConns.getD [])
+    pure { s with limitConns := some (s.limitConns.getD [] ++ [c]) }
+  | .limitConnStatus => do
+    let n ← limitStatusArg d; let v ← setOnce d s.limitConnStatus n; pure { s with limitConnStatus := v }
   | _ => .error s!"\"{toStr d.name}\" is not a settings directive"
 
-/-- `try_files … =code`: the code must be written out (no variables) and be a status an error
-page can be shown for (`errorPageCodeOk`: 300..599 except 304). -/
+/-- `try_files … =code`: the code must be written out (no variables) and be an error status
+400..599 other than 401 (a 401 must carry a challenge, RFC 9110 §11.6.1). -/
 def checkTryFiles (args : List Bytes) : Except String Unit :=
   match args.getLast? with
   | some (61 :: code) =>
     match parseNat? code with
-    | some n => if 400 ≤ n && n ≤ 599 then .ok ()
-                else .error s!"invalid code \"{toStr code}\" in \"try_files\" (it must be 400..599)"
+    | some n => if 400 ≤ n && n ≤ 599 && n != 401 then .ok ()
+                else .error s!"invalid code \"{toStr code}\" in \"try_files\" (it must be 400..599, not 401)"
     | none => .error s!"invalid code \"{toStr code}\" in \"try_files\" (a literal status code is required)"
   | _ => .ok ()
 
@@ -889,9 +1135,7 @@ def locOwn (isRegex : Bool) (k : Known) (d : Directive) (l : Location) : Except 
     needArgs d 2 64; noBlock d; checkTryFiles d.args
     let v ← setOnce d l.tryFiles d.args; pure { l with tryFiles := v }
   | .proxyPass => do
-    let a ← oneArg d; let u ← parseUpstream a
-    if isRegex && u.uri.isSome then
-      throw "\"proxy_pass\" cannot have a URI part in a location given by a regular expression"
+    let a ← oneArg d; let u0 ← parseUpstream a; let u ← upCaps isRegex a u0
     let v ← setOnce d l.proxy u; pure { l with proxy := v }
   | .errorLog => do errorLogArgs d; pure l
   | _ => notAllowed d .location
@@ -922,13 +1166,43 @@ def locHead (args : List Bytes) : Except String (LocKind × Bytes) :=
     else .error s!"invalid location modifier \"{toStr m}\""
   | _ => .error "invalid number of arguments in \"location\" directive"
 
+/-- The case mode a regex location was compiled with (`~*`: `true`), read back from its regex. -/
+def capCi (pat : Bytes) (re : Re) : Bool :=
+  match compileRegex false pat with
+  | .ok r => !(r == re)
+  | .error _ => true
+
+/-- The capture program of a regex location (`none` for other locations). -/
+def capCompile (l : Location) : Option (Except String CapProg) :=
+  match l.kind with
+  | .regex re => some (compileCap (capCi l.uri re) l.uri)
+  | _ => none
+
+def capProgOf (l : Location) : Option CapProg :=
+  match capCompile l with
+  | some (.ok P) => some P
+  | _ => none
+
+/-- A text refers to a regex capture (`$1` … `$9`). -/
+def hasCapRef (b : Bytes) : Bool := (varRefs (b.length + 1) b).any isCapName
+
+/-- The location's `return`, `try_files` or `proxy_pass` uses regex captures. -/
+def locUsesCaps (l : Location) : Bool :=
+  (match l.ret with | some (_, some t) => hasCapRef t | _ => false) ||
+  (l.tryFiles.getD []).any hasCapRef ||
+  (match l.proxy with | some up => up.capTail.isSome | none => false)
+
 def elabLocation (d : Directive) : Except String Location := do
   let (kind, uri) ← locHead d.args
   unless kind.isRegex || uri.head? == some 47 do throw s!"location \"{toStr uri}\" must start with \"/\""
   let some body := d.block | throw "directive \"location\" has no opening \"{\""
   let l ← foldBody (locStep kind.isRegex) { kind, uri } body
   if kind.isRegex && l.alias.isSome then
-    throw "\"alias\" in a regex location needs captures, which leannginx does not support; use \"root\""
+    throw "\"alias\" in a regex location is not supported by leannginx; use \"root\""
+  if locUsesCaps l then
+    match capCompile l with
+    | some (.error e) => throw s!"{e} (needed for the regex captures of location \"{toStr uri}\")"
+    | _ => pure ()
   if l.alias.isSome && l.s.root.isSome then throw "\"alias\" directive is duplicate, \"root\" directive was specified earlier"
   pure l
 
@@ -1077,6 +1351,10 @@ def httpOwn (k : Known) (d : Directive) (h : HttpConf) : Except String HttpConf 
   | .serverTokens => do
     noBlock d; let v ← onOff d.name d.args; pure { h with serverTokens := v }
   | .errorLog => do errorLogArgs d; pure h
+  | .limitReqZone => do
+    let z ← reqZoneArgs d h.reqZones; pure { h with reqZones := h.reqZones ++ [z] }
+  | .limitConnZone => do
+    let z ← connZoneArgs d h.connZones; pure { h with connZones := h.connZones ++ [z] }
   | _ => notAllowed d .http
 
 /-- One directive of the http body. Only settings touch `h.s` and only `server` touches
@@ -1091,8 +1369,30 @@ def httpStep (h : HttpConf) (d : Directive) : Except String HttpConf := do
       pure { h with servers := h.servers ++ [{ sv with idx := h.servers.length }] }
     else (fun h2 => { h2 with s := h.s, servers := h.servers }) <$> httpOwn k d h
 
+/-- The settings of every level of the http block: http, each server, each of its locations. -/
+def allSettings (h : HttpConf) : List Settings :=
+  h.s :: h.servers.flatMap fun sv => sv.s :: sv.locations.map (·.s)
+
+/-- Every `limit_req`/`limit_conn` names a zone its `limit_*_zone` declares, and no name is
+declared for both (nginx: "zero size shared memory zone", "already declared for a different
+use"). -/
+def checkLimitZones (h : HttpConf) : Except String Unit :=
+  match h.reqZones.find? (fun z => h.connZones.any (·.name == z.name)) with
+  | some z => .error s!"the shared memory zone \"{toStr z.name}\" is already declared for a different use"
+  | none =>
+    match (allSettings h).findSome? (fun s =>
+        ((s.limitReqs.getD []).find? (fun r => !h.reqZones.any (·.name == r.zone))).map (·.zone)) with
+    | some n => .error s!"zero size shared memory zone \"{toStr n}\" (no \"limit_req_zone\" declares it)"
+    | none =>
+      match (allSettings h).findSome? (fun s =>
+          ((s.limitConns.getD []).find? (fun c => !h.connZones.any (·.name == c.zone))).map (·.zone)) with
+      | some n => .error s!"zero size shared memory zone \"{toStr n}\" (no \"limit_conn_zone\" declares it)"
+      | none => .ok ()
+
 def elabHttp (d : Directive) : Except String HttpConf := do
-  foldBody httpStep {} (← blockBody d)
+  let h ← foldBody httpStep {} (← blockBody d)
+  checkLimitZones h
+  pure h
 
 /-- `events { … }`: `worker_connections` sets the connection limit; the other directives nginx
 allows here tune its event loop and have no effect (`Known.ctxs`); anything else is refused. -/
@@ -1158,14 +1458,17 @@ def accessWarning (n : Bytes) (args : List Bytes) : List String :=
     | _ => []
   else []
 
+/-- The warning `nginx -t` prints for a directive of `ignoredDirectives`. -/
+def ignoredWarning (n : Bytes) : String :=
+  s!"directive \"{toStr n}\" is accepted but has no effect in leannginx"
+
 /-- Warnings for accepted directives that have no effect (`ignoredDirectives`) and for
 `allow`/`deny` networks with host bits set, in text order, over the blocks elaboration walks
 (`http`, `server`, `location`). -/
 def configWarnings : List Directive → List String
   | [] => []
   | .mk n args b :: rest =>
-    (if ignoredDirectives.contains n then
-      [s!"directive \"{toStr n}\" is accepted but has no effect in leannginx"] else []) ++
+    (if ignoredDirectives.contains n then [ignoredWarning n] else []) ++
     accessWarning n args ++
     (match b with
      | some body => if n == b!"http" || n == b!"server" || n == b!"location" then configWarnings body else []
@@ -1226,6 +1529,12 @@ def sslConflict (servers : List Server) : Option Listen :=
   let ls := servers.flatMap (·.listens)
   ls.find? fun l => ls.any fun l' => l'.addr == l.addr && l'.port == l.port && l'.ssl != l.ssl
 
+/-- Zones keep their state in the process: with more than one worker process each would let
+through its own share, so `nginx -t` refuses zones unless `worker_processes 1`. -/
+def limitWorkers (cfg : Config) : Except String Unit :=
+  if (cfg.http.reqZones.isEmpty && cfg.http.connZones.isEmpty) || cfg.workers == some 1 then .ok ()
+  else .error "\"limit_req_zone\" and \"limit_conn_zone\" need \"worker_processes 1\": leannginx keeps a zone's state in one process (no shared memory), so with several worker processes each would let through the whole limit"
+
 /-- Elaborate the directive tree (after `include` expansion). Returns the config and warnings. -/
 def elabConfig (ds : List Directive) : Except String (Config × List String) := do
   let st ← foldBody mainStep {} ds
@@ -1233,6 +1542,8 @@ def elabConfig (ds : List Directive) : Except String (Config × List String) := 
   match sslConflict st.cfg.http.servers with
   | some l =>
     throw s!"\"listen {l.addr.getD "*"}:{l.port}\" is used with \"ssl\" in one server and without it in another: leannginx opens one socket per address and port, so use \"ssl\" on all of them or on none"
-  | none => pure (st.cfg, configWarnings ds ++ shadowWarnings st.cfg.http)
+  | none => do
+    limitWorkers st.cfg
+    pure (st.cfg, configWarnings ds ++ shadowWarnings st.cfg.http)
 
 end LeanNginx
