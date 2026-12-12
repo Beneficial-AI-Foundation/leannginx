@@ -23,8 +23,8 @@ That excludes path traversal, including nginx's well-known `alias` off-by-slash 
 
 ## The contract
 
-[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 58
-requirements (R1–R54 and R61–R64; R40 is four theorems R40a–R40d and R42 four theorems R42a–R42d, 64 in
+[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 70
+requirements (R1–R64 and R67–R72; R40 is four theorems R40a–R40d and R42 four theorems R42a–R42d, 76 in
 all)
 in a few pages. Each is a plain sentence with its source (RFC section, nginx
 documentation, CWE), followed by the exact Lean statement, written out in full and proved by
@@ -79,7 +79,12 @@ rather than implemented).
 | R62 | The proxy forwards conditional fields and frames an upstream status by its class |
 | R63 | `100 Continue` is sent as soon as the head is complete, before any content is read |
 | R64 | On an `ssl` port every HTTP byte goes to the TLS link as application data, then exactly one `close_notify`; what LeanTLS must do with it is stated as `TlsContract` |
+| R67 | The shell's limiter I/O (proved over the model of its effects): it asks the limiter with the clock `max now last`, waits the delay it is told, and gives every place back, also on an exception |
 | R68 | Regex captures `$1`…`$9` in `return`, `try_files` and `proxy_pass`: a thread machine without backtracking finds a match exactly when the location's regex does, its captures are PCRE's first match (leftmost start, backtracking order: alternation left first, greedy longest, lazy shortest, unset groups empty), it holds at most a constant of the pattern of threads, and a capture is a piece of the routed path (so R7, R17, R33, R53 cover it) |
+| R69 | A full `limit_req` list evicts its least recently written state into the list's debt instead of refusing a new client; every other client's window bound (R55) still holds |
+| R70 | Every field line of every response head and every upstream request head is an RFC 9110/9112 `field-line` (grammar written from the ABNF), for every name and value, and the server's own parser reads it back |
+| R71 | A file changed in the current second gets a weak `ETag`; a 206 carries the 200's `Vary`; CONNECT, OPTIONS and TRACE ignore conditional fields; routing, limits and access read no field but `Authorization`; `add_header` cannot add connection-specific fields |
+| R72 | `auth_basic` (which sends the challenge) is the only source of the server's own 401s: `-t` refuses `return 401` and `limit_*_status 401`, `try_files =401` answers 500 |
 
 Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
 CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors
@@ -281,10 +286,10 @@ toolchain, which lean-zip does not build with yet.
 
 ## What's proved
 
-In `LeanNginx/Spec.lean` and the twenty-one other `LeanNginx/Spec*.lean` files: 951 theorems, restated
-as the 58 requirements (64 theorems) of [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean);
-all 1015 are pinned by the axiom audit. Of the 183 RFC 9110/9112 MUSTs that apply to leannginx,
-164 are proved, 15 are implemented but not proved, and 4 are not implemented ([docs/rfc-coverage.md](docs/rfc-coverage.md)).
+In `LeanNginx/Spec.lean` and the twenty-six other `LeanNginx/Spec*.lean` files: 1091 theorems, restated
+as the 70 requirements (76 theorems) of [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean);
+all 1167 are pinned by the axiom audit. Of the 183 RFC 9110/9112 MUSTs that apply to leannginx,
+171 are proved, 8 are implemented but not proved, and 4 are not implemented ([docs/rfc-coverage.md](docs/rfc-coverage.md)).
 They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`),
 except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compiled checker that
 `bv_decide` uses. Below is the original overview; the requirements file has the full list, and
@@ -433,7 +438,7 @@ case-insensitive file systems (`statPath`, `exactNames`, `caselessDir`, a heuris
 listeners built per address and port (`uniq`, which merges `ssl`), loading the TLS identities and
 their mapping to servers, the upstream's DNS lookup and address choice (IPv4 first), `listDir`,
 the socket address reads (`getsockname`, `getpeername`), the worker processes, the small-file
-cache and `include`/glob expansion. `scripts/smoke.sh` checks them end to end (254 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
+cache and `include`/glob expansion. `scripts/smoke.sh` checks them end to end (277 checks, including hostile requests, a `try_files` auth bypass attempt, HTTPS with ECDSA and RSA certificates, SNI, a TLS 1.2
 client being refused, gzip and regex locations).
 
 The IO shell also has limits that the specs cannot state: the request head (and the TLS

@@ -159,9 +159,10 @@ name in passing (for example a type in a binder) does not count as HAS.
 
 | Function | Label | Theorems |
 |---|---|---|
-| `renderHead`, `renderField`, `cleanName`, `cleanValue` | HAS | `renderHead_lines`, `_names_safe`, `_values_safe`, `cleanName_tchar` (R18); `renderHead_status_line`, `renderField_shape`, `renderHead_no_ws_after_start` (R40c) |
+| `renderHead`, `renderField`, `cleanName`, `cleanValue` | HAS | `renderHead_lines`, `_names_safe`, `_values_safe`, `cleanName_tchar` (R18); `renderHead_status_line`, `renderField_shape`, `renderHead_no_ws_after_start` (R40c); `renderHead_grammar`, `proxyHead_grammar`, `renderField_fieldLine`, `parseField_renderField` (R70, grammar from the ABNF in `SpecGrammar.lean`) |
 | `simpleWire`, `bodyless` | HAS | `simpleWire_bodyless`, `simpleWire_framed` (R19), `simpleWire_205` (R38) |
 | `fileResponse`, `rangeFor`, `rangeResponse`, `resolveRange` | HAS | `fileResponse_body_in_file`, `_partial`, `_content_headers`, `_status`, `_lastModified`, `rangeFor_get`, `rangeFor_head`, `rangeResponse_framed`, `resolveRange_in_file`, `_first_last_spec`, `_conform`, `resolveRange_other_unit` (R19, R20, R37, R38, R47) |
+| `condOutcome`, `noSelection` | HAS | `answerRequest_noSelection`, `noSelection_methods`, `condFinal_spec` (R71) |
 | `fileAnswer`, `preconditions`, `Cond`, `FileAnswer` | HAS | `fileAnswer_rfc` (equal to RFC 9110 §13.2.2 step by step, `rfcFileAnswer`), `fileAnswer_304`, `_part_requires`, `_not_get`, `preconditions_none`, `vector_preconditions` (R21, R37) |
 | `etagMatches`, `ifMatchHolds`, `ifRangeHolds`, `strongMatch`, `weakMatch`, `opaqueTag`, `weakTag`, `tagList`, `etag` | HAS | `etagMatches_iff`, `ifMatchHolds_iff`, `ifRangeHolds_date`, `etag_injective`, `etag_chars` (R21, R37) |
 | `parseHttpDate`, `parseImfDate`, `parseRfc850Date`, `parseAsctimeDate`, `instantOf`, `instantAt`, `civilZ`, `zOfCivil`, `yoeOf`, `mpOf` | HAS | `parseHttpDate_httpDate` (round trip for every date 1970–9999), `zOfCivil_civilZ`, `vector_http_date_formats`, `rfc850Year_range` (R37) |
@@ -326,7 +327,8 @@ the shell is listed under "Outside this contract", item 1.
 
 | Function | Status | Evidence |
 |---|---|---|
-| `reqTry`, `reqLevel`, `leak`, `reqNodeAfter`, `reqStale`, `limitDelayMs` | HAS | `reqTry_spec`, `reqTry_spec_fresh`, `limit_req_first_then_refused`, `limitDelayMs_spec` (R55) |
+| `reqTry`, `reqLevel`, `leak`, `reqNodeAfter`, `reqStale`, `limitDelayMs` | HAS | `reqTry_spec`, `reqTry_spec_fresh`, `limit_req_first_then_refused`, `limitDelayMs_spec` (R55); `reqTry_none_iff`, `reqTry_head`, `reqTry_evicts`, `reqTry_other` (R69) |
+| `Table.putEvict`, `Table.floor`, `Table.eff`, `Table.slot`, `reqMerge`, `drained` | HAS | `putEvict_self`, `_floor`, `_other`, `_full`, `_bounded`, `_size` (Proofs/Limit), `reqTry_evicts`, `reqTry_other` (R69), `limit_req_window` (R55 over eviction) |
 | `Table.put`, `Table.lookup`, `Table.bucket`, `bucketPut`, `keySet`, `zoneSets` | HAS | `table_put_self`, `table_put_other`, `table_put_bounded` (Proofs/Limit), `limit_zone_memory` (R57) |
 | `limitDecide`, `reqAll`, `connAll`, `connFree`, `connAcquire`, `connRelease`, `Limiter.init` | HAS | `limit_req_window` (R55, over every call sequence), `limit_conn_bound`, `connAcquire_at_limit` (R56), `limitDecide_progress`, `limit_zone_memory` (R57) |
 | `gateAt`, `Gates.after`, `ServeCtx.gate`, `ServeCtx.hopAt`, `ServeCtx.limits` | HAS | `serveLoop_limit_ask`, `hopAt_refused`, `serveRequest_limit_first`, `serveRequest_limit_refused` (R57) |
@@ -336,6 +338,17 @@ the shell is listed under "Outside this contract", item 1.
 | `argsError` (index, `error_page =code`, regex `server_name`) | HAS | `argsError_literal` (R58), `accepted_supported`, `elabConfig_refuses_unsupported` (R59) |
 | `checkRun`, `basicOkCost`, `ctEq`, `shaBlocks`, `workBound` | HAS | `authCost_uniform`, `authCost_length_only`, `basicOkCost_uniform`, `ctEq_is_eq`, `shaBlocks_is_pad`, `basicOk_runs_checkRun` (R60) |
 | `serveGated`, `Env.limiter`, the `finally` around `handleGated` (Main) | OK-IO | the clock (`max now last`), sleeping the delay, at most 3 reruns, freeing the places `limitDecide` took |
+
+## Third round (R69–R72, 2026-12-12)
+
+| Function | Status | Evidence |
+|---|---|---|
+| `sameSecond`, `fileTag` | HAS | `fileTag_sameSecond`, `fileTag_older` (R71), `filePlan_error` |
+| `withoutRange`, `plainPlan` (206 `Vary`), `filePlan` (multipart `Vary`) | HAS | `filePlan_plain`, `filePlan_multipart_vary` (R71) |
+| `serveRequest` (fields read) | HAS | `serveRequest_headers` (R71: only `Authorization`) |
+| `framingHeaders` | HAS | `framingHeaders_connection_specific` (R71), `elabConfig_headers_ok` (R28) |
+| `returnCodeOk`, `parseReturn`, `tryFilesCode`, `limitStatusArg` | HAS | `parseReturn_not401`, `tryFilesCode_ne_401`, `limitStatusArg_ne_401`, `refused_401_vectors` (R72) |
+| `Shell.readFinal` (interim heads, uncapped) | HAS | `sat_readFinal` (R45 over the model) |
 
 ## Open gaps (WORTH)
 

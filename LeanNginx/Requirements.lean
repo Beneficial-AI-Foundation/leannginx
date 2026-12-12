@@ -457,6 +457,10 @@ What these requirements do **not** cover, so that nobody reads more into them th
    `alias`, `auth_basic_user_file` and the `-p` prefix). `include` is expanded by the shell (file
    IO, globs, at most 10 levels deep) before elaboration; the theorems are about the expanded
    directive tree, so an `include` the shell left in place would be refused.
+   `proxy_set_header Host …` replaces the upstream `Host` (R36), as in nginx; nothing proves the
+   value it expands to is a valid authority (RFC 9112 §3.2 is then the operator's choice). A 401
+   is made only by `auth_basic` (R72) with its challenge (R32), but no single theorem states
+   "every 401 answer carries `WWW-Authenticate`" over all hops.
 7. **Trusted base:** the Lean kernel and compiler, the C shim `c/reuseport.c` (two functions,
    `lnginx_tcp_bind_reuseport` and `lnginx_tcp_abort`, each with its contract stated there),
    libuv, and the LeanTLS and lean-zip libraries (lean-zip's own C files are linked into the
@@ -3309,7 +3313,7 @@ or `Proxy-Connection` (`nginx -t` refuses them, R28), the upstream's are not rel
 the server writes only `Connection` of them.
 Source: RFC 9110 §7.6.1, §8.8.1, §8.8.3, §13.2.1, §15.3.7. -/
 theorem R71_rfc_round3 :
-    (∀ (gz : Bool) (size : Nat) (mtime now : Int), sameSecond mtime now = true →
+    (∀ (gz : Bool) (size : Nat) (mtime now : Int), now ≤ mtime →
       fileTag (gz || sameSecond mtime now) size mtime = weakEtag (etag size mtime)) ∧
     (∀ (size : Nat) (mtime now : Int), mtime < now →
       fileTag (false || sameSecond mtime now) size mtime = etag size mtime) ∧

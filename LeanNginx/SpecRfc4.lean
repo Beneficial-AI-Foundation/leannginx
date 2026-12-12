@@ -12,10 +12,12 @@ open LeanNginx LeanNginx.Proofs
 
 /-- **A file changed in the current second gets a weak entity tag** (RFC 9110 §8.8.1: the tag is
 built from a one-second modification time, so it is not a strong validator then). The tag a
-file's answer carries is `fileTag (gz || sameSecond mtime now)`, `W/"…"`. -/
-theorem fileTag_sameSecond (gz : Bool) (size : Nat) (mtime now : Int) (h : sameSecond mtime now = true) :
+file's answer carries is `fileTag (gz || sameSecond mtime now)`: `W/"…"` whenever the
+modification time is not before the current second. -/
+theorem fileTag_sameSecond (gz : Bool) (size : Nat) (mtime now : Int) (h : now ≤ mtime) :
     fileTag (gz || sameSecond mtime now) size mtime = weakEtag (etag size mtime) := by
-  simp [fileTag, h]
+  have : sameSecond mtime now = true := by simp [sameSecond, h]
+  simp [fileTag, this]
 
 /-- An older file's uncompressed answer keeps nginx's strong tag. -/
 theorem fileTag_older (size : Nat) (mtime now : Int) (h : mtime < now) :
