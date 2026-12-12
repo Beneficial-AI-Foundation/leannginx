@@ -1317,6 +1317,10 @@ theorem lookup_isSome_iff (v : Vars) (n : Bytes) : (v.lookup n).isSome = routeVa
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩ := hk
     unfold Vars.lookup routeVarKnown
     simp [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, routeVarNames, varPrefixes]
+    by_cases p0 : isCapName n = true
+    · rw [if_pos p0]; simp [p0]
+    rw [if_neg p0]
+    have q0 : isCapName n = false := by simpa using p0
     by_cases p1 : isPrefixB b!"arg_" n = true ∧ 4 < n.length
     · rw [if_pos p1]; simp [p1.1, p1.2]
     rw [if_neg p1]
@@ -1332,7 +1336,7 @@ theorem lookup_isSome_iff (v : Vars) (n : Bytes) : (v.lookup n).isSome = routeVa
     rw [if_neg p3]
     have q3 : (isPrefixB b!"cookie_" n && decide (7 < n.length)) = false := by
       cases hp : isPrefixB b!"cookie_" n <;> simp_all
-    rw [q1, q2, q3]; rfl
+    rw [q0, q1, q2, q3]; rfl
 
 /-- **A directive's arguments as `nginx -t` accepts them** (`argsError` gives nothing): in an
 expanding directive (`return`, `try_files`) every variable is one routing knows (so none is sent
@@ -1344,7 +1348,7 @@ theorem argsError_expanding (d : Directive) (h : argsError d = none)
   unfold argsError at h
   rw [if_pos hd] at h
   split at h
-  · split at h <;> simp at h
+  · split at h <;> (try split at h) <;> simp at h
   · rename_i hf
     refine ⟨fun x hx => ?_, fun hn t ht => ?_⟩
     · rw [List.find?_eq_none] at hf
@@ -1354,7 +1358,8 @@ theorem argsError_expanding (d : Directive) (h : argsError d = none)
 
 /-- **No variable in a directive that is not expanded**, and an absolute `index` file only last:
 for the directives whose arguments are used as written (`alias`, `root`, `index`, `error_page`,
-`add_header`, `proxy_pass`, …), an accepted directive refers to no variable at all; in an accepted
+`add_header`, …; `proxy_pass` takes regex captures only), an accepted directive refers to no
+variable at all; in an accepted
 `index`, only the last name may be absolute (nginx: "only the last index … should be absolute"),
 and an absolute name is a path that normalises. -/
 theorem argsError_literal (d : Directive) (h : argsError d = none)
@@ -1393,14 +1398,15 @@ theorem argsError_literal (d : Directive) (h : argsError d = none)
 directive of every block, R28). -/
 theorem accepted_args (ctx : Ctx) (d : Directive) (h : Accepted ctx d) : argsError d = none := h.2.1
 
-/-- **The re-review's unknown variables are refused**: `return 200 "cap=$1"`, `return 200 "[$foo]"`,
+/-- **The re-review's unknown variables are refused**: `return 200 "cap=$0"` (`$0` is not a
+capture in nginx), `return 200 "[$foo]"`,
 `alias /srv/$host/`, `error_page 404 /e/$uri`, `proxy_pass http://h/$uri`, `index /index.html a.html`
 (absolute but not last), `index /../x.html`, and the redirects `https://example.com@evil.com/`, `https://$args/`, `http://:80/` are refused;
 `http://example.com:$server_port/` and `http://$host$server_port/` are refused;
 `$arg_a`, `$http_user_agent`, `$cookie_c`, `https://$host$request_uri`, `index a.html /index.html`
 and `http://$host:$server_port$uri$is_args$args` are accepted. -/
 theorem vector_args_refused :
-    (argsError (.mk b!"return" [b!"200", b!"cap=$1"] none)).isSome = true ∧
+    (argsError (.mk b!"return" [b!"200", b!"cap=$0"] none)).isSome = true ∧
     (argsError (.mk b!"return" [b!"200", b!"[$foo]"] none)).isSome = true ∧
     (argsError (.mk b!"alias" [b!"/srv/$host/"] none)).isSome = true ∧
     (argsError (.mk b!"error_page" [b!"404", b!"/e/$uri"] none)).isSome = true ∧
@@ -1428,7 +1434,8 @@ theorem vector_request_vars :
     ({ (default : Vars) with headers := [(b!"cookie", b!"x=1; c=v; c=w")] }).lookup b!"cookie_c" =
       some b!"v" ∧
     ({ (default : Vars) with args := b!"b=1" }).lookup b!"arg_a" = some [] ∧
-    (default : Vars).lookup b!"1" = none ∧ (default : Vars).lookup b!"foo" = none := by
+    (default : Vars).lookup b!"1" = some [] ∧ (default : Vars).lookup b!"0" = none ∧
+    (default : Vars).lookup b!"foo" = none := by
   decide +kernel
 
 /-! ## 4c. `ssl` is per address and port -/

@@ -512,14 +512,23 @@ theorem acceptsGzip_star' (hs : List (Bytes × Bytes))
 
 /-! ## Variable expansion -/
 
+theorem takeVarChars_sub : ∀ b : Bytes, ∀ c ∈ (takeVarChars b).2, c ∈ b
+  | [] => by simp [takeVarChars]
+  | x :: rest => by
+    intro c hc
+    simp only [takeVarChars] at hc
+    split at hc
+    · exact List.mem_cons_of_mem _ (takeVarChars_sub rest c hc)
+    · exact hc
+
 theorem takeVarName_sub : ∀ b : Bytes, ∀ c ∈ (takeVarName b).2, c ∈ b
   | [] => by simp [takeVarName]
   | x :: rest => by
     intro c hc
     simp only [takeVarName] at hc
     split at hc
-    · exact List.mem_cons_of_mem _ (takeVarName_sub rest c hc)
-    · exact hc
+    · exact List.mem_cons_of_mem _ hc
+    · exact takeVarChars_sub _ c hc
 
 theorem expandAux_plain (v : Vars) : ∀ fuel (b : Bytes), 36 ∉ b → expandAux v fuel b = b
   | 0, b, _ => by simp [expandAux]

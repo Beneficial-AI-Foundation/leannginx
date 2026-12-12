@@ -1,5 +1,6 @@
 import LeanNginx.Http
 import LeanNginx.Regex
+import LeanNginx.RegexCap
 import LeanNginx.Access
 import LeanNginx.Limit
 /-!
@@ -142,6 +143,9 @@ structure Upstream where
   port : Nat
   /-- `proxy_pass http://h:p/uri` replaces the matched location prefix with `uri`. -/
   uri : Option Bytes
+  /-- In a regex location, `proxy_pass http://h:p/uri$1…`: `uri` is the text before the first
+  regex capture, `capTail` the rest, expanded with the captures (`$1` … `$9`). -/
+  capTail : Option Bytes := none
   deriving Repr, Inhabited, DecidableEq
 
 /-- Settings inherited http → server → location (a lower level overrides, as in nginx). -/
@@ -322,7 +326,20 @@ def parseListen (args : List Bytes) : Except String Listen := do
         throw s!"host not found in \"{toStr a}\" of the \"listen\" directive (only IPv4/IPv6 addresses, \"*\" and \"localhost\" are supported)"
     pure { addr, port, default := dflt, ssl := opts.contains b!"ssl" }
 
-/-- `proxy_pass http://host[:port][/uri]` -/
+/-- A regex capture reference starts here: `$` and a digit `1`…`9` (nginx's `$1` … `$9`). -/
+def capRefAt : Bytes → Bool
+  | 36 :: d :: _ => 49 ≤ d && d ≤ 57
+  | _ => false
+
+/-- The URI part of `proxy_pass` split before its first regex capture. -/
+def capSplit : Bytes → Bytes × Bytes
+  | [] => ([], [])
+  | c :: rest =>
+    if capRefAt (c :: rest) then ([], c :: rest)
+    else let (a, b) := capSplit rest; (c :: a, b)
+
+/-- `proxy_pass http://host[:port][/uri]`; in a regex location the URI may use the captures
+(`http://host/x/$1`, `capTail`). -/
 def parseUpstream (u : Bytes) : Except String Upstream := do
   unless isPrefixB b!"http://" (lowerB u) do
     if isPrefixB b!"https://" (lowerB u) then throw "proxy_pass to https:// is not supported (yet)"
@@ -341,6 +358,25 @@ def parseUpstream (u : Bytes) : Except String Upstream := do
       | some n => if 0 < n && n < 65536 then pure n else throw s!"invalid port in upstream \"{toStr u}\""
       | none => throw s!"invalid port in upstream \"{toStr u}\""
   pure { host := toStr h, port, uri := (fun p => 47 :: p) <$> path? }
+
+/-- `proxy_pass` in a location (`isRegex`: a regex location): a URI part that uses regex captures
+(`http://h/x/$1`) is split before its first capture (`capTail`, expanded per request), and is
+only allowed in a regex location; in a regex location a URI part without captures is refused, as
+by nginx; a variable in the host is refused. -/
+def upCaps (isRegex : Bool) (a : Bytes) (up : Upstream) : Except String Upstream :=
+  if (splitFirst 47 (a.drop 7)).1.contains 36 then .error "variables in the host of \"proxy_pass\" are not supported by leannginx"
+  else
+    match up.uri with
+    | some p =>
+      match capSplit p with
+      | (_, []) =>
+        if isRegex then
+          .error "\"proxy_pass\" cannot have a URI part in a location given by a regular expression (unless it uses captures)"
+        else .ok up
+      | (pre, tail) =>
+        if isRegex then .ok { up with uri := some pre, capTail := some tail }
+        else .error "regex captures in \"proxy_pass\" need a regex location"
+    | none => .ok up
 
 /-- Header names a configuration may not add: the server alone frames a response
 (`Content-Length`, `Transfer-Encoding`) and decides the connection's fate (`Connection`), and the
@@ -441,15 +477,30 @@ implement (`$1`, `$foo`, …) and any variable in a directive that is not expand
 
 def isVarByte (c : UInt8) : Bool := isAlpha c || isDigit c || c == 95
 
-/-- The variable names a value refers to (`$name`, `${name}`), in order. -/
+/-- A regex capture's name: one digit `1`…`9`. -/
+def isCapName (n : Bytes) : Bool :=
+  match n with
+  | [d] => 49 ≤ d && d ≤ 57
+  | _ => false
+
+/-- The name after an unbraced `$`: one digit `1`…`9` (a regex capture: nginx reads `$12` as `$1`
+and `2`), else the longest run of name bytes. -/
+def capOr (rest : Bytes) : Bytes :=
+  match rest with
+  | d :: _ => if isCapName [d] then [d] else rest.takeWhile isVarByte
+  | [] => []
+
+/-- The variable names a value refers to (`$name`, `${name}`), in order (a braced digit `${1}`
+as `{1`, which no directive knows). -/
 def varRefs : Nat → Bytes → List Bytes
   | 0, _ => []
   | _, [] => []
   | fuel + 1, 36 :: 123 :: rest =>
     let n := rest.takeWhile isVarByte
-    n :: varRefs fuel (rest.drop n.length)
+    -- `${1}` is not a capture in nginx but an (unknown) variable named `1`: kept as `{1`.
+    (if isCapName n then 123 :: n else n) :: varRefs fuel (rest.drop n.length)
   | fuel + 1, 36 :: rest =>
-    let n := rest.takeWhile isVarByte
+    let n := capOr rest
     (if n.isEmpty then [] else [n]) ++ varRefs fuel (rest.drop n.length)
   | fuel + 1, _ :: rest => varRefs fuel rest
 
@@ -467,7 +518,7 @@ def varPrefixes : List Bytes := [b!"arg_", b!"http_", b!"cookie_"]
 
 /-- A variable routing knows (`Vars.lookup` gives a value for it, for every request). -/
 def routeVarKnown (n : Bytes) : Bool :=
-  routeVarNames.contains n || varPrefixes.any fun p => isPrefixB p n && p.length < n.length
+  routeVarNames.contains n || isCapName n || varPrefixes.any fun p => isPrefixB p n && p.length < n.length
 
 /-- The request field `$http_<name>` reads: `_` as `-`, lower case. -/
 def httpVarField (n : Bytes) : Bytes := lowerB (n.map fun c => if c == 95 then 45 else c)
@@ -604,9 +655,9 @@ def returnRedirectText (args : List Bytes) : Option Bytes :=
 def expandingDirectives : List Bytes := [b!"return", b!"try_files"]
 
 /-- Directives whose arguments are used as written: a variable there would be sent or used as
-text, so `nginx -t` refuses it. -/
+text, so `nginx -t` refuses it. (`proxy_pass` takes regex captures only, `argsError`.) -/
 def literalDirectives : List Bytes :=
-  [b!"root", b!"alias", b!"index", b!"error_page", b!"add_header", b!"proxy_pass", b!"auth_basic",
+  [b!"root", b!"alias", b!"index", b!"error_page", b!"add_header", b!"auth_basic",
    b!"auth_basic_user_file", b!"ssl_certificate", b!"ssl_certificate_key", b!"default_type"]
 
 /-- `nginx -t`'s checks of a directive's arguments, before anything else: variables only where
@@ -618,8 +669,10 @@ def argsError (d : Directive) : Option String :=
   if expandingDirectives.contains d.name then
     match (argRefs d.args).find? (fun x => !routeVarKnown x) with
     | some x =>
-      if !x.isEmpty && x.all isDigit then
-        some s!"regex capture \"${toStr x}\" in \"{toStr d.name}\" is not supported by leannginx"
+      if x.head? == some 123 then
+        some s!"unknown \"{toStr x.tail}\" variable in \"{toStr d.name}\" (regex captures are written $1 … $9)"
+      else if !x.isEmpty && x.all isDigit then
+        some s!"regex capture \"${toStr x}\" in \"{toStr d.name}\": only $1 … $9 are regex captures"
       else some s!"unknown \"{toStr x}\" variable in \"{toStr d.name}\" (or not supported by leannginx)"
     | none =>
       if d.name == b!"return" then (returnRedirectText d.args).bind redirectTextError else none
@@ -635,6 +688,10 @@ def argsError (d : Directive) : Option String :=
       else none
   else if d.name == b!"server_name" && d.args.any (·.head? == some 126) then
     some "regex server names (\"~…\") are not supported by leannginx"
+  else if d.name == b!"proxy_pass" then
+    match (argRefs d.args).find? (fun x => !isCapName x) with
+    | some x => some s!"only regex captures ($1 … $9) are supported in \"proxy_pass\", not \"${toStr x}\""
+    | none => none
   else none
 
 /-- The block a directive appears in. -/
@@ -831,7 +888,7 @@ def proxySetRefused : List Bytes :=
 /-- Variables a `proxy_set_header` value may use: the routing variables (`routeVarKnown`) and the
 proxy's own (`$proxy_host`, `$proxy_port`, `$proxy_add_x_forwarded_for`). -/
 def proxyVarKnown (n : Bytes) : Bool :=
-  routeVarKnown n || [b!"proxy_host", b!"proxy_port", b!"proxy_add_x_forwarded_for"].contains n
+  (routeVarKnown n && !isCapName n) || [b!"proxy_host", b!"proxy_port", b!"proxy_add_x_forwarded_for"].contains n
 
 /-- The arguments of `proxy_set_header name value`: a token name that is not refused
 (`proxySetRefused`) and not already set in this block, a value of legal field bytes whose
@@ -1078,9 +1135,7 @@ def locOwn (isRegex : Bool) (k : Known) (d : Directive) (l : Location) : Except 
     needArgs d 2 64; noBlock d; checkTryFiles d.args
     let v ← setOnce d l.tryFiles d.args; pure { l with tryFiles := v }
   | .proxyPass => do
-    let a ← oneArg d; let u ← parseUpstream a
-    if isRegex && u.uri.isSome then
-      throw "\"proxy_pass\" cannot have a URI part in a location given by a regular expression"
+    let a ← oneArg d; let u0 ← parseUpstream a; let u ← upCaps isRegex a u0
     let v ← setOnce d l.proxy u; pure { l with proxy := v }
   | .errorLog => do errorLogArgs d; pure l
   | _ => notAllowed d .location
@@ -1111,13 +1166,43 @@ def locHead (args : List Bytes) : Except String (LocKind × Bytes) :=
     else .error s!"invalid location modifier \"{toStr m}\""
   | _ => .error "invalid number of arguments in \"location\" directive"
 
+/-- The case mode a regex location was compiled with (`~*`: `true`), read back from its regex. -/
+def capCi (pat : Bytes) (re : Re) : Bool :=
+  match compileRegex false pat with
+  | .ok r => !(r == re)
+  | .error _ => true
+
+/-- The capture program of a regex location (`none` for other locations). -/
+def capCompile (l : Location) : Option (Except String CapProg) :=
+  match l.kind with
+  | .regex re => some (compileCap (capCi l.uri re) l.uri)
+  | _ => none
+
+def capProgOf (l : Location) : Option CapProg :=
+  match capCompile l with
+  | some (.ok P) => some P
+  | _ => none
+
+/-- A text refers to a regex capture (`$1` … `$9`). -/
+def hasCapRef (b : Bytes) : Bool := (varRefs (b.length + 1) b).any isCapName
+
+/-- The location's `return`, `try_files` or `proxy_pass` uses regex captures. -/
+def locUsesCaps (l : Location) : Bool :=
+  (match l.ret with | some (_, some t) => hasCapRef t | _ => false) ||
+  (l.tryFiles.getD []).any hasCapRef ||
+  (match l.proxy with | some up => up.capTail.isSome | none => false)
+
 def elabLocation (d : Directive) : Except String Location := do
   let (kind, uri) ← locHead d.args
   unless kind.isRegex || uri.head? == some 47 do throw s!"location \"{toStr uri}\" must start with \"/\""
   let some body := d.block | throw "directive \"location\" has no opening \"{\""
   let l ← foldBody (locStep kind.isRegex) { kind, uri } body
   if kind.isRegex && l.alias.isSome then
-    throw "\"alias\" in a regex location needs captures, which leannginx does not support; use \"root\""
+    throw "\"alias\" in a regex location is not supported by leannginx; use \"root\""
+  if locUsesCaps l then
+    match capCompile l with
+    | some (.error e) => throw s!"{e} (needed for the regex captures of location \"{toStr uri}\")"
+    | _ => pure ()
   if l.alias.isSome && l.s.root.isSome then throw "\"alias\" directive is duplicate, \"root\" directive was specified earlier"
   pure l
 

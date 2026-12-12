@@ -94,6 +94,18 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `rng`, `foldRanges`, `mkCls`, `anyByte`, `escLiteral`, `ClassItem` | TRANSITIVE | the class theorems above |
 | Work bound over a whole URI | HAS | `regex_finite_states` (R6): the state after any input is one of `r.derivStates`, of at most `r.stateBound` nodes (a constant of the pattern, possibly exponential in its size) |
 
+## Regex captures (`RegexCap.lean`, R68; specs in `SpecCapture.lean`, `Proofs/RegexCap*.lean`)
+
+| Function | Label | Theorems |
+|---|---|---|
+| `compileCap`, `compileCapAlt(s)`, `parseAltT`/`parseSeqT`/`parseAtomT`/`parseQuantT`, `groupKind`, `quantMode`, `boundedT`, `repeatT`, `TRe.erase`, `TRe.ofRe` | HAS | `parseT_erase`, `compileCap_spec` (erases to `compileRegex`'s regex), `capMatch_isSome_iff` (R68) |
+| `capMatch`, `vmRun`, `stepEv`, `expT`, `expS`, `dedupe`, `CapProg.prog`, `CapAlt.prog`, `altsT` | HAS | `capMatch_eq_pcreFirst` against `pcreFirst`/`TRe.parses` (R68) |
+| `TRe.parses`, `pcreAt`, `pcreMatches`, `pcreFirst`, `endOk`, `capsInit` | SKIP | the specification (PCRE's backtracking order); `parses_sound`, `parses_complete` tie it to `Matches` |
+| `vmTrace`, `capState`, `leafConts` | HAS | `capState_length`, `capState_keys`, `capMatch_trace` (R68: threads ≤ `leafConts` + 1) |
+| `capTexts`, `locCaps`, `capProgOf`, `capCompile`, `capCi`, `locUsesCaps`, `hasCapRef` | HAS | `locCaps_pcre`, `locCaps_infix`, `capProgOf_matches`, `capCi_ok`, `elabLocation_capProg` (R68) |
+| `Vars.lookup` (`$1` … `$9`), `takeVarName`, `capOr`, `isCapName`, `varRefs` | HAS | `lookup_cap`, `lookup_isSome_iff` (R28), `vector_cap_names` |
+| `upCaps`, `capSplit`, `capRefAt`, `Upstream.capTail` | HAS / TRANSITIVE | `vector_cap_refused`; the target built from it is R17/R53 (`route_proxy_target_clean`, `route_proxy_uri_confined`) |
+
 ## Config
 
 | Function | Label | Theorems |
@@ -330,9 +342,9 @@ the shell is listed under "Outside this contract", item 1.
 1. `parseUpstream`: a round-trip or shape theorem for `proxy_pass http://host[:port][/uri]`.
 2. `hostFor` and `upstreamHost`: the hosts written into `Location` and the upstream `Host` are
    free of CR/LF and come from the request's (R2-clean) host or the configuration.
-3. Regex captures (`$1`…`$9`) are not implemented: the derivative matcher (R6) has no groups;
-   a capture-aware matcher with PCRE's priority semantics and R6's work bound is the missing
-   piece (a backtracking matcher would lose the bound).
+3. Regex captures (`$1`…`$9`): done (R68). Open: the closure work per byte (`expS`) is bounded
+   only through the thread bound times the pattern size, not by its own theorem; named groups
+   and captures in `alias`/`proxy_set_header` are refused.
 4. Regex: the remaining syntax (groups, `.`, `?`, `+`) against a PCRE semantics rather than
    vectors. (The work bound for a whole URI is now proved, `regex_finite_states`; the bound is a
    constant of the pattern that can be exponential in its size.)

@@ -184,6 +184,9 @@ structure Vars where
   /-- What the limiter decided so far for this request (`limit_req`, `limit_conn`); not a
   `$variable`. -/
   gates : Gates := {}
+  /-- The regex captures of the location being routed, by number (`$1` is `caps[1]`; an unset
+  group is empty), set per hop by `locCaps`. -/
+  caps : List Bytes := []
   deriving Repr, Inhabited
 
 def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
@@ -197,6 +200,7 @@ def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
   else if name == b!"remote_addr" then some v.remoteAddr
   else if name == b!"server_port" then some v.serverPort
   else if name == b!"scheme" then some v.scheme
+  else if isCapName name then some (v.caps.getD ((name.headD 0).toNat - 48) [])
   else if isPrefixB b!"arg_" name && 4 < name.length then some ((argValue v.args (name.drop 4)).getD [])
   else if isPrefixB b!"http_" name && 5 < name.length then
     some (joinWith b!", " (headerVals v.headers (httpVarField (name.drop 5))))
@@ -206,8 +210,14 @@ def Vars.lookup (v : Vars) (name : Bytes) : Option Bytes :=
 
 def isVarChar (c : UInt8) : Bool := isAlpha c || isDigit c || c == 95
 
+def takeVarChars : Bytes → Bytes × Bytes
+  | c :: rest => if isVarChar c then let (a, b) := takeVarChars rest; (c :: a, b) else ([], c :: rest)
+  | [] => ([], [])
+
+/-- The variable name after `$` (or `${`): a regex capture is one digit `1`…`9` (nginx reads
+`$12` as `$1` and `2`), any other name the longest run of name bytes. -/
 def takeVarName : Bytes → Bytes × Bytes
-  | c :: rest => if isVarChar c then let (a, b) := takeVarName rest; (c :: a, b) else ([], c :: rest)
+  | c :: rest => if isCapName [c] then ([c], rest) else takeVarChars (c :: rest)
   | [] => ([], [])
 
 def expandAux (v : Vars) : Nat → Bytes → Bytes
@@ -554,6 +564,19 @@ theorem proxyTo_eq (up : Upstream) (p : Bytes) (q : Option Bytes) (a : Action) :
       · exact absurd h' h
       · exact e.symm
 
+/-- The regex captures of location `l` for the routed path `uri`, by group number: computed only
+when the location uses them (`locUsesCaps`), by the capture machine `capMatch`, which returns
+PCRE's first match (`capMatch_eq_pcreFirst`). An unset group is empty, as in nginx. -/
+def locCaps (l : Location) (uri : Bytes) : List Bytes :=
+  if locUsesCaps l then
+    match capProgOf l with
+    | some P =>
+      match capMatch P uri with
+      | some c => capTexts uri c
+      | none => []
+    | none => []
+  else []
+
 /-- Route a request whose path normalised to `np`. -/
 def route (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath) : Step :=
   match sv.ret with
@@ -572,8 +595,12 @@ def route (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (np : NPath) :
       -- (cookies, credentials) back (cross-site tracing).
       if req.method == b!"TRACE" then .done (.error 405) else
       if np.segs.any proxyAmbiguous then .done (.error 400) else
+      -- With regex captures (`proxy_pass http://up/x/$1`) the rest is the expanded `capTail`
+      -- (the captures are parts of the routed path), encoded the same way.
       let uri := match up.uri with
-        | some u => percentEncode u ++ percentEncodeStrict (np.uri.drop l.uri.length)
+        | some u => percentEncode u ++ percentEncodeStrict (match up.capTail with
+            | some t => expand v t
+            | none => np.uri.drop l.uri.length)
         | none => percentEncodeStrict np.uri
       .done (proxyTo up uri req.query)
     | none, none =>

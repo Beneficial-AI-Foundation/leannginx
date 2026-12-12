@@ -79,6 +79,7 @@ rather than implemented).
 | R62 | The proxy forwards conditional fields and frames an upstream status by its class |
 | R63 | `100 Continue` is sent as soon as the head is complete, before any content is read |
 | R64 | On an `ssl` port every HTTP byte goes to the TLS link as application data, then exactly one `close_notify`; what LeanTLS must do with it is stated as `TlsContract` |
+| R68 | Regex captures `$1`…`$9` in `return`, `try_files` and `proxy_pass`: a thread machine without backtracking finds a match exactly when the location's regex does, its captures are PCRE's first match (leftmost start, backtracking order: alternation left first, greedy longest, lazy shortest, unset groups empty), it holds at most a constant of the pattern of threads, and a capture is a piece of the routed path (so R7, R17, R33, R53 cover it) |
 
 Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
 CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors
@@ -211,7 +212,7 @@ To install it, copy the binary somewhere on your `PATH`, for example
 | Access | `allow`/`deny` (`address`, `CIDR`, IPv4 and IPv6, `unix:`, `all`) in `http`, `server`, `location`: first match wins, 403 (with `error_page 403`) before `auth_basic` (nginx's default `satisfy all`); an IPv4-mapped IPv6 peer is checked as IPv4 when the list has IPv4 rules, as nginx does; a network with host bits set is masked with a warning. The address is the TCP peer: behind a load balancer it is the balancer's (`set_real_ip_from`/`real_ip_header` are refused) |
 | HTTPS | `listen … ssl`, `ssl_certificate`, `ssl_certificate_key` (ECDSA P-256 or RSA, PEM), SNI picks the server's certificate, TLS 1.3 with ChaCha20-Poly1305 and X25519/P-256, `$scheme`, nginx's 400 for plain HTTP on a TLS port. `ssl_protocols`, `ssl_ciphers`, `ssl_session_*` are accepted and ignored |
 | gzip | `gzip`, `gzip_types` (`text/html` always, `*` for all), `gzip_min_length`, `gzip_comp_level`, `gzip_vary`; weak ETags for compressed responses, never for ranges |
-| Regex | literals, `.`, `[…]`, `[^…]`, POSIX classes `[[:digit:]]`, `\d \w \s \D \W \S`, groups, `(?:…)`, `\|`, `* + ? {n} {n,} {n,m}`, `^`, `$` (also before a final newline, as in PCRE); `~*` folds ASCII case; unsupported escapes are refused |
+| Regex | literals, `.`, `[…]`, `[^…]`, POSIX classes `[[:digit:]]`, `\d \w \s \D \W \S`, groups, `(?:…)`, `\|`, `* + ? {n} {n,} {n,m}` and their lazy forms, `^`, `$` (also before a final newline, as in PCRE); `~*` folds ASCII case; captures `$1`…`$9` (PCRE's first match, R68); unsupported escapes are refused |
 | Variables | `$uri`, `$document_uri`, `$request_uri`, `$args`, `$query_string`, `$is_args`, `$host`, `$server_name`, `$request_method`, `$remote_addr`, `$server_port`, `$scheme`, `$arg_NAME`, `$http_NAME`, `$cookie_NAME`, also as `${name}`, in `return` and `try_files` (and the `proxy_set_header` variables); any other variable, and any variable in other directives, is refused by `-t` (`lookup_isSome_iff`, `argsError_expanding`, `argsError_literal`) |
 | HTTP | HTTP/1.0 and 1.1, keep-alive, pipelining, `Expect: 100-continue`, `HEAD`, absolute-form targets, `405` for other standard methods on static files and `501` for unknown ones; a request line that cannot be used (HTTP/0.9's `GET /path` included) is refused as soon as it is complete |
 | Static files | MIME types, `Last-Modified` (never later than `Date`), nginx-format `ETag`, preconditions in RFC 9110 order (`If-Match`, `If-Unmodified-Since`, `If-None-Match`, `If-Modified-Since`, `If-Range`; dates in all three HTTP-date formats; `412`, `304` with the 200's `ETag` and `Vary`), single byte ranges for GET and HEAD (`206`/`416`; `If-Range` with a date only when `Last-Modified` is at least a second old, a strong validator), streaming of large files |
@@ -229,9 +230,9 @@ no limit on requests per connection). Ones whose absence changes responses (`exp
 written; access-control and header-rewriting directives that are not implemented (`satisfy`,
 `limit_except`, `if`, `rewrite`, `set_real_ip_from`, `proxy_hide_header`, `ssl_verify_client`,
 …); `user`; duplicate locations; `client_max_body_size` outside `http`; a variable it does not
-implement in `return` or `try_files` (regex captures `$1`…`$9` included), and any variable in a
+implement in `return` or `try_files` (`$0`, `${1}` and named captures included), any variable in a
 directive whose arguments are used as written (`alias`, `root`, `index`, `error_page`,
-`add_header`, `proxy_pass`, …); an absolute `index` file (`index /index.html`, an internal
+`add_header`, …), and in `proxy_pass` anything but regex captures in a regex location; an absolute `index` file (`index /index.html`, an internal
 redirect in nginx); a `listen … ssl` and a plain `listen` on the same address and port; a
 redirect whose host is not `$host`, `$server_name` or written out (an empty host, a host starting
 with `:`, `@` in it, or a variable other than `$request_uri`/`$uri` right after it); a
@@ -518,8 +519,9 @@ Where the time goes, and what was done about it:
 
 - HTTPS: no HelloRetryRequest (clients that send neither an X25519 nor a P-256 key share fail),
   no AES-GCM, no session resumption, no HTTP/2. Bulk TLS throughput is low (see above).
-- Regex captures (`$1`…`$9`, refused by `-t`), so `alias` inside a regex location is rejected;
-  named locations (`@name`, refused by `-t`, R52), nested locations, regex server names and
+- `alias` inside a regex location, named captures and captures in `proxy_set_header` (refused by
+  `-t`); `proxy_pass` with captures appends the request's query and percent-encodes the captures
+  (nginx does neither); named locations (`@name`, refused by `-t`, R52), nested locations, regex server names and
   `error_page … =code` (refused by `-t` in every configuration, R59), `rewrite`, `if`, `map`,
   `upstream` blocks, `expires`, custom `log_format`. An absolute `index` name must be the last
   of its directive (nginx only warns).

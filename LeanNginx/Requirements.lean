@@ -21,6 +21,7 @@ import LeanNginx.SpecFeat2
 import LeanNginx.SpecShellLimit
 import LeanNginx.SpecGrammar
 import LeanNginx.SpecRfc4
+import LeanNginx.SpecCapture
 /-!
 # leannginx: the requirements
 
@@ -334,6 +335,21 @@ of exactly those places). `limTrans rz cz c s` – one call applied to the limit
 last time): an `ask` at time `max now last`. `limTransRun rz cz s cs` – the state after the calls
 `cs` and the `LimEvent`s they are (with the limiter's times).
 
+*Regex captures (R68).* `compileCap ci p` – the location pattern `p` compiled a second time with
+its capture groups and the priority of every choice (alternation left first; greedy loops more
+first, lazy ones fewer first) into a `CapProg` `P`. `capMatch P w` – the capture machine's answer
+on `w`: the spans (start, end) of group 0 (the match) and groups 1, 2, … (`none`: unset), or
+`none` for no match. `pcreFirst P w` – PCRE's first match, written from PCRE's documented search:
+start positions left to right, top-level alternatives in order (a `^` one only at the start),
+then the ways the pattern matches in backtracking order (`TRe.parses`; an iteration that matched
+the empty string ends its loop, as in PCRE2), kept when the end anchor (`$`, also before a final
+newline) holds. `capState P u` – the machine's threads after reading `u`; `vmRun ts i v` – the
+machine run from threads `ts` at position `i` over `v`; `leafConts P.prog []` – the finite list of
+thread keys of `P`. `capTexts w c` – the captured texts (an unset group is empty).
+`locUsesCaps l` – `l`'s `return`, `try_files` or `proxy_pass` uses `$1` … `$9`; `capProgOf l` – the
+capture program of regex location `l`; `locCaps l uri` – the captures `$1` … `$9` of the hop
+(`Vars.caps`). `isCapName n` – `n` is one digit `1`…`9`. `x <:+: y` – `x` is a contiguous piece
+of `y`.
 *Field grammar (R70).* Written from the RFC's ABNF in `SpecGrammar.lean`: `TCharRfc c` – RFC 9110
 §5.6.2 `tchar`; `TokenRfc b` – one or more `tchar`; `FieldVCharRfc c` – `VCHAR` or `obs-text`;
 `FieldValueRfc v` – `field-vchar`, SP and HTAB, not starting or ending with SP or HTAB (RFC 9110
@@ -418,8 +434,11 @@ What these requirements do **not** cover, so that nobody reads more into them th
    list's debt, which a new key in that list starts from (nginx starts it empty); a full
    `limit_conn` list refuses, as nginx does. The shell's limiter I/O (asking, waiting the delay, giving places back on
    every exit path) is proved over the model (R67); trusted: that `Main.ioOps.limit` applies
-   `limTrans` under the mutex (one call at a time) and that `sleep` waits. Regex captures (`$1`…`$9`) are not
-   implemented and refused by `nginx -t`. Directives accepted with a `-t` warning (R54) have no effect: the
+   `limTrans` under the mutex (one call at a time) and that `sleep` waits. Regex captures (`$1`…`$9`)
+   are implemented in `return`, `try_files` and `proxy_pass` (R68); `proxy_pass` with captures
+   still appends the request's query (nginx does not) and percent-encodes the captures (nginx
+   sends them decoded), and captures elsewhere (`alias`, `proxy_set_header`, named groups, `${1}`)
+   are refused by `nginx -t`. Directives accepted with a `-t` warning (R54) have no effect: the
    built-in deadlines and LeanTLS's protocol version and cipher suites apply.
 5. **Regex.** R6 proves the matcher exact for the compiled regex (`Re`) and proves the
    translation from nginx/PCRE syntax for anchors (with PCRE's `$` before a final newline),
@@ -1167,9 +1186,9 @@ accepts a configuration, every directive in it (at main level, in `events`, `htt
 listed no-effect knob (`worker_processes`, `sendfile`, and the timeout knobs, whose built-in 60 s
 limits apply instead, …). No unknown or misplaced directive is skipped. Its arguments pass
 `argsError` (part of `Accepted`): in `return` and `try_files` only variables routing knows
-(`Spec.lookup_isSome_iff`; regex captures `$1`… and unknown names are refused), in directives used
-as written (`alias`, `root`, `index`, `error_page`, `add_header`, `proxy_pass`, …) no variable at
-all, an absolute `index` name only as the last one and only a path that normalises, and a `return` redirect only with a safe host (R33)
+(`Spec.lookup_isSome_iff`; regex captures `$1` … `$9` are known, R68, unknown names are refused), in
+directives used as written (`alias`, `root`, `index`, `error_page`, `add_header`, …) no variable at
+all (`proxy_pass` takes regex captures only, in a regex location), an absolute `index` name only as the last one and only a path that normalises, and a `return` redirect only with a safe host (R33)
 (`Spec.argsError_expanding`, `Spec.argsError_literal`). The access-control and header-rewriting directives of stock nginx that are not
 implemented (`satisfy`, `limit_except`, `if`, `rewrite`, `ssl_verify_client`, `set_real_ip_from`,
 `auth_request`, `proxy_hide_header`, …) are on no no-effect list, are refused in every
@@ -3161,6 +3180,52 @@ theorem R67_limiter_io (S : Snap) (cx : Shell.Ctx) (ch : Chan) (sc : Bytes) (sni
     fun rz cz c s => (Spec.limTrans_times rz cz c s).1,
     fun rz cz cs s => Spec.limTransRun_events rz cz cs s,
     fun seed rz cz j z hz cs k t0 t1 B hB => Spec.limTrans_window seed rz cz j z hz cs k t0 t1 B hB⟩
+
+/-! ## Regex captures -/
+
+/-- **R68. `$1` … `$9` are PCRE's captures, computed without backtracking.** In a regex location
+(`location ~ p` / `~* p`), `return`, `try_files` and `proxy_pass` may use the captures `$1` …
+`$9` of the location's pattern on the routed path, as in nginx. They are computed by a thread
+machine (`capMatch`) that reads the path once, byte by byte, and never backtracks:
+* it finds a match exactly when the location's regex matches (R6's `regexMatches`), whenever its
+  capture program compiles, which `nginx -t` guarantees for every accepted location that uses
+  captures;
+* its captures are PCRE's: those of the first match in PCRE's search order (`pcreFirst`, written
+  from PCRE's documentation: leftmost start, then backtracking order), so alternation prefers the
+  left alternative, greedy quantifiers the longest and lazy ones the shortest extent that lets the
+  rest match, a repeated group keeps its last iteration, and a group that took no part is empty;
+* it holds at most `(leafConts P.prog []).length + 1` threads after any prefix of the input: the
+  work per byte is bounded by a constant of the pattern, as for R6;
+* a capture is a contiguous piece of the routed path, and `$n` reads it from the hop's variables,
+  so the guarantees that hold for every value of the variables apply to captures: confinement of
+  `try_files` (R7), the upstream target (R17, R53: a capture template `proxy_pass http://h/u$1`
+  gives `percentEncode u` followed by the percent-encoded expansion, checked like the routed
+  path), and redirect targets (R33); a capture cannot add CR or LF to a head.
+Source: PCRE2 `pcre2pattern` (backtracking order, "Repeated subpatterns"), `pcre2api`
+(unset groups); nginx `ngx_http_regex_exec`, `location`, `return`, `try_files`, `proxy_pass`;
+CWE-1333 (no exponential backtracking). primary-spec -/
+theorem R68_regex_captures :
+    (∀ ci p re P, compileRegex ci p = .ok re → compileCap ci p = .ok P →
+      ∀ w, (capMatch P w).isSome = regexMatches re w) ∧
+    (∀ d l, elabLocation d = .ok l → locUsesCaps l = true → ∀ re, l.kind = .regex re →
+      ∃ P, capProgOf l = some P ∧ ∀ w, (capMatch P w).isSome = regexMatches re w) ∧
+    (∀ P w, capMatch P w = pcreFirst P w) ∧
+    (∀ P u, (capState P u).length ≤ (leafConts P.prog []).length + 1 ∧
+      ∀ v, capMatch P (u ++ v) = vmRun (capState P u) u.length v) ∧
+    (∀ l uri, locCaps l uri = (if locUsesCaps l then
+        match capProgOf l with
+        | some P => match pcreFirst P uri with
+          | some c => capTexts uri c
+          | none => []
+        | none => []
+      else []) ∧ ∀ x ∈ locCaps l uri, x <:+: uri) ∧
+    (∀ (v : Vars) d, isCapName [d] = true → v.lookup [d] = some (v.caps.getD (d.toNat - 48) [])) :=
+  ⟨fun ci p re P hr hP w => capMatch_isSome_iff ci p re P hr hP w,
+    fun d l h hu re hk => Spec.elabLocation_capProg d l h hu re hk,
+    Spec.capMatch_pcre,
+    fun P u => ⟨capState_length P u, fun v => capMatch_trace P u v⟩,
+    fun l uri => ⟨Spec.locCaps_pcre l uri, Spec.locCaps_infix l uri⟩,
+    Spec.lookup_cap⟩
 
 /-! ## `limit_req` zones evict -/
 

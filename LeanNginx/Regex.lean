@@ -20,8 +20,10 @@ possessive `*+`/`++` suffix is accepted but treated as greedy, so on a pattern l
 accept where PCRE would not — operator-visible, not a soundness issue for matches), anchors `^`
 at the start and `$` at the end of a top-level alternative. `$` is PCRE's: the end of the URI or
 just before a final newline (`dollarRe`), so `/admin%0A` selects `location ~ ^/admin$` as in
-nginx. `~*` is case-insensitive (ASCII). Captures are not available (`$1` in `alias`/`root` is not
-supported); back-references, look-around, unsupported escapes, `{n,m}` with `m < n`, `{,m}`,
+nginx. `~*` is case-insensitive (ASCII). Captures `$1` … `$9` are computed by `RegexCap.lean`
+(PCRE's first match, without backtracking; R68) for `return`, `try_files` and `proxy_pass`; in a
+location that uses them a possessive quantifier is refused, and `alias` in a regex location is
+not supported; back-references, look-around, unsupported escapes, `{n,m}` with `m < n`, `{,m}`,
 ranges with a class at an end (`[\w-.]`) and unknown POSIX classes are rejected with an error,
 and so is a pattern that compiles to more than `maxReSize` nodes.
 
