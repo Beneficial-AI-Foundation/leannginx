@@ -4,12 +4,16 @@ open Lake DSL System
 package leannginx where
   version := v!"0.1.0"
 
--- TLS 1.3 (client and server). Pinned commit; the server side was added for leannginx.
+-- TLS 1.3 (client and server, RFC 9846). Pinned commit; the server side was added for leannginx.
+-- LeanTLS requires Mathlib for its proof-only library LeanTLSMath; leannginx imports only LeanTLS
+-- modules, which do not import Mathlib, so Mathlib is fetched but never built here.
 require leantls from git "https://github.com/Beneficial-AI-Foundation/leantls" @
-  "4e8c4a3697157679c5924c07eca34a237cd62490"
+  "a103db5c5f8d81384c8cc1b0b5de23cc3a455be5"
 
 -- Verified DEFLATE/gzip (gzip_decompressSingle_compress: decompress ∘ compress = id).
--- Pinned commit targets Lean 4.35, hence this package's toolchain.
+-- Pinned commit declares Lean 4.35-rc2 (no lean-zip commit declares 4.36). Three of its proofs need
+-- small changes on 4.36: patches/lean-zip-2f7a63f-lean-v4.36.patch, applied to .lake/packages/lean-zip
+-- by scripts/patch-deps.sh after `lake update --keep-toolchain` or a fresh clone.
 require «lean-zip» from git "https://github.com/kim-em/lean-zip" @
   "2f7a63f38195bc667a926881b55d10c9f8a88eeb"
 
@@ -20,7 +24,7 @@ lean_lib LeanNginx where
   globs := #[.one `LeanNginx, .submodules `LeanNginx]
 
 -- SO_REUSEPORT bind for the worker processes: project-local stopgap until Std.Async has it
--- (leanprover/lean4#16687). Tied to the Lean v4.35 runtime internals; see c/reuseport.c.
+-- (leanprover/lean4#16687). Tied to the Lean v4.36 runtime internals; see c/reuseport.c.
 input_file reuseport.c where
   path := "c" / "reuseport.c"
   text := true

@@ -13,7 +13,7 @@ classes, and what the TLS link must do
 * `forwardable_conditional`: conditional fields are forwarded (RFC 9110 §13.2.1).
 * `upstreamFraming_class`: an upstream status is framed as the `x00` of its class (RFC 9110 §15).
 * `tls_records`: what a TLS connection hands to its link, as TLS records: application data, then
-  one `close_notify`, last (RFC 9112 §9.7, §9.8); `TlsContract` is what LeanTLS must do with it.
+  one `close_notify`, last (RFC 9112 §9.7, §9.8); what LeanTLS does with it is `SpecTls.lean`.
 -/
 
 namespace LeanNginx.Spec
@@ -335,30 +335,9 @@ theorem tls_records (cx : Shell.Ctx) (sc : Bytes) (sni : Option Bytes) (p : Byte
   · rw [h2, txData_append, txData_append, hL'.2]
     simp [txData]
 
-/-- **The contract leannginx needs from LeanTLS** (`LeanTLS.Server.Conn`), stated over LeanTLS's
-own record functions, with no hypothesis: `Conn.write c data` (for non-empty `data`) sends
-`(sealChunks keys seq 23 data).1` and advances the sequence number to its `.2`; this contract says
-those bytes are consecutive records, each sealed (`sealRecord`) with content type 23
-(application data) under consecutive sequence numbers, whose contents are non-empty pieces of at
-most 2^14 bytes that make up `data` in order (RFC 8446 §5.1, §5.2). `Conn.close` sends
-`sealRecord key iv seq 21 closeNotify`; this contract says that record opens, with the same key,
-IV and sequence number, to the alert `close_notify` (RFC 8446 §6.1). -/
-def TlsContract : Prop :=
-  (∀ (keys : LeanTLS.TLS13.TrafficKeys) (seq : Nat) (data : ByteArray), 0 < data.size →
-    ∃ parts : List ByteArray,
-      parts.flatMap (·.data.toList) = data.data.toList ∧
-      (∀ q ∈ parts, 0 < q.size ∧ q.size ≤ 16384) ∧
-      (LeanTLS.Server.sealChunks keys seq 23 data).2 = seq + parts.length ∧
-      (LeanTLS.Server.sealChunks keys seq 23 data).1.data.toList =
-        ((List.range parts.length).zip parts).flatMap (fun x =>
-          (LeanTLS.Record.sealRecord keys.key keys.iv (seq + x.1) 23 x.2).data.toList)) ∧
-  (∀ (key iv : ByteArray) (seq : Nat),
-    let r := LeanTLS.Record.sealRecord key iv seq 21 ⟨closeNotify.toArray⟩
-    LeanTLS.Record.openRecord key iv seq (r.extract 0 5) (r.extract 5 r.size) =
-      some (⟨closeNotify.toArray⟩, 21))
-
-/-- The `close_notify` half of the contract holds: it is LeanTLS's record round-trip
-(`openRecord_sealRecord`). -/
+/-- The `close_notify` record LeanTLS's `Conn.close` seals opens, with the same key, IV and
+sequence number, to the alert `close_notify` (LeanTLS's record round-trip `openRecord_sealRecord`).
+What `Conn.write` and `Conn.close` put on the wire is `SpecTls.lean` (`TlsContract`, R73). -/
 theorem tlsContract_close (key iv : ByteArray) (seq : Nat) :
     let r := LeanTLS.Record.sealRecord key iv seq 21 ⟨closeNotify.toArray⟩
     LeanTLS.Record.openRecord key iv seq (r.extract 0 5) (r.extract 5 r.size) =

@@ -5,18 +5,21 @@
   the same port and the kernel spreads connections over them.
 
   It reaches into private runtime internals, so it is tied to one Lean version:
-    - the layout of `lean_uv_tcp_socket_object` (v4.35: first field `uv_tcp_t* m_uv_tcp`; later
-      versions embed the handle instead, see src/runtime/uv/tcp.h);
-    - the event-loop lock `lean::event_loop_lock(&lean::global_ev)` and
-      `lean::lean_socket_address_to_sockaddr_storage` (C++ symbols, reached by their mangled names);
+    - the layout of `lean_uv_tcp_socket_object` (v4.36: first field `uv_tcp_t m_uv_tcp`, the
+      libuv handle itself, embedded; v4.35 had a pointer `uv_tcp_t* m_uv_tcp` there; see
+      src/runtime/uv/tcp.h of each version);
+    - the event-loop lock: v4.36 `lean::event_loop::lock()`/`unlock()` on `lean::global_ev`
+      (src/runtime/uv/event_loop.h; v4.35 had free functions `lean::event_loop_lock(event_loop_t*)`)
+      and `lean::lean_socket_address_to_sockaddr_storage` (C++ symbols, reached by their mangled
+      names; a member function takes `this` as its first argument, as the free functions did);
     - libuv's `uv_tcp_open`/`uv_tcp_bind` (linked into every Lean program; no uv.h in the toolchain).
   The #error below stops the build on any other Lean version: re-check those, then bump it.
 */
 #include <lean/lean.h>
 #include <lean/version.h>
 
-#if !(LEAN_VERSION_MAJOR == 4 && LEAN_VERSION_MINOR == 35)
-#error "c/reuseport.c is written against the Lean v4.35 runtime internals; re-check them before using another version"
+#if !(LEAN_VERSION_MAJOR == 4 && LEAN_VERSION_MINOR == 36)
+#error "c/reuseport.c is written against the Lean v4.36 runtime internals; re-check them before using another version"
 #endif
 
 #define LNGINX_STR2(x) #x
@@ -24,8 +27,8 @@
 #define LNGINX_CXX(sym) __asm__(LNGINX_STR(__USER_LABEL_PREFIX__) sym)
 
 extern char lnginx_global_ev LNGINX_CXX("_ZN4lean9global_evE");
-void lnginx_event_loop_lock(void *) LNGINX_CXX("_ZN4lean15event_loop_lockEPNS_12event_loop_tE");
-void lnginx_event_loop_unlock(void *) LNGINX_CXX("_ZN4lean17event_loop_unlockEPNS_12event_loop_tE");
+void lnginx_event_loop_lock(void *) LNGINX_CXX("_ZN4lean10event_loop4lockEv");
+void lnginx_event_loop_unlock(void *) LNGINX_CXX("_ZN4lean10event_loop6unlockEv");
 void lnginx_to_sockaddr(lean_object *, void *)
   LNGINX_CXX("_ZN4lean39lean_socket_address_to_sockaddr_storageEP11lean_objectP16sockaddr_storage");
 
@@ -37,8 +40,9 @@ int uv_tcp_bind(void * handle, const void * addr, unsigned int flags);
    (-nostdinc), so the few libc declarations needed are spelled out here */
 typedef struct { _Alignas(8) unsigned char bytes[128]; } lnginx_sockaddr_storage;
 
-/* v4.35 `lean_uv_tcp_socket_object` starts with `uv_tcp_t* m_uv_tcp` */
-typedef struct { void * m_uv_tcp; } lnginx_tcp_socket_prefix;
+/* v4.36 `lean_uv_tcp_socket_object` starts with the libuv handle `uv_tcp_t m_uv_tcp` itself, so
+   the handle's address is the object's address */
+#define LNGINX_UV_TCP(sock) ((void *)lean_get_external_data(sock))
 
 #ifdef __linux__
 /* The bundled libuv is 1.48 on Linux (UV_TCP_REUSEPORT arrived in 1.49), so the socket is made
@@ -63,7 +67,7 @@ int * __errno_location(void);
    the handle is left for the runtime to free. It touches no Lean object other than reading its
    two arguments, and holds the event-loop lock while it calls libuv. */
 LEAN_EXPORT lean_obj_res lnginx_tcp_bind_reuseport(b_lean_obj_arg server, b_lean_obj_arg addr) {
-    lnginx_tcp_socket_prefix * s = (lnginx_tcp_socket_prefix *)lean_get_external_data(server);
+    void * h = LNGINX_UV_TCP(server);
     lnginx_sockaddr_storage sa;
     lnginx_to_sockaddr(addr, &sa);
     unsigned short family = *(unsigned short *)sa.bytes; /* sa_family_t, first field on Linux */
@@ -75,8 +79,8 @@ LEAN_EXPORT lean_obj_res lnginx_tcp_bind_reuseport(b_lean_obj_arg server, b_lean
         return lean_io_result_mk_error(lean_decode_uv_error(-e, NULL));
     }
     lnginx_event_loop_lock(&lnginx_global_ev);
-    int r = uv_tcp_open(s->m_uv_tcp, fd);
-    if (r == 0) r = uv_tcp_bind(s->m_uv_tcp, &sa, 0);
+    int r = uv_tcp_open(h, fd);
+    if (r == 0) r = uv_tcp_bind(h, &sa, 0);
     lnginx_event_loop_unlock(&lnginx_global_ev);
     if (r < 0) return lean_io_result_mk_error(lean_decode_uv_error(r, NULL));
     return lean_io_result_mk_ok(lean_box(0));
@@ -119,10 +123,10 @@ typedef struct { int l_onoff; int l_linger; } lnginx_linger;
    that, once), touches no Lean object other than reading its argument, and holds the event-loop
    lock while it calls libuv. */
 LEAN_EXPORT lean_obj_res lnginx_tcp_abort(b_lean_obj_arg sock) {
-    lnginx_tcp_socket_prefix * s = (lnginx_tcp_socket_prefix *)lean_get_external_data(sock);
+    void * h = LNGINX_UV_TCP(sock);
     lnginx_event_loop_lock(&lnginx_global_ev);
     int fd = -1;
-    if (uv_fileno(s->m_uv_tcp, &fd) == 0 && fd >= 0) {
+    if (uv_fileno(h, &fd) == 0 && fd >= 0) {
         lnginx_linger l = { 1, 0 };
         setsockopt(fd, LNGINX_SOL_SOCKET_, LNGINX_SO_LINGER, &l, sizeof l);
         shutdown(fd, 2 /* SHUT_RDWR */);
