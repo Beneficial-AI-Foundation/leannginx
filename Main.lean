@@ -3,6 +3,7 @@ import LeanNginx.Proxy
 import LeanNginx.ProxyManners
 import LeanNginx.Serve
 import LeanNginx.Shell
+import LeanNginx.TlsLink
 import LeanTLS.Server
 import Zip.Native.Gzip
 import Std.Async
@@ -295,15 +296,11 @@ def tcpLink (w : Watch) : Shell.Link Async where
   scheme := b!"http"
   limit n := w.limit.set n
 
-/-- A TLS connection: application data goes through LeanTLS's `Conn.write`/`read`, and closing
-sends `close_notify` (`Conn.close`) before the socket is shut down. -/
-def tlsLink (t : LeanTLS.Server.Conn) (w : Watch) : Shell.Link Async where
-  recv := t.read
-  send := t.write
-  close := do t.close; try w.sock.shutdown catch _ => pure ()
-  scheme := b!"https"
-  sni := t.serverName.map ofStr
-  limit n := w.limit.set n
+/-- A TLS connection (`tlsLinkOf`, `LeanNginx/TlsLink.lean`): application data goes through
+LeanTLS's `Conn.write`/`read`, and closing sends `close_notify` (`Conn.close`) before the socket is
+shut down (R73). -/
+def tlsLink (t : LeanTLS.Server.Conn) (w : Watch) : Shell.Link Async :=
+  tlsLinkOf t (try w.sock.shutdown catch _ => pure ()) (fun n => w.limit.set n)
 
 /-! ## Files -/
 
