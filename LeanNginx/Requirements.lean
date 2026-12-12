@@ -1730,8 +1730,9 @@ configuration, request and set of entries, when the request is forwarded: (a) a 
 empty value is absent from the upstream request, whatever the client sent
 (`proxy_set_header Authorization "";` guarantees the client's credentials never reach the
 upstream); (b) a field set to a non-empty value appears exactly once, with the expanded value,
-replacing the client's; `Host` appears exactly once, the set value if it expands to something,
-else the configured upstream's; (c) no field the proxy owns can be set (`proxySetRefused`:
+replacing the client's; `Host` appears exactly once, the set value if it expands to a valid
+authority (`hostOk`: reg-name or `[IPv6]`, optional port, RFC 9112 §3.2; the rule applied to
+clients' `Host`), else the configured upstream's; (c) no field the proxy owns can be set (`proxySetRefused`:
 `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `Keep-Alive`, `TE`, `Trailer`,
 `Proxy-Connection`, `Expect`, `Via`, `Max-Forwards`; `nginx -t` refuses them too), so R31's
 promises still hold: exactly one `Content-Length` as the body requires, no hop-by-hop field but
@@ -1752,7 +1753,7 @@ theorem R36_proxy_set_header :
       proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs →
       fs.filter (fun f => wireName f.1 == b!"host") =
         [(b!"Host", match setValue look sets b!"host" with
-          | some v => if v.isEmpty then host else v
+          | some v => if hostOk v then v else host
           | none => host)] ∧
       fs.filter (fun f => wireName f.1 == b!"content-length") =
         (if bodyLen > 0 || needsLength method then [(b!"Content-Length", decDigits bodyLen)] else []) ∧

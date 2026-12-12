@@ -87,6 +87,7 @@ http {
       proxy_set_header Host \$host;
       proxy_set_header X-Fwd \$proxy_add_x_forwarded_for;
     }
+    location /badhost/ { proxy_pass http://127.0.0.1:$UP/; proxy_set_header Host "*.wild.test"; }
     location /loop/ { proxy_pass http://127.0.0.1:$LOOPPORT; }
     error_page 404 /404.html;
   }
@@ -343,6 +344,8 @@ check "set Host \$host"        "host: myhost.test" "$(echo "$H" | grep '^host:')
 check "proxy_add_x_forwarded_for" "x-fwd: 1.2.3.4, 127.0.0.1" "$(echo "$H" | grep '^x-fwd:')"
 check "set list replaces outer" "0 1" "$(echo "$H" | grep -c '^x-srv:') $(curl -s $B/up2/echo-headers | grep -c '^x-srv: srv$')"
 check "default Host upstream"  "host: 127.0.0.1:$UP" "$(curl -s $B/up2/echo-headers | grep '^host:')"
+check "set Host not an authority: upstream's own (R75)" "host: 127.0.0.1:$UP" "$(curl -s $B/badhost/echo-headers | grep '^host:')"
+check "proxied target over 8192 bytes after encoding is 414, below forwarded (R74)" "414 fwd" "$(code "$B/api/$(printf '!%.0s' $(seq 1 3000))") $(c=$(code "$B/api/$(printf '!%.0s' $(seq 1 2000))"); [ "$c" != 414 ] && [ "$c" != 000 ] && echo fwd)"
 check "reject set framing/conn/Via" "1 1 1" "$(rejconf 'location /a { proxy_set_header Content-Length 1; }') $(rejconf 'proxy_set_header Connection keep-alive;') $(rejconf 'proxy_set_header Via x;')"
 check "reject set unknown var" 1 "$(rejconf 'proxy_set_header X-A \$nope;')"
 check "OPTIONS Max-Forwards 0" "200 0" "$(curl -s -X OPTIONS -H 'Max-Forwards: 0' -w '%{http_code} ' -o "$TMP/o" $B/up2/echo-headers; wc -c < "$TMP/o" | tr -d ' ')"

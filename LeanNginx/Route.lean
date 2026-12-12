@@ -541,28 +541,54 @@ def proxyPathOk (p : Bytes) : Bool :=
 the URI part followed by the rest of the routed path after the location's prefix; joining them can
 make a dot segment that was not in the routed path (`location /public` and `/public../admin`
 give `/public/../admin`, nginx forwards it as is). Such a path is refused with 400, so the upstream
-never gets a path that climbs out of the URI part (`route_proxy_uri_confined`). -/
+never gets a path that climbs out of the URI part (`route_proxy_uri_confined`).
+
+The target forwarded is at most `maxTarget` bytes, the longest target the server itself reads
+(RFC 9110 §2.3: a recipient must read the lengths it generates). Strict percent-encoding can make
+the routed path up to three times longer than the client's target; a longer target is refused
+with 414 instead of being sent (nginx forwards it). -/
 def proxyTo (up : Upstream) (p : Bytes) (q : Option Bytes) : Action :=
-  if up.uri.isNone || proxyPathOk p then .proxy up (withQuery p q) else .error 400
+  if up.uri.isNone || proxyPathOk p then
+    if (withQuery p q).length ≤ maxTarget then .proxy up (withQuery p q) else .error 414
+  else .error 400
 
 theorem proxyTo_eq (up : Upstream) (p : Bytes) (q : Option Bytes) (a : Action) :
     proxyTo up p q = a ↔
-      ((up.uri.isNone || proxyPathOk p) = true ∧ a = .proxy up (withQuery p q)) ∨
+      ((up.uri.isNone || proxyPathOk p) = true ∧ (withQuery p q).length ≤ maxTarget ∧
+        a = .proxy up (withQuery p q)) ∨
+      ((up.uri.isNone || proxyPathOk p) = true ∧ maxTarget < (withQuery p q).length ∧ a = .error 414) ∨
       ((up.uri.isNone || proxyPathOk p) = false ∧ a = .error 400) := by
   unfold proxyTo
   by_cases h : (up.uri.isNone || proxyPathOk p) = true
-  · rw [if_pos h]
+  · by_cases hl : (withQuery p q).length ≤ maxTarget
+    · simp only [h, hl, ↓reduceIte, true_and, Bool.true_eq_false, false_and, or_false]
+      constructor
+      · intro e; exact Or.inl e.symm
+      · rintro (e | ⟨h', _⟩)
+        · exact e.symm
+        · omega
+    · simp only [h, hl, ↓reduceIte, true_and, Bool.true_eq_false, false_and, or_false, false_or]
+      constructor
+      · intro e; exact ⟨by omega, e.symm⟩
+      · rintro ⟨_, e⟩; exact e.symm
+  · have h' : (up.uri.isNone || proxyPathOk p) = false := Bool.eq_false_iff.mpr h
+    simp only [h', Bool.false_eq_true, ↓reduceIte, false_and, false_or, true_and]
     constructor
-    · intro e; exact Or.inl ⟨h, e.symm⟩
-    · rintro (⟨_, e⟩ | ⟨h', _⟩)
-      · exact e.symm
-      · simp [h] at h'
-  · rw [if_neg h]
-    constructor
-    · intro e; exact Or.inr ⟨Bool.eq_false_iff.mpr h, e.symm⟩
-    · rintro (⟨h', _⟩ | ⟨_, e⟩)
-      · exact absurd h' h
-      · exact e.symm
+    · intro e; exact e.symm
+    · intro e; exact e.symm
+
+/-- A forward made by `proxyTo` is to `up`, with the target `withQuery p q`, which is at most
+`maxTarget` bytes, and only when the path passed `proxyPathOk` (or there is no URI part). -/
+theorem proxyTo_proxy {up up' : Upstream} {p t : Bytes} {q : Option Bytes}
+    (h : proxyTo up p q = .proxy up' t) :
+    up = up' ∧ withQuery p q = t ∧ (up.uri.isNone || proxyPathOk p) = true ∧
+      (withQuery p q).length ≤ maxTarget := by
+  rcases (proxyTo_eq up p q _).mp h with ⟨h1, h2, h3⟩ | ⟨_, _, h3⟩ | ⟨_, h3⟩
+  · simp only [Action.proxy.injEq] at h3
+    obtain ⟨rfl, rfl⟩ := h3
+    exact ⟨rfl, rfl, h1, h2⟩
+  · cases h3
+  · cases h3
 
 /-- The regex captures of location `l` for the routed path `uri`, by group number: computed only
 when the location uses them (`locUsesCaps`), by the capture machine `capMatch`, which returns

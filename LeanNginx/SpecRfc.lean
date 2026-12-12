@@ -1201,10 +1201,8 @@ theorem route_proxy_origin (h : HttpConf) (sv : Server) (req : Request) (v : Var
       · simp [Step.run] at hr
       · split at hr
         · simp [Step.run] at hr
-        · simp only [Step.run, proxyTo_eq] at hr
-          replace hr := (hr.resolve_right (fun h => by cases h.2)).2
-          simp only [Action.proxy.injEq] at hr
-          obtain ⟨rfl, rfl⟩ := hr
+        · simp only [Step.run] at hr
+          obtain ⟨rfl, rfl, -, -⟩ := proxyTo_proxy hr
           apply withQuery_head
           split
           · rename_i u hu'

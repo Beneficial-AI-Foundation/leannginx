@@ -409,7 +409,8 @@ theorem route_ends (P : Action → Prop) (h : HttpConf) (sv : Server) (req : Req
         · exact herr 400 (by decide) (by decide)
         · show P _
           unfold proxyTo
-          (repeat' split) <;> first | exact hproxy _ _ | exact herr 400 (by decide) (by decide)
+          (repeat' split) <;> first | exact hproxy _ _ | exact herr 400 (by decide) (by decide) |
+            exact herr 414 (by decide) (by decide)
     · rename_i hl _
       split
       · show P _

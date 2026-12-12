@@ -1569,10 +1569,8 @@ theorem route_proxy_target (h : HttpConf) (sv : Server) (req : Request) (v : Var
       split at hr
       · simp [Step.run] at hr
       · rename_i hamb
-        simp only [Step.run, proxyTo_eq] at hr
-        replace hr := (hr.resolve_right (fun h => by cases h.2)).2
-        simp only [Action.proxy.injEq] at hr
-        obtain ⟨rfl, rfl⟩ := hr
+        simp only [Step.run] at hr
+        obtain ⟨rfl, rfl, -, -⟩ := proxyTo_proxy hr
         refine ⟨percentEncodeStrict np.uri, by simp [hu], Proofs.percentDecode_percentEncodeStrict _,
           Proofs.percentEncodeStrict_bytes _, ?_⟩
         intro s hs
@@ -1636,10 +1634,8 @@ theorem route_proxy_target_clean (h : HttpConf) (sv : Server) (req : Request) (v
       · simp [Step.run] at hr
       split at hr
       · simp [Step.run] at hr
-      · simp only [Step.run, proxyTo_eq] at hr
-        replace hr := (hr.resolve_right (fun h => by cases h.2)).2
-        simp only [Action.proxy.injEq] at hr
-        obtain ⟨rfl, rfl⟩ := hr
+      · simp only [Step.run] at hr
+        obtain ⟨rfl, rfl, -, -⟩ := proxyTo_proxy hr
         apply hpath
         split
         · intro c hc

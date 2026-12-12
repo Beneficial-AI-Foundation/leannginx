@@ -266,21 +266,18 @@ theorem route_proxy_uri_confined (h : HttpConf) (sv : Server) (req : Request) (v
       · simp [Step.run] at hr
       split at hr
       · simp [Step.run] at hr
-      · simp only [Step.run, proxyTo_eq] at hr
-        rcases hr with ⟨hc, hr⟩ | ⟨_, hr⟩
-        · simp only [Action.proxy.injEq] at hr
-          obtain ⟨rfl, rfl⟩ := hr
-          simp only [hu, Option.isNone_some, Bool.false_or] at hc ⊢
-          refine ⟨_, _, rfl, rfl, ?_⟩
-          unfold proxyPathOk at hc
-          simp only [Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hc
-          obtain ⟨h1, h2⟩ := hc
-          refine ⟨h1, ?_⟩
-          split at h2
-          · rename_i d hd
-            exact ⟨d, hd, by simpa using h2⟩
-          · cases h2
-        · cases hr
+      · simp only [Step.run] at hr
+        obtain ⟨rfl, rfl, hc, -⟩ := proxyTo_proxy hr
+        simp only [hu, Option.isNone_some, Bool.false_or] at hc ⊢
+        refine ⟨_, _, rfl, rfl, ?_⟩
+        unfold proxyPathOk at hc
+        simp only [Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hc
+        obtain ⟨h1, h2⟩ := hc
+        refine ⟨h1, ?_⟩
+        split at h2
+        · rename_i d hd
+          exact ⟨d, hd, by simpa using h2⟩
+        · cases h2
     · split at hr
       · simp [Step.run] at hr
       · split at hr
