@@ -181,6 +181,10 @@ check "https P-256 share"  0 "$(echo | openssl s_client -connect 127.0.0.1:$TLSP
 check "https rejects 1.2"  1 "$(echo | openssl s_client -connect 127.0.0.1:$TLSPORT -tls1_2 2>&1 | grep -c 'alert protocol version')"
 check "https binary"       ok "$(curl -s --cacert "$TMP/ec.crt" $T/files/random.bin | cmp -s - html/files/random.bin && echo ok)"
 check "https keep-alive"   "1 0" "$(curl -s --cacert "$TMP/ec.crt" -o /dev/null -o /dev/null -w '%{num_connects} ' $T/ $T/files/data.json | sed 's/ $//')"
+# The client asks for a KeyUpdate (s_client's "K": update_requested) between two requests on one
+# connection: LeanTLS answers with its own KeyUpdate (RFC 9846 4.7.3) and both answers arrive (R73).
+KU=$( (printf 'GET /scheme HTTP/1.1\r\nHost: localhost\r\n\r\n'; sleep 0.5; echo K; sleep 0.5; printf 'GET /scheme HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'; sleep 1) | openssl s_client -connect 127.0.0.1:$TLSPORT -servername localhost -msg 2>&1)
+check "https KeyUpdate answered, both answers" "2 1" "$(echo "$KU" | grep -c '^HTTP/1.1 200') $(echo "$KU" | grep -c '^<<< .*KeyUpdate' | awk '{print ($1>0)}')"
 check "plain HTTP on TLS"  400 "$(code http://127.0.0.1:$TLSPORT/)"
 check "gzip encoding"      gzip "$(curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' $B/gz/page.html | tr -d '\r' | awk -F': ' 'tolower($1)=="content-encoding"{print $2}')"
 check "gzip roundtrip"     ok "$(curl -s --compressed $B/gz/page.html | cmp -s - "$TMP/page.html" && echo ok)"

@@ -7,8 +7,8 @@ normalisation, location matching (including regex locations), and the mapping fr
 
 It is built on two other verified Lean libraries:
 
-- [LeanTLS](https://github.com/Beneficial-AI-Foundation/leantls) for HTTPS (TLS 1.3; its server
-  side was written for leannginx),
+- [LeanTLS](https://github.com/Beneficial-AI-Foundation/leantls) for HTTPS (TLS 1.3 as RFC 9846
+  specifies it, with automatic KeyUpdate; its server side was written for leannginx),
 - [lean-zip](https://github.com/kim-em/lean-zip) for gzip (a DEFLATE implementation whose
   `decompress (compress x) = x` is a theorem).
 
@@ -23,8 +23,8 @@ That excludes path traversal, including nginx's well-known `alias` off-by-slash 
 
 ## The contract
 
-[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 70
-requirements (R1–R64 and R67–R72; R40 is four theorems R40a–R40d and R42 four theorems R42a–R42d, 76 in
+[`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean) is the part to read: 73
+requirements (R1–R64 and R67–R75; R40 is four theorems R40a–R40d and R42 four theorems R42a–R42d, 79 in
 all)
 in a few pages. Each is a plain sentence with its source (RFC section, nginx
 documentation, CWE), followed by the exact Lean statement, written out in full and proved by
@@ -78,13 +78,16 @@ rather than implemented).
 | R61 | Fields the server does not act on change nothing (non-interference): `Upgrade`, a request's `Content-Range`, `If-Range` on answers without range support |
 | R62 | The proxy forwards conditional fields and frames an upstream status by its class |
 | R63 | `100 Continue` is sent as soon as the head is complete, before any content is read |
-| R64 | On an `ssl` port every HTTP byte goes to the TLS link as application data, then exactly one `close_notify`; what LeanTLS must do with it is stated as `TlsContract` |
+| R64 | On an `ssl` port every HTTP byte goes to the TLS link as application data, then exactly one `close_notify` |
 | R67 | The shell's limiter I/O (proved over the model of its effects): it asks the limiter with the clock `max now last`, waits the delay it is told, and gives every place back, also on an exception |
 | R68 | Regex captures `$1`…`$9` in `return`, `try_files` and `proxy_pass`: a thread machine without backtracking finds a match exactly when the location's regex does, its captures are PCRE's first match (leftmost start, backtracking order: alternation left first, greedy longest, lazy shortest, unset groups empty), it holds at most a constant of the pattern of threads, and a capture is a piece of the routed path (so R7, R17, R33, R53 cover it) |
 | R69 | A full `limit_req` list evicts its least recently written state into the list's debt instead of refusing a new client; every other client's window bound (R55) still holds |
 | R70 | Every field line of every response head and every upstream request head is an RFC 9110/9112 `field-line` (grammar written from the ABNF), for every name and value, and the server's own parser reads it back |
 | R71 | A file changed in the current second gets a weak `ETag`; a 206 carries the 200's `Vary`; CONNECT, OPTIONS and TRACE ignore conditional fields; routing, limits and access read no field but `Authorization`; `add_header` cannot add connection-specific fields |
-| R72 | `auth_basic` (which sends the challenge) is the only source of the server's own 401s: `-t` refuses `return 401` and `limit_*_status 401`, `try_files =401` answers 500 |
+| R72 | Every 401 the server answers carries `WWW-Authenticate: Basic realm=…`, over all internal redirects and `error_page`s: `auth_basic` (which sends the challenge) is the only source of the server's own 401s; `-t` refuses `return 401` and `limit_*_status 401`, `try_files =401` answers 500 |
+| R73 | Over LeanTLS's model (the interpreter the server runs), the wire of an `ssl` connection is records whose application data is exactly the HTTP bytes it sent, also across LeanTLS's automatic KeyUpdate (RFC 9846 §5.5), the only other records being KeyUpdates, ending with `close_notify`; the TLS link's send and close are exactly LeanTLS's `Conn.write` and `Conn.close`, the socket shut down only after it |
+| R74 | Every request target sent upstream is at most 8192 bytes, the longest the server reads itself (RFC 9110 §2.3); a longer one after strict re-encoding is 414 |
+| R75 | The upstream `Host` is the configured upstream's or a valid authority: a `proxy_set_header Host` value that is not one falls back to the configured host (RFC 9112 §3.2) |
 
 Writing the contract down found five real bugs, fixed with their specs on 29 November 2026: a
 CR/LF injection into proxied request lines through a `try_files` fallback query, regex anchors
@@ -149,8 +152,9 @@ layer (R42a–R42d). It found and fixed:
 ## Quick start
 
 ```sh
-# needs elan (https://github.com/leanprover/elan); Lean 4.35.0 is pinned and installed on first build
+# needs elan (https://github.com/leanprover/elan); Lean 4.36.0 is pinned and installed on first build
 git clone https://github.com/Beneficial-AI-Foundation/leannginx && cd leannginx
+lake update --keep-toolchain && scripts/patch-deps.sh   # fetch dependencies; patch lean-zip for 4.36
 lake build                 # checks every proof and spec, no binary (first time ≈5 min: lean-zip's proofs)
 lake build lnginx          # builds the server: .lake/build/bin/lnginx
 .lake/build/bin/lnginx     # serves ./html on http://127.0.0.1:8080/ using ./conf/nginx.conf
@@ -280,16 +284,20 @@ lean-zip, `io_ffi.c` in its `zipCommon` package) that the gzip path runs. Each p
 pure-Lean reference, and lean-zip's proofs are about those references; lean-zip itself calls the C
 trusted (and conformance-tested) to refine them, so it is part of what you trust here.
 
-The Lean version is 4.35.0 because that is what lean-zip's pinned commit builds with. When you
-update dependencies, use `lake update --keep-toolchain`, or Lake will move to LeanTLS's newer
-toolchain, which lean-zip does not build with yet.
+The Lean version is 4.36.0, LeanTLS's. lean-zip's pinned commit (2f7a63f) declares 4.35 and three
+of its proofs need small changes on 4.36 (Lean 4.36's `simp` folds `1 <<< k` literals);
+`patches/lean-zip-2f7a63f-lean-v4.36.patch` holds them and `scripts/patch-deps.sh` applies it to
+`.lake/packages/lean-zip` (run it after `lake update` or a fresh clone; it does nothing when the
+patch is already applied). When lean-zip has a 4.36 commit, pin it and drop both. LeanTLS brings
+Mathlib as a dependency of its proof-only library; leannginx never imports it, so it is fetched
+but not built.
 
 ## What's proved
 
-In `LeanNginx/Spec.lean` and the twenty-six other `LeanNginx/Spec*.lean` files: 1091 theorems, restated
-as the 70 requirements (76 theorems) of [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean);
-all 1167 are pinned by the axiom audit. Of the 183 RFC 9110/9112 MUSTs that apply to leannginx,
-171 are proved, 8 are implemented but not proved, and 4 are not implemented ([docs/rfc-coverage.md](docs/rfc-coverage.md)).
+In `LeanNginx/Spec.lean` and the twenty-nine other `LeanNginx/Spec*.lean` files: 1163 theorems, restated
+as the 73 requirements (79 theorems) of [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean);
+all 1242 are pinned by the axiom audit. Of the 183 RFC 9110/9112 MUSTs that apply to leannginx,
+177 are proved, 2 are implemented but not proved, and 4 are not implemented ([docs/rfc-coverage.md](docs/rfc-coverage.md)).
 They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`),
 except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compiled checker that
 `bv_decide` uses. Below is the original overview; the requirements file has the full list, and
@@ -428,11 +436,12 @@ requests and bodies, answering, files, the proxy and the relay) is generic over 
 R43–R45 prove what it does over a model of them. Still trusted, as the smallest named primitives:
 that `Main`'s effects behave as the model's (`recv` returns the next bytes, a timeout, the
 peer's close or an error; `send` writes the bytes or fails; `close` closes, on TLS after LeanTLS's
-`close_notify` (LeanTLS's side stated as `TlsContract`; the records a connection asks for are R64); `stat`/`statPath`, `openFile`/`read`, `readWhole`, `gzipFile` (lean-zip),
+`close_notify` (the records a connection asks for are R64; what LeanTLS puts on the wire for them
+is proved over LeanTLS's model, R73); `stat`/`statPath`, `openFile`/`read`, `readWhole`, `gzipFile` (lean-zip),
 `listDir` answer from the file system; `monoMs`/`nowSecs` are clocks; `connect` resolves and
 connects); socket I/O (`Std.Async`, libuv, `c/reuseport.c`: `lnginx_tcp_bind_reuseport` and
-`lnginx_tcp_abort`, contracts in the file); the sweeper that enforces the deadlines; LeanTLS
-(that `Conn.write` sends application-data records); lean-zip's C (577 lines); and the decisions
+`lnginx_tcp_abort`, contracts in the file); the sweeper that enforces the deadlines; LeanTLS's
+socket effects (that they deliver the bytes its model says, LeanTLS's own trusted base); lean-zip's C (577 lines); and the decisions
 the shell still makes itself: the `-p` prefix string (`absolutize` itself is proved, R46), the exact-name check on
 case-insensitive file systems (`statPath`, `exactNames`, `caselessDir`, a heuristic), the
 listeners built per address and port (`uniq`, which merges `ssl`), loading the TLS identities and

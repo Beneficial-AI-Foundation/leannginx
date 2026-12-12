@@ -22,6 +22,9 @@ import LeanNginx.SpecShellLimit
 import LeanNginx.SpecGrammar
 import LeanNginx.SpecRfc4
 import LeanNginx.SpecCapture
+import LeanNginx.SpecTls
+import LeanNginx.SpecChallenge
+import LeanNginx.SpecRfc5
 /-!
 # leannginx: the requirements
 
@@ -42,7 +45,8 @@ How to read a requirement:
   `SpecCore.lean`, `SpecServe.lean`, `SpecAuthRegex.lean`, `SpecAccess.lean`, `SpecProxy2.lean`,
   `SpecRfc.lean`, `SpecChunked.lean`, `SpecCond.lean`, `SpecReqLine.lean`, `SpecConn.lean`,
   `SpecVhost.lean`, `SpecRouting.lean`, `SpecShell.lean`, `SpecShellProxy.lean`,
-  `SpecShellConn.lean`, `SpecConfigText.lean`, `SpecAccessExact.lean`, `SpecRfc2.lean`, all in
+  `SpecShellConn.lean`, `SpecConfigText.lean`, `SpecAccessExact.lean`, `SpecRfc2.lean`, and the
+  later `Spec*.lean` files (`SpecTls.lean`, `SpecChallenge.lean`, `SpecRfc5.lean`, …), all in
   namespace `LeanNginx.Spec`, with
   their conformance vectors). If a definition changes so that a requirement no longer holds, the
   build fails here.
@@ -360,7 +364,27 @@ parser of one field line (lower-cased name, trimmed value).
 
 *Status sources (R72).* `parseReturn args` – a `return`'s code and text or URL; `tryFilesCode c`
 – the status of `try_files … =c`; `limitStatusArg d` – the code of `limit_req_status` or
-`limit_conn_status`.
+`limit_conn_status`. `RetFree sv` – no `return` of server `sv` or of its locations is 401.
+`f.Challenged` – if the final answer `f` has status 401 (an in-memory answer, a listing, or an
+`error_page` file answering a 401) its fields include `WWW-Authenticate: Basic realm="…"`
+(`HasChallenge`). `g.req`, `g.conn` – the limiter's decisions for the request (`Gate`:
+`pending`, `passed`, `refused code`).
+
+*TLS (R73), over LeanTLS's model (`LeanTLS.Model`, RFC 9846).* A LeanTLS `World` holds the bytes
+sent (`out`, a list of writes; `flat` joins them) and the connection state `st`: `failed`, the
+sending direction `wr` (`dirAt sec kl n`: the traffic keys of secret `sec` with AEAD key length
+`kl`, at sequence number `n`) and `kuSent`, the KeyUpdates sent. `LeanTLS.Model.run p w` runs the
+engine program `p` (`writeOp`, `readOp`, `closeOp`: `Conn.write`, `Conn.read`, `Conn.close`) in
+`w`; it is the interpreter the shell uses with pure effects (LeanTLS's `run_eq_interp`).
+`keyRecordLimit` (2^24 records per key) and `maxKeyUpdates` (2^48 − 4) are LeanTLS's limits.
+`WRec` – a protected record: secret `sec`, sequence number `seq`, content type `ty`, content `c`;
+`r.bytes kl` – its bytes on the wire (`sealRecord` under the secret's traffic keys);
+`wireOf kl rs` – the bytes of records `rs`, in order; `appData rs` – the contents of the records
+of type 23, concatenated; `IsKU r` – `r` is a KeyUpdate message (type 22, `update_not_requested`).
+`linkProg wait k es` – what the TLS link (`tlsLinkOf`, the shell's link on `ssl` ports) does for
+a connection's events `es`: `writeOp b` for a send of `b` on the TLS channel, `readOp` (with the
+`k`-th read's wait `wait k`) for a read, `closeOp` for its close; other channels' events do not
+touch it. `LeanTLS.alertBody 0` – the close_notify alert.
 
 *Dates (R47).* `ImfFixdate b` – RFC 9110 §5.6.7's IMF-fixdate grammar, written out from the RFC.
 
@@ -372,9 +396,11 @@ What these requirements do **not** cover, so that nobody reads more into them th
    proxy and the relay are `Shell.lean`, generic over the effects, and R43–R45 prove what that
    code does over a model of the effects. What is trusted is that `Main`'s effects (`ioOps`, the
    plain and TLS links) behave as the model's: `recv` returns the next bytes, a timeout, the
-   peer's close or an error; `send` writes the bytes or fails; `close` closes (on TLS after
-   LeanTLS's `close_notify`; LeanTLS seals every `send` as application-data records: stated as
-   `Spec.TlsContract`, while what the connection asks of its TLS link is proved, R64); `stat`
+   peer's close or an error; `send` writes the bytes or fails; `close` closes (on TLS, what
+   LeanTLS's `Conn.write`, `Conn.read` and `Conn.close` put on the wire is proved over LeanTLS's
+   own model, R73; trusted there: that LeanTLS's socket effects, `transportEffects`, deliver the
+   bytes in order and keep the connection state, which is its `Spec/IOModel.lean`'s own trusted
+   base); `stat`
    (`statPath`), `openFile`/`read`, `readWhole`, `gzipFile`, `listDir` answer from the file
    system; `monoMs`/`nowSecs` are clocks; `connect` resolves and connects; and the sweeper turns
    overdue reads and writes into timeouts and failures. The rest of this item lists what the
@@ -389,7 +415,7 @@ What these requirements do **not** cover, so that nobody reads more into them th
    multipart answer `sendMultipart` are `Shell.lean` and proved over the model, R43–R45); enforcing
    the deadlines (the sweeper cancels overdue reads and aborts overdue writes once a second; proxy
    connect timeout); the file handle's reads (a range is reached by reading and discarding,
-   since Lean 4.35 has no seek; R44 proves the bytes over the model's file), the boundary counter's
+   since Lean's file handles have no seek; R44 proves the bytes over the model's file), the boundary counter's
    storage (`Env.boundarySeq`; the model lets it be any number, and `multipartAnswer` proves the
    boundary chosen occurs in no part whatever the seed), the small-file
    cache, reading a directory for a listing (`listDir`), the TLS handshake (LeanTLS), worker
@@ -457,10 +483,11 @@ What these requirements do **not** cover, so that nobody reads more into them th
    `alias`, `auth_basic_user_file` and the `-p` prefix). `include` is expanded by the shell (file
    IO, globs, at most 10 levels deep) before elaboration; the theorems are about the expanded
    directive tree, so an `include` the shell left in place would be refused.
-   `proxy_set_header Host …` replaces the upstream `Host` (R36), as in nginx; nothing proves the
-   value it expands to is a valid authority (RFC 9112 §3.2 is then the operator's choice). A 401
-   is made only by `auth_basic` (R72) with its challenge (R32), but no single theorem states
-   "every 401 answer carries `WWW-Authenticate`" over all hops.
+   `proxy_set_header Host …` replaces the upstream `Host` (R36) only with a valid authority
+   (R75); unlike nginx, any other value falls back to the configured upstream's. Every 401 the
+   server answers carries its challenge (R72) when the limiter's decisions are not `refused 401`:
+   the shell's limiter answers with the location's `limit_req_status`/`limit_conn_status`
+   (R55–R60, R67), which `nginx -t` refuses at 401 (R72); that chain is not one theorem.
 7. **Trusted base:** the Lean kernel and compiler, the C shim `c/reuseport.c` (two functions,
    `lnginx_tcp_bind_reuseport` and `lnginx_tcp_abort`, each with its contract stated there),
    libuv, and the LeanTLS and lean-zip libraries (lean-zip's own C files are linked into the
@@ -488,6 +515,8 @@ open LeanNginx.Spec (argOf LocHeadText hackmeConf serverView ImfFixdate)
 open LeanNginx.Spec (Unsupported)
 open LeanNginx.Spec (FieldLineRfc TokenRfc FieldValueRfc TCharRfc FieldVCharRfc)
 open LeanNginx.Spec (LimLog FreeLog pauseLog limTransRun)
+-- R73's vocabulary is defined next to its theorems in `SpecTls.lean`.
+open LeanNginx.Spec (WRec wireOf appData IsKU linkProg)
 
 /-! ## Requests (RFC 9112) -/
 
@@ -3129,11 +3158,9 @@ ends with `close_notify`.** For every connection on an `ssl` port (a `ConnTrace`
 R43), the records it asks its TLS link for are application data records (content type 23, never
 empty) that carry, in order, exactly the HTTP bytes the connection sends, followed by exactly one
 `close_notify` alert, the last record; nothing goes to the plain socket (R43). The record
-`LeanTLS.Server.Conn.close` sends opens to that alert (LeanTLS's record round-trip).
-Trusted (LeanTLS, stated as `Spec.TlsContract`, to be proved there): that `Conn.write` of the data
-sends `sealChunks keys seq 23 data`, which is records of type 23 whose contents make up the data in
-order, and that `Conn.close` sends its sealed `close_notify` record before the socket is shut down.
-Source: RFC 9112 §9.7, §9.8; RFC 8446 §5.1, §6.1. -/
+`LeanTLS.Server.Conn.close` sends opens to that alert (LeanTLS's record round-trip). What LeanTLS
+puts on the wire for these requests is R73.
+Source: RFC 9112 §9.7, §9.8; RFC 9846 §5.1, §6.1. -/
 theorem R64_tls_records :
     (∀ (cx : Shell.Ctx) (sc : Bytes) (sni : Option Bytes) (p : Bytes) (es : List Ev),
       ConnTrace cx .tls sc sni p es →
@@ -3362,14 +3389,105 @@ server generating a 401 must send `WWW-Authenticate` with at least one challenge
 can be 401: `nginx -t` refuses `return 401` and `limit_req_status`/`limit_conn_status 401` (nginx
 accepts them and sends a 401 without a challenge), and `try_files … =401` answers 500. (A 401
 relayed from an upstream is the upstream's, with its own fields, R31.)
+Over the whole serving loop: for every configuration whose `return`s are not 401 (`RetFree`:
+every accepted configuration, and every server a connection sees), every request, file system and
+limiter state whose decisions are not `refused 401`, every answer `serveRequest` gives with status
+401 — an in-memory error, a listing, or an `error_page` file answering a 401, after any number of
+internal redirects — carries `WWW-Authenticate: Basic realm="…"`.
 Source: RFC 9110 §11.6.1, §15.5.2; nginx `return`, `limit_req_status`, `try_files`. -/
 theorem R72_no_bare_401 :
     (∀ (args : List Bytes) (c : Nat) (t : Option Bytes), parseReturn args = .ok (c, t) → c ≠ 401) ∧
     (∀ c : Bytes, tryFilesCode c ≠ 401) ∧
     (∀ (d : Directive) (n : Nat), limitStatusArg d = .ok n → n ≠ 401) ∧
     (parseReturn [b!"401"] = .error "invalid return code" ∧ tryFilesCode b!"401" = 500 ∧
-      parseReturn [b!"403"] = .ok (403, none)) :=
+      parseReturn [b!"403"] = .ok (403, none)) ∧
+    (∀ (h : HttpConf) (port : Nat) (req : Request) (vars : Server → Vars)
+      (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind),
+      (∀ sv ∈ h.servers, RetFree sv) →
+      (∀ sv, (vars sv).gates.req ≠ .refused 401 ∧ (vars sv).gates.conn ≠ .refused 401) →
+      ((serveRequest h port req vars users).run o).Challenged) ∧
+    (∀ (ds : List Directive) (cfg : Config) (w : List String), elabConfig ds = .ok (cfg, w) →
+      ∀ sv ∈ cfg.http.servers, RetFree sv) ∧
+    (∀ (h : HttpConf) (la : ClientAddr) (port : Nat), (∀ sv ∈ h.servers, RetFree sv) →
+      ∀ sv ∈ (h.atLocal la port).servers, RetFree sv) :=
   ⟨Spec.parseReturn_not401, Spec.tryFilesCode_ne_401, Spec.limitStatusArg_ne_401,
-    Spec.refused_401_vectors⟩
+    Spec.refused_401_vectors, Spec.serveRequest_challenged, Spec.elabConfig_no_return_401,
+    Spec.atLocal_retFree⟩
+
+/-! ## TLS on the wire -/
+
+/-- **R73. On an `ssl` port, the wire carries exactly the HTTP bytes as TLS application data, and
+ends with `close_notify`.** For every connection on an `ssl` port (a `ConnTrace` on the TLS channel,
+R43), every LeanTLS connection after its handshake (not failed, sending under traffic secret `sec`
+from sequence number `n`) and every wait of its reads: if what the TLS link does for the
+connection's events (`linkProg`: LeanTLS's `Conn.write` for each send, `Conn.read` for each read,
+`Conn.close` for the close, as `tlsLinkOf` runs them) succeeds over LeanTLS's model, then
+everything it sent is protected records, each of which opens to its content and type under its
+keys, such that: the application data records (type 23) carry, in order and concatenated, exactly
+the bytes the connection's HTTP layer sent (`txData .tls es`), before and after any KeyUpdate; every
+other record before the last is a KeyUpdate that LeanTLS sent itself (before a key reaches its
+usage limit, RFC 9846 §5.5, or answering the peer, §4.7.3); and the last record is close_notify,
+whenever every write was below 2^37 bytes, the key had a record to spare after the handshake and
+the epoch limit of KeyUpdates was not reached (otherwise nothing follows the records above). The
+link's send, close and read are exactly LeanTLS's `writeOp`, `closeOp` (the socket is shut down
+only after it) and `Conn.read`, run by LeanTLS's interpreter on the connection's effects.
+Trusted: LeanTLS's socket effects behave as its model (see "Outside this contract", 1).
+Source: RFC 9112 §9.7, §9.8; RFC 9846 §5.1, §5.5, §4.7.3, §6.1. primary-spec -/
+theorem R73_tls_wire :
+    (∀ (cx : Shell.Ctx) (sc : Bytes) (sni : Option Bytes) (p : Bytes) (es : List Ev),
+      ConnTrace cx .tls sc sni p es →
+      ∀ (wait : Nat → Nat) (kl : Nat) (sec : ByteArray) (n : Nat) (w w' : LeanTLS.Model.World),
+      w.st.failed = false → w.st.wr = some (LeanTLS.Model.dirAt sec kl n) →
+      LeanTLS.Model.run (linkProg wait 0 es) w = (.ok (), w') →
+      ∃ (body tail : List WRec),
+        LeanTLS.Model.flat w'.out = LeanTLS.Model.flat w.out ++ wireOf kl (body ++ tail) ∧
+        (∀ r ∈ body ++ tail, LeanTLS.Record.openRecord (LeanTLS.TLS13.trafficKeys r.sec kl).key
+          (LeanTLS.TLS13.trafficKeys r.sec kl).iv r.seq ((r.bytes kl).extract 0 5)
+          ((r.bytes kl).extract 5 (r.bytes kl).size) = some (r.c, r.ty)) ∧
+        appData body = txData .tls es ∧ (∀ r ∈ body, r.ty = 23 ∨ IsKU r) ∧
+        (tail = [] ∨ ∃ s q, tail = [⟨s, q, 21, LeanTLS.alertBody 0⟩]) ∧
+        ((∀ b, Ev.send .tls b ∈ es → b.size < 2 ^ 37) → n < LeanTLS.keyRecordLimit →
+          w'.st.kuSent < LeanTLS.maxKeyUpdates → tail ≠ [])) ∧
+    (∀ (t : LeanTLS.Server.Conn) (sd : Std.Async.Async Unit) (lim : Nat → Std.Async.Async Unit),
+      (∀ b, (tlsLinkOf t sd lim).send b = (LeanTLS.writeOp b).interp t.effects) ∧
+      (tlsLinkOf t sd lim).close = (do LeanTLS.closeOp.interp t.effects; sd) ∧
+      (∀ ms, (tlsLinkOf t sd lim).recv ms = t.read ms)) :=
+  ⟨Spec.tls_wire, fun t sd lim =>
+    ⟨Spec.tlsLinkOf_send t sd lim, Spec.tlsLinkOf_close t sd lim, Spec.tlsLinkOf_recv t sd lim⟩⟩
+
+/-! ## Lengths and authorities the server generates -/
+
+/-- **R74. Every request target the server sends upstream is one it would read itself.** RFC 9110
+§2.3: a recipient must be able to read protocol elements as long as those it generates. The
+server reads request targets of at most `maxTarget` (8192) bytes (414 beyond). For every
+configuration, request, file system and limiter state, a target `serveRequest` forwards to an
+upstream is at most `maxTarget` bytes: strict percent-encoding of the routed path can make it
+longer than the client's, and such a request is answered 414 instead of forwarded (nginx forwards
+it). (Field lines the server writes read back at any length, R70.)
+Source: RFC 9110 §2.3; RFC 9112 §3. -/
+theorem R74_proxy_target_len :
+    (∀ (h : HttpConf) (port : Nat) (req : Request) (vars : Server → Vars)
+      (users : Bytes → List (Bytes × Bytes)) (o : Bytes → Option Kind) (up : Upstream) (t m : Bytes)
+      (fb : Bool) (adds sets : List (Bytes × Bytes)) (vs : Vars),
+      (serveRequest h port req vars users).run o = .proxy up t m fb adds sets vs →
+      t.length ≤ maxTarget) ∧
+    (∀ (head : Bytes) (r : Request), parseRequest head = .ok r → r.target.length ≤ maxTarget) :=
+  ⟨Spec.serveRequest_proxy_len, Spec.parseRequest_target_bound⟩
+
+/-- **R75. The upstream `Host` is the configured upstream's or a valid authority.** RFC 9112
+§3.2: the `Host` a client sends is the authority of the target URI. For every forwarded request,
+the one `Host` field of the upstream request (R36) is the configured upstream's (`proxy_pass`
+host and port, the authority of the URI the request goes to) or a `proxy_set_header Host` value
+that is a valid authority (`hostOk`: a reg-name or bracketed IPv6 literal with an optional port,
+the rule applied to clients' `Host`); a value that expands to anything else (empty, a wildcard
+server name, a client's `Host` with a space) is replaced by the configured one.
+Source: RFC 9112 §3.2; RFC 3986 §3.2; nginx `proxy_set_header`. -/
+theorem R75_upstream_host :
+    ∀ (pseudo : Bytes) (minor : Nat) (method host : Bytes) (hs : List (Bytes × Bytes))
+      (bodyLen : Nat) (look : Bytes → Option Bytes) (sets fs : List (Bytes × Bytes)),
+      proxyPlan pseudo minor method host hs bodyLen look sets = .forward fs →
+      ∃ v, fs.filter (fun f => wireName f.1 == b!"host") = [(b!"Host", v)] ∧
+        (v = host ∨ hostOk v = true) :=
+  Spec.proxyPlan_host_valid
 
 end LeanNginx.Requirements

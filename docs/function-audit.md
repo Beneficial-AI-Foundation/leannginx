@@ -190,7 +190,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `verifyCrypt`, `maxPasswordLen` | HAS | `verifyCrypt_long_password`, `verifyCrypt_drepper_rounds1000`, `verifyCrypt_drepper_other` (R16) |
 | `unusableUsers` | HAS | `unusableUsers_iff` |
 | `authDenied`, `routeAuth` | HAS | `authDenied_iff`, `routeAuth_denied`, `_access_denied`, `_allowed`, `_cases`, `_content_checks`, `_content_authorized`, `_file_authorized` (R14, R15, R39) |
-| `authChallenge`, `errorExtraHeaders` | HAS | `authChallenge_valid`, `errorExtraHeaders_405`, `errorExtraHeaders_401` (R26, R32), `authChallenge_quoted` (R40c) |
+| `authChallenge`, `errorExtraHeaders` | HAS | `authChallenge_valid`, `errorExtraHeaders_405`, `errorExtraHeaders_401` (R26, R32), `authChallenge_quoted` (R40c), `challenge_of`, `serveRequest_challenged` (R72) |
 | `realmQuoted` | HAS | `authChallenge_quoted`, `realmQuoted_ok` (R40c) |
 | `qdtextB`, `quotedPairB`, `qsBody`, `qsUnescape` | SKIP | the RFC 9110 quoted-string grammar the specs are stated with |
 | `sha` | HAS | `sha_fips_empty`, `_abc`, `_two_block` (LeanTLS's kernel-checked vectors) |
@@ -212,7 +212,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 
 | Function | Label | Theorems |
 |---|---|---|
-| `serveRequest`, `serveLoop`, `hopOf`, `ServeCtx.hop` | HAS | `serveRequest_file_authorized`, `_content_authorized`, `_confined`, `serveLoop_*`, `serveLoop_exhausted` (R29); `serveRequest_content_access`, `_access_denied`, `_deny_all`, `serveLoop_content_access` (R39) |
+| `serveRequest`, `serveLoop`, `hopOf`, `ServeCtx.hop` | HAS | `serveRequest_file_authorized`, `_content_authorized`, `_confined`, `serveLoop_*`, `serveLoop_exhausted` (R29); `serveRequest_content_access`, `_access_denied`, `_deny_all`, `serveLoop_content_access` (R39); `serveRequest_challenged`, `serveLoop_challenged`, `hopOf_challenged` (R72: every 401 carries its challenge); `serveRequest_proxy_len` (R74) |
 | `errorFinal`, `allowFor`, `addFor`, `addHeaderCodes` | HAS | `serveRequest_405_allow`, `serveRequest_errorPage_headers` (R32), `filePlan_gzip` |
 | `frame`, `Frame.rejectCode`, `skipNL`, `isNL`, `maxHead`, `bodyLimit` | HAS | `frame_ready`, `frame_incremental`, `frame_reject`, `frame_reject_sent`, `frame_bad_parse` (R30), `frame_head_bounded` (R40b), `frame_chunked`, `frame_chunked_prefix` (R34), `frame_needHead_append`, `noEndBefore_zero`, `bodyLimit_spec` |
 | `keepAfter`, `connHeader`, `closesStream` | HAS | `keepAfter_spec` (R30), `proxy_keep` |
@@ -260,7 +260,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 |---|---|---|
 | `proxyPlan`, `proxyFields`, `mfFields`, `maxForwards` | HAS | `proxyPlan_forward`, `_loop`, `_via`, `_options_zero`, `_options_dec`, `_options_bad`, `_other` (R35); `_set_empty`, `_set_value`, `_host`, `_cl`, `_no_hop` (R36); `_host_first`, `_connection`, `_no_te`, `_forwarded`, `_filter_owned` (R40d, R34) |
 | `viaHas`, `viaValue`, `viaWords` | HAS | `viaHas_of_mem`, `proxyPlan_via` (R35) |
-| `usableSets`, `dedupSets`, `setValue`, `setHost` | HAS | `usableSets_not_refused`, `usableSets_nodup`, `setValue_not_refused` (R36) |
+| `usableSets`, `dedupSets`, `setValue`, `setHost` | HAS | `usableSets_not_refused`, `usableSets_nodup`, `setValue_not_refused` (R36); `setHost_valid`, `proxyPlan_host_valid`, `vector_set_host` (R75: only a valid authority replaces the upstream's `Host`) |
 | `proxyHead` | HAS | `proxyHead_lf` (R36), `proxyHead_request_line`, `proxyHead_host_first` (R40d) |
 | `interimWire` | HAS | `interimWire_spec` (R35), `vector_interim` |
 | `proxyLookup`, `expandWith`, `expandProxy`, `addXForwardedFor`, `httpVarField` | HAS | `vector_proxy_plan` (vectors only: what each variable expands to is not stated for all inputs) |
@@ -281,6 +281,15 @@ HAS: `absolutize_effective`, `absolutize_text_faithful`, `resolveIn_spec`, `vect
 (R46). The configuration text's location heads, `root`, `alias` and `auth_basic_user_file`:
 `elabConfig_text_faithful`, `elabLocation_text` (R46).
 
+## TLS link (`TlsLink.lean`; specs in `SpecTls.lean`, R73)
+
+| Function | Label | Theorems |
+|---|---|---|
+| `tlsLinkOf` | HAS | `tlsLinkOf_send`, `tlsLinkOf_close`, `tlsLinkOf_recv`, `tls_wire` (R73), `tlsContract` |
+| LeanTLS `writeOp` (over its model) | HAS | `writeOp_eq`, `writeOp_wire`, `writeOp_ok`, `write_wire` (with KeyUpdate: `keyUpdateOp_ok`, `sendSealed_eq`, `chunks_spec`) |
+| LeanTLS `closeOp`, `readOp` (over its model) | HAS | `closeOp_wire`; `readOp_okPres`, `readLoop_okPres`, `handlePost_okPres`, `onKeyUpdate_okPres` (reads send only KeyUpdates) |
+| `linkOp`, `linkProg` | HAS | `linkOp_wire`, `linkProg_close`, `tls_wire` (R73) |
+
 ## Main.lean
 
 What is left in `Main.lean` is the effects (`ioOps`, `tcpLink`, `tlsLink`) that `Shell.lean` runs
@@ -292,14 +301,15 @@ decision lives.
 | `handle` | EXTRACT | `answerRequest` (R38: 421, `condFinal`), `serveRequest` (R29), `cycleFinal`/`cycleLogLine` (R29, R32), `hopOf_redirect_location` (R33: `Location` sent as routed, never from `Host`) |
 | `connLoop`, `readStep`, `readBody`, `readChunked` | EXTRACT | `connStep` (R42a, which asks `frame`, R30), `chunkNext` (R42a, R34), `keepAfter`/`connHeader` (R30), `headTimeoutMs`, `bodyLimit` (R42b), `continueWire`, `plainOnTlsFinal`; trusted: the I/O does what the step says |
 | `proxyRequest`, `readUpHead`, `relayLoop`, `relayBody`, `sendRelayOut` | EXTRACT | `proxyPlan`, `proxyHead` (R35, R36), `upstreamVerdict`, `interimWire` (R35), `clientFields`, `relayMode`, `upstreamErrorCode` (R31), `upHeadStep`, `RelaySt.feed` (R42c) |
-| `sendFile`, `sendFileRange` | EXTRACT | `filePlan`, `fileResponse` (R20); the range is reached by reading (no seek in Lean 4.35) |
+| `sendFile`, `sendFileRange` | EXTRACT | `filePlan`, `fileResponse` (R20); the range is reached by reading (Lean's file handles have no seek) |
 | `sendSimple`, `sendFinalSimple`, `sendErrorPage` | EXTRACT | `simpleWire` (R19), `errorFinal` |
 | `accessLog`, `logTime` | EXTRACT | `accessLine`, `logEscape` (R32); `logTime` only formats the clock |
 | `pickIdentity` | EXTRACT | `pickIdentityBy` over the servers of `Config.atLocal` (the connection's address), certificate choice through `certServer` (R42d, R24, R38) |
 | `expandIncludes`, `globFiles`, `globMatch`, `loadConfig` | OK-IO | file reading before `elabConfig` (R27/R28 are about the expanded tree); the prefix resolution moved to `Prefix.lean` (R46) |
 | `statPath`, `exactNames`, `caselessDir`, `runStep`, `runServe`, `listDir` | OK-IO | answer `stat` questions; exact names on case-insensitive file systems (Requirements, outside item 2) |
 | `serveConn` | EXTRACT | `Config.atLocal` of the local address (`getSockName`, R24) and `clientOf` of the peer (`getPeerName`, R42d); reading the socket addresses is trusted |
-| `recvW`, `sendW`, `sweeper`, `withWatch`, `connectUpstream`, `bindListen`, `acceptLoop`, `tcpLink`, `tlsLink`, `sendB`, `closeConn` | OK-IO | sockets, enforcing timeouts, TLS handshake, workers |
+| `recvW`, `sendW`, `sweeper`, `withWatch`, `connectUpstream`, `bindListen`, `acceptLoop`, `tcpLink`, `sendB`, `closeConn` | OK-IO | sockets, enforcing timeouts, TLS handshake, workers |
+| `tlsLink` | EXTRACT | `tlsLinkOf` (`TlsLink.lean`): `tlsLinkOf_send`, `tlsLinkOf_close`, `tlsLinkOf_recv`; what it puts on the wire, `tls_wire` (R73); `Main` passes only the socket's shutdown and the read limit |
 | `readFileCached`, `gzipCached`, `dateFor`, `baseHeadersIO` | OK-IO | caches and the clock (`Date` is the one header value the shell chooses) |
 | `parseOpts`, `usage`, `main` | OK-IO | command line |
 
@@ -317,7 +327,7 @@ the shell is listed under "Outside this contract", item 1.
 | `dropFragment` | HAS | `dropFragment_spec`, `vector_fragment` (R51), `parseRequest_head_lines` (R1) |
 | `pageReason`, `hasPage`, `errorBody`, `ctypeField` | HAS | `vector_nginx_pages`, `errorBody_nopage` (R51), `simpleWire_framed` (R19) |
 | `splitTags`, `tagList` | HAS | `vector_tag_list` (R49), `etagMatches_iff` (R21) |
-| `proxyPathOk`, `proxyTo` | HAS | `route_proxy_uri_confined` (R53), `proxyTo_eq`, `vector_proxy_off_by_slash` |
+| `proxyPathOk`, `proxyTo` | HAS | `route_proxy_uri_confined` (R53), `proxyTo_eq`, `proxyTo_proxy`, `vector_proxy_off_by_slash`; `route_proxy_len`, `vector_proxy_len` (R74: forwarded targets at most `maxTarget`, else 414) |
 | `plainPlan` | HAS | `filePlan_plain`, `filePlan_head` |
 | `readPieces`, `readFileRange`, `readParts`, `sendMultipart`, `sendFileAs`, `noRange` (Shell) | HAS | `sat_readFileRange_bytes`, `sat_readParts_bytes`, `sat_sendMultipart_bytes` (R44), `sat_sendFileAs`, `sat_sendFile` |
 | `sendRelayChunk`, `sendPiece`, `relayEof` (Shell) | HAS | `sat_sendRelayChunk`, `sat_sendPiece`, `sat_relayEof`, `sat_relayLoop` (R45: `relayRunE`) |

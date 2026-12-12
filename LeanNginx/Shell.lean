@@ -248,7 +248,7 @@ def sendErrorPage (o : Ops m) (cx : Ctx) (c : Link m) (head : Bool) (code : Nat)
   sendSimple o cx c head false code (errorBody code cx.http.serverTokens).1
     (errorBody code cx.http.serverTokens).2 []
 
-/-- Read and drop the next `left` bytes of a file (Lean 4.35's file handles have no seek), at
+/-- Read and drop the next `left` bytes of a file (Lean's file handles have no seek), at
 most 1 MiB per read; stops early at the end of the file. -/
 def skipFile (h : FileH m) : Nat → Nat → m Unit
   | 0, _ => pure ()
