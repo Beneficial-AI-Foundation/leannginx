@@ -148,9 +148,6 @@ def upstreamErrorCode : UpFailure → Nat
   | .timeout => 504
   | _ => 502
 
-/-- At most this many interim (1xx) responses are skipped before the upstream counts as broken. -/
-def maxInterim : Nat := 8
-
 /-- Can the client tell where the relayed body ends without the connection closing? -/
 def UpFrame.delimited : UpFrame → Bool
   | .none | .length _ => true

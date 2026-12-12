@@ -444,13 +444,14 @@ def serveStatic (l : Location) (eff : Settings) (np : NPath) (query : Option Byt
         | some .dir => .done (.redirect 301 (dirRedirect np query))
         | none => .done (.error 404)
 
-/-- The status of a `try_files … =code` fallback: the code when it is an error status (400–599);
+/-- The status of a `try_files … =code` fallback: the code when it is an error status (400–599)
+other than 401 (which must carry a challenge; `nginx -t` refuses `=401`, `checkTryFiles`);
 anything else (not a number, or a status that is not an error, e.g. `=200` or `=301`, which would
 go out without a body or a `Location`) is a configuration error and answers 500, as nginx does
 for a code it cannot parse. -/
 def tryFilesCode (c : Bytes) : Nat :=
   match parseNat? c with
-  | some n => if 400 ≤ n && n ≤ 599 then n else 500
+  | some n => if 400 ≤ n && n ≤ 599 && n != 401 then n else 500
   | none => 500
 
 /-- `try_files a b … last`: the first of `a b …` that exists, else `last` (`=code` or a URI).

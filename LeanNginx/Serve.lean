@@ -450,9 +450,20 @@ inductive FilePlan where
   | multipart (mime : Bytes) (size : Nat) (headers : List (Bytes × Bytes)) (parts : List (Nat × Nat))
       (sendBody : Bool)
 
-/-- The entity tag of a file's 200: weak when it is compressed (RFC 9110 §8.8.3, as nginx). -/
+/-- The entity tag of a file's 200: weak when it is compressed (RFC 9110 §8.8.3, as nginx), or
+when the file changed in the current second (`sameSecond`). -/
 def fileTag (gz : Bool) (size : Nat) (mtime : Int) : Bytes :=
   if gz then weakEtag (etag size mtime) else etag size mtime
+
+/-- Did the file change in the second the answer is made (or later)? Its modification time has a
+one-second resolution, so another change in that second could keep the size and the time: the
+tag built from them is then not a strong validator (RFC 9110 §8.8.1) and is sent weak (nginx sends
+it strong). -/
+def sameSecond (mtime now : Int) : Bool := decide (now ≤ mtime)
+
+/-- The request without its `Range` fields: the request whose 200 a 206 answers for. -/
+def withoutRange (req : Request) : Request :=
+  { req with headers := req.headers.filter (·.1 != b!"range") }
 
 /-- The `Vary` field of a file's 200: `Vary: Accept-Encoding` when it is compressed and
 `gzip_vary` is on. -/
@@ -460,9 +471,12 @@ def fileVary (gz vary : Bool) : List (Bytes × Bytes) :=
   if gz && vary then [(b!"Vary", b!"Accept-Encoding")] else []
 
 /-- The plan of a file answer `fr` sent as it is: its status, its fields, the `Vary` of the 200
-for a 304, the `add_header` fields for its status, and its byte range unless the request is HEAD. -/
-def plainPlan (fr : FileResp) (vary adds : List (Bytes × Bytes)) (head : Bool) : FilePlan :=
-  .plain fr.status (fr.headers ++ (if fr.status == 304 then vary else []) ++ addFor adds fr.status)
+for a 304 (`vary`) or a 206 (`vary206`: the `Vary` the 200 to the request without `Range` has,
+RFC 9110 §15.3.7), the `add_header` fields for its status, and its byte range unless the request
+is HEAD. -/
+def plainPlan (fr : FileResp) (vary vary206 adds : List (Bytes × Bytes)) (head : Bool) : FilePlan :=
+  .plain fr.status (fr.headers ++ (if fr.status == 304 then vary else if fr.status == 206 then vary206
+      else []) ++ addFor adds fr.status)
     (if head then none else fr.body)
 
 /-- The answer for a file at time `now`: an `error_page` file gets the error's status and extra
@@ -477,12 +491,13 @@ def filePlan (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (siz
   match err with
   | some (code, ex) =>
     .plain code ([(b!"Content-Type", mime), (b!"Content-Length", decDigits size),
-        (b!"ETag", etag size mtime)] ++ ex)
+        (b!"ETag", fileTag (sameSecond mtime now) size mtime)] ++ ex)
       (if head then none else some (0, size))
   | none =>
     let gz := gzipApplies eff req mime size
-    let tag := fileTag gz size mtime
+    let tag := fileTag (gz || sameSecond mtime now) size mtime
     let vary := fileVary gz (eff.gzipVary.getD false)
+    let vary206 := fileVary (gzipApplies eff (withoutRange req) mime size) (eff.gzipVary.getD false)
     let fr := fileResponse req mime size mtime now tag
     if fr.status == 200 && gz then
       .gzip (eff.gzipLevel.getD 1)
@@ -491,24 +506,34 @@ def filePlan (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (siz
     else if fr.status == 412 then .page 412 []
     else if fr.status == 416 then .page 416 [(b!"Content-Range", b!"bytes */" ++ decDigits size)]
     else if !fr.parts.isEmpty then
-      .multipart mime size (fr.headers ++ addFor adds fr.status) fr.parts !head
-    else plainPlan fr vary adds head
+      .multipart mime size (fr.headers ++ vary206 ++ addFor adds fr.status) fr.parts !head
+    else plainPlan fr vary vary206 adds head
 
 /-! ## Preconditions on in-memory answers -/
+
+/-- Methods that do not select or modify a representation (RFC 9110 §13.2.1: "such as CONNECT,
+OPTIONS, or TRACE"): their conditional fields are ignored. -/
+def noSelection (m : Bytes) : Bool := m == b!"CONNECT" || m == b!"OPTIONS" || m == b!"TRACE"
+
+/-- The outcome of the preconditions of an in-memory answer (no validators): `proceed` for a
+method that selects no representation (`noSelection`), else `preconditions`. -/
+def condOutcome (req : Request) : Cond :=
+  if noSelection req.method then .proceed else preconditions req.method req.headers none none
 
 /-- RFC 9110 §13 for a `return` text or a directory listing answered 200. They have no entity tag
 and no modification date, so `If-Unmodified-Since` and `If-Modified-Since` are ignored, a listed
 `If-Match` tag never matches (412), `If-Match: *` holds, and `If-None-Match: *` gives 304 (412 for
-other methods than GET and HEAD). Every other answer is left alone. A 304 keeps the 200's extra
-headers (`add_header`), without content. -/
+other methods than GET and HEAD); for CONNECT, OPTIONS and TRACE they are all ignored
+(`condOutcome`; nginx evaluates them). Every other answer is left alone. A 304 keeps the 200's
+extra headers (`add_header`), without content. -/
 def condFinal (h : HttpConf) (req : Request) : Final → Final
   | .simple 200 ct body ex =>
-    match preconditions req.method req.headers none none with
+    match condOutcome req with
     | .proceed => .simple 200 ct body ex
     | .notModified => .simple 304 ct [] ex
     | .failed => errorFinal h 412 []
   | .listing dir uri 200 ex =>
-    match preconditions req.method req.headers none none with
+    match condOutcome req with
     | .proceed => .listing dir uri 200 ex
     | .notModified => .simple 304 b!"text/html" [] ex
     | .failed => errorFinal h 412 []

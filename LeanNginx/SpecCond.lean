@@ -335,8 +335,8 @@ theorem filePlan_304 (types : List (Bytes × Bytes)) (req : Request) (path : Byt
     (h : filePlan types req path size mtime now eff none = .plain 304 hs body) :
     ∃ mime, let gz := gzipApplies eff req mime size
       body = none ∧
-      fileAnswer req size (fileTag gz size mtime) (lastModified mtime now) now = .notModified ∧
-      (b!"ETag", fileTag gz size mtime) ∈ hs ∧
+      fileAnswer req size (fileTag (gz || sameSecond mtime now) size mtime) (lastModified mtime now) now = .notModified ∧
+      (b!"ETag", fileTag (gz || sameSecond mtime now) size mtime) ∈ hs ∧
       (b!"Last-Modified", httpDate (lastModified mtime now)) ∈ hs ∧
       (∀ f ∈ fileVary gz (eff.gzipVary.getD false), f ∈ hs) ∧
       ∀ f ∈ addFor (eff.addHeaders.getD []) 200, f ∈ hs := by
@@ -345,13 +345,13 @@ theorem filePlan_304 (types : List (Bytes × Bytes)) (req : Request) (path : Byt
   simp only at hst hhs hb ⊢
   have hs304 := hst.symm
   rw [fileResponse_status] at hs304
-  generalize hfa : fileAnswer req size (fileTag (gzipApplies eff req mime size) size mtime)
+  generalize hfa : fileAnswer req size (fileTag (gzipApplies eff req mime size || sameSecond mtime now) size mtime)
     (lastModified mtime now) now = fa at hs304
   cases fa <;> simp at hs304
-  have hfr : fileResponse req mime size mtime now (fileTag (gzipApplies eff req mime size) size mtime) =
+  have hfr : fileResponse req mime size mtime now (fileTag (gzipApplies eff req mime size || sameSecond mtime now) size mtime) =
       { status := 304, body := none,
         headers := [(b!"Last-Modified", httpDate (lastModified mtime now)),
-          (b!"ETag", fileTag (gzipApplies eff req mime size) size mtime)] } := by
+          (b!"ETag", fileTag (gzipApplies eff req mime size || sameSecond mtime now) size mtime)] } := by
     unfold fileResponse; simp only; rw [hfa]
   rw [hfr] at hhs hb
   simp only at hhs hb
@@ -408,12 +408,12 @@ extra headers, no content) or 412 (nginx's error page) exactly as `preconditions
 answer without validators; every other answer is unchanged. -/
 theorem condFinal_spec (h : HttpConf) (req : Request) :
     (∀ ct body ex, condFinal h req (.simple 200 ct body ex) =
-      match preconditions req.method req.headers none none with
+      match condOutcome req with
       | .proceed => .simple 200 ct body ex
       | .notModified => .simple 304 ct [] ex
       | .failed => errorFinal h 412 []) ∧
     (∀ dir uri ex, condFinal h req (.listing dir uri 200 ex) =
-      match preconditions req.method req.headers none none with
+      match condOutcome req with
       | .proceed => .listing dir uri 200 ex
       | .notModified => .simple 304 b!"text/html" [] ex
       | .failed => errorFinal h 412 []) ∧

@@ -480,7 +480,9 @@ def relayBody (cx : Ctx) (up c : Link m) (mode : RelayMode) (rest : ByteArray) (
   tryCatch (relayLoop up c chunked cx.fuel (RelaySt.start mode) rest 0) (fun _ => pure (0, false))
 
 /-- The upstream's final response head: interim (1xx) heads are relayed to the client as
-`interimWire` says (nothing to an HTTP/1.0 client) and skipped, at most `maxInterim` of them. -/
+`interimWire` says (nothing to an HTTP/1.0 client) and skipped, any number of them (RFC 9110
+§15.2: "one or more"); the deadline is for the final head, so an upstream cannot hold the client
+longer than `upstreamTimeoutMs` with interim heads. The count is bounded only by the fuel. -/
 def readFinal (o : Ops m) (cx : Ctx) (c us : Link m) (minor deadline : Nat) :
     Nat → ByteArray → m (Except UpFailure (Nat × List (Bytes × Bytes) × UpFrame × ByteArray))
   | 0, _ => pure (.error .bad)
@@ -509,7 +511,7 @@ def askUpstream (o : Ops m) (cx : Ctx) (c us : Link m) (req : Request) (body : B
     (do
       us.send (bytesOf (proxyHead method target fields) ++ body)
       let t ← o.monoMs
-      readFinal o cx c us req.minor (t + upstreamTimeoutMs) maxInterim .empty)
+      readFinal o cx c us req.minor (t + upstreamTimeoutMs) cx.fuel .empty)
     (fun e => do
       o.warn s!"upstream {up.host}:{up.port}: {e}"
       pure (.error .bad))

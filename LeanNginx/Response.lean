@@ -9,7 +9,8 @@ and the autoindex listing.
 
 Header injection is impossible by construction: `renderHead` drops every byte that is not a
 legal field byte from names and values, so a CR or LF can never reach the wire inside a header
-(specs `renderHead_values_safe`, `renderHead_names_safe`). Ranges are proved to stay inside the
+(specs `renderHead_values_safe`, `renderHead_names_safe`), and every field line it writes matches
+RFC 9110's `field-line` grammar (`SpecGrammar.lean`, R70). Ranges are proved to stay inside the
 file (`resolveRange_bounds`).
 -/
 namespace LeanNginx
@@ -37,8 +38,16 @@ def reason (code : Nat) : Bytes :=
 def statusLine (code : Nat) : Bytes :=
   b!"HTTP/1.1 " ++ decDigits code ++ (32 :: reason code) ++ crlf
 
-def cleanName (n : Bytes) : Bytes := n.filter isTChar
-def cleanValue (v : Bytes) : Bytes := v.filter fieldByteOk
+/-- A field name as written: its `tchar` bytes. A name with none (which `nginx -t` and the
+parsers never let through: `add_header` and `proxy_set_header` names and upstream field names are
+tokens) is written `X`, so that every line is a `field-line` (a token is not empty). -/
+def cleanName (n : Bytes) : Bytes :=
+  let m := n.filter isTChar
+  if m.isEmpty then b!"X" else m
+
+/-- A field value as written: its legal field bytes, without leading or trailing blanks (RFC 9110
+§5.5: a `field-value` neither starts nor ends with whitespace). -/
+def cleanValue (v : Bytes) : Bytes := trimWS (v.filter fieldByteOk)
 
 def renderField (f : Bytes × Bytes) : Bytes := cleanName f.1 ++ b!": " ++ cleanValue f.2 ++ crlf
 

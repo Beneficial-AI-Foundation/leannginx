@@ -181,6 +181,10 @@ check "gzip encoding"      gzip "$(curl -s -o /dev/null -D - -H 'Accept-Encoding
 check "gzip roundtrip"     ok "$(curl -s --compressed $B/gz/page.html | cmp -s - "$TMP/page.html" && echo ok)"
 check "gzip off by default" "" "$(curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' $B/files/hello.txt | grep -i content-encoding)"
 check "gzip not for ranges" "" "$(curl -s -o /dev/null -D - -r 0-5 -H 'Accept-Encoding: gzip' $B/gz/page.html | grep -i content-encoding)"
+check "206 carries the Vary of the 200 (RFC 9110 15.3.7)" "Accept-Encoding" "$(curl -s -o /dev/null -D - -r 0-5 -H 'Accept-Encoding: gzip' $B/gz/page.html | tr -d '\r' | awk -F': ' 'tolower($1)=="vary"{print $2}')"
+touch -d "@$(( $(date +%s) + 3600 ))" "$TMP/fresh.html" 2>/dev/null || touch "$TMP/fresh.html"
+check "weak ETag for a file changed this second, strong for an older one" "W/ \"" "$(curl -s -o /dev/null -D - $B/gz/fresh.html | tr -d '\r' | awk -F': ' 'tolower($1)=="etag"{print substr($2,1,2)}') $(curl -s -o /dev/null -D - $B/files/hello.txt | tr -d '\r' | awk -F': ' 'tolower($1)=="etag"{print substr($2,1,1)}')"
+check "OPTIONS ignores If-Match, GET does not (RFC 9110 13.2.1)" "200 412" "$(code -X OPTIONS -H 'If-Match: "x"' $B/health) $(code -H 'If-Match: "x"' $B/health)"
 check "regex location"     "regex" "$(curl -s $B/a/b/C.JPG)"
 check "^~ beats regex"     "noregex" "$(curl -s $B/pics/x.gif)"
 # ReDoS: an ambiguous operator regex against a long crafted input must stay bounded.
@@ -525,6 +529,7 @@ check "absolute index after a missing name: 404 when the directory does not exis
 check "redirect to \$host:\$server_port" "http://127.0.0.1:$PORT/retabs/x?a=1" "$(curl -s -D - -o /dev/null "$B/retabs/x?a=1" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
 limconf() { printf 'worker_processes 1;http{%s server{listen 127.0.0.1:%d;%s}}\n' "$1" "$PORT" "$2" > "$TMP/rej.conf"; "$BIN" -t -c "$TMP/rej.conf" >/dev/null 2>&1; echo $?; }
 check "-t: limit zones with one worker; undeclared zone, other key, limit 0 refused" "0 1 1 1" "$(limconf 'limit_req_zone $binary_remote_addr zone=z:1m rate=1r/s; limit_conn_zone $binary_remote_addr zone=c:1m;' 'location / { limit_req zone=z burst=5 nodelay; limit_conn c 2; }') $(limconf '' 'limit_req zone=nope;') $(limconf 'limit_req_zone $remote_addr zone=z:1m rate=1r/s;' '') $(limconf 'limit_conn_zone $binary_remote_addr zone=c:1m;' 'limit_conn c 0;')"
+check "-t: return 401, limit_req_status 401, add_header Upgrade/Keep-Alive refused" "1 1 1 1" "$(rejconf 'return 401;') $(rejconf 'limit_req_status 401;') $(rejconf 'add_header Upgrade h2c;') $(rejconf 'add_header Keep-Alive timeout=5;')"
 check "-t: regex server name, nested location, error_page =code refused" "1 1 1" "$(rejconf 'server_name ~^www;') $(rejconf 'location /a { location /a/b { } }') $(rejconf 'error_page 404 =200 /x;')"
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 

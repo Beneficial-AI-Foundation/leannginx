@@ -80,11 +80,31 @@ theorem serveLoop_congr (c c' : ServeCtx)
     simp only [serveLoop, hat, hof, ih, hgate, hlim]
 
 theorem condFinal_headers (h : HttpConf) (req : Request) (hs : List (Bytes × Bytes))
-    (hp : ∀ m, preconditions m hs none none = preconditions m req.headers none none) :
+    (hp : condOutcome { req with headers := hs } = condOutcome req) :
     condFinal h { req with headers := hs } = condFinal h req := by
   funext f
   unfold condFinal
-  simp only [hp]
+  rw [hp]
+
+/-- **Routing, limits, access control and authentication read no field but `Authorization`**
+(RFC 9110 §13.2.1: preconditions are evaluated after the server's normal checks, which do not
+look at them). Two requests that differ only in their fields, with the same `Authorization`, get
+the same `serveRequest` program, so the same answer for every file system. -/
+theorem serveRequest_headers (h : HttpConf) (port : Nat) (req : Request) (vars : Server → Vars)
+    (users : Bytes → List (Bytes × Bytes)) (hs : List (Bytes × Bytes))
+    (ha : header? hs b!"authorization" = header? req.headers b!"authorization") :
+    serveRequest h port { req with headers := hs } vars users = serveRequest h port req vars users := by
+  unfold serveRequest
+  dsimp only
+  rw [ha]
+  cases selectServer h.servers port req.host with
+  | none => rfl
+  | some sv =>
+    cases normalizePath req.path with
+    | none => rfl
+    | some np =>
+      exact serveLoop_congr _ _ (fun _ _ _ => rfl) (fun _ _ _ _ _ => rfl) (fun _ _ => rfl)
+        (fun _ => rfl) _ _ _ _ _
 
 /-- **The answer depends on the request's fields only through `Authorization` and the
 preconditions.** Two requests that differ only in their fields, with the same `Authorization`
@@ -94,22 +114,10 @@ theorem answerRequest_headers (h : HttpConf) (port : Nat) (tls : Bool) (sni : Op
     (req : Request) (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes))
     (hs : List (Bytes × Bytes))
     (ha : header? hs b!"authorization" = header? req.headers b!"authorization")
-    (hp : ∀ m, preconditions m hs none none = preconditions m req.headers none none) :
+    (hp : condOutcome { req with headers := hs } = condOutcome req) :
     answerRequest h port tls sni { req with headers := hs } vars users =
       answerRequest h port tls sni req vars users := by
-  have hsr : serveRequest h port { req with headers := hs } vars users =
-      serveRequest h port req vars users := by
-    unfold serveRequest
-    dsimp only
-    rw [ha]
-    cases selectServer h.servers port req.host with
-    | none => rfl
-    | some sv =>
-      cases normalizePath req.path with
-      | none => rfl
-      | some np =>
-        exact serveLoop_congr _ _ (fun _ _ _ => rfl) (fun _ _ _ _ _ => rfl) (fun _ _ => rfl)
-          (fun _ => rfl) _ _ _ _ _
+  have hsr := serveRequest_headers h port req vars users hs ha
   unfold answerRequest
   rw [condFinal_headers h req hs hp, hsr]
   rfl
@@ -135,9 +143,11 @@ theorem answerRequest_dropField (x : Bytes) (hx : x ∉ answerFields) (h : HttpC
       answerRequest h port tls sni req vars users :=
   answerRequest_headers h port tls sni req vars users _
     (headerOpt_filter_ne x _ (ne_of_not_mem_list hx (by simp [answerFields])) _)
-    (fun m => preconditions_filter_ne x (ne_of_not_mem_list hx (by simp [answerFields]))
-      (ne_of_not_mem_list hx (by simp [answerFields])) (ne_of_not_mem_list hx (by simp [answerFields]))
-      (ne_of_not_mem_list hx (by simp [answerFields])) m _ none none)
+    (by
+      simp only [condOutcome]
+      rw [preconditions_filter_ne x (ne_of_not_mem_list hx (by simp [answerFields]))
+        (ne_of_not_mem_list hx (by simp [answerFields])) (ne_of_not_mem_list hx (by simp [answerFields]))
+        (ne_of_not_mem_list hx (by simp [answerFields]))])
 
 theorem acceptsGzip_filter_ne (x : Bytes) (h : b!"accept-encoding" ≠ x) (hs : List (Bytes × Bytes)) :
     acceptsGzip (hs.filter (fun f => f.1 != x)) = acceptsGzip hs := by
@@ -183,8 +193,18 @@ theorem filePlan_dropField (x : Bytes) (hx : x ∉ fileFields) (types : List (By
     unfold gzipApplies dropField
     dsimp only
     rw [hg, hr]
+  have hga' : ∀ (r : Request) mime size, gzipApplies eff (dropField x r) mime size =
+      gzipApplies eff r mime size := by
+    intro r mime size
+    unfold gzipApplies dropField
+    dsimp only
+    rw [acceptsGzip_filter_ne x (hm (by simp [fileFields])) r.headers,
+      headerOpt_filter_ne x _ (hm (by simp [fileFields] : b!"range" ∈ fileFields)) r.headers]
+  have hwr : withoutRange (dropField x req) = dropField x (withoutRange req) := by
+    unfold withoutRange dropField
+    simp only [List.filter_filter, Bool.and_comm]
   unfold filePlan
-  simp only [hga, hfr]
+  simp only [hga, hfr, hwr, hga']
   rfl
 
 /-- Keep-alive (`Connection`) and `100 Continue` (`Expect`) read only their own fields. -/

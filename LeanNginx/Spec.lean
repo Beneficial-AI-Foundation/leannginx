@@ -1074,7 +1074,7 @@ reads as interim, and never a number that is not a status code. -/
 theorem parseReturn_code (args : List Bytes) (c : Nat) (t : Option Bytes)
     (h : parseReturn args = .ok (c, t)) : (200 ≤ c ∧ c ≤ 599) ∨ c = 444 := by
   have key : returnCodeOk c = true → (200 ≤ c ∧ c ≤ 599) ∨ c = 444 := by
-    simp [returnCodeOk]
+    intro hc; simp [returnCodeOk] at hc; omega
   apply key
   unfold parseReturn at h
   repeat' (first | split at h | (simp at h; done))

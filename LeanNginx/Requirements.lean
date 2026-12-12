@@ -19,6 +19,8 @@ import LeanNginx.SpecFeat
 import LeanNginx.SpecRfc3
 import LeanNginx.SpecFeat2
 import LeanNginx.SpecShellLimit
+import LeanNginx.SpecGrammar
+import LeanNginx.SpecRfc4
 /-!
 # leannginx: the requirements
 
@@ -96,9 +98,10 @@ with the same user file when `p` has it on; the same `allow`/`deny` list when `p
 `httpDate t` – the IMF-fixdate of `t` seconds since the epoch; `parseHttpDate b` – the instant of
 an HTTP-date in any of its three formats (IMF-fixdate, RFC 850, asctime). `lastModified mtime now`
 – `min mtime now`, the `Last-Modified` time of a file. `etag size mtime` – nginx's entity tag;
-`weakEtag t` – its `W/` form; `fileTag gz size mtime` – the tag of a file's 200 (weak when
-compressed, `gz`); `fileVary gz vary` – its `Vary` field (only when compressed, with
-`gzip_vary`). `tagList v` – the comma-separated members of an entity-tag list field;
+`weakEtag t` – its `W/` form; `fileTag w size mtime` – the tag of a file's 200 (weak when `w`:
+the answer is compressed, or `sameSecond mtime now`, the file changed in the current second);
+`fileVary gz vary` – its `Vary` field (only when compressed, with `gzip_vary`); `withoutRange req`
+– `req` without its `Range` fields (the request whose 200 a 206 stands for). `tagList v` – the comma-separated members of an entity-tag list field;
 `etagMatches v t`, `ifMatchHolds v t`, `ifRangeHolds ir t lm now` – `If-None-Match` (weak
 comparison, `*`), `If-Match` (strong comparison, `*`), `If-Range` (strong comparison, or the
 exact `Last-Modified` date when it is at least a second before the response's `Date` `now`). `preconditions m hs tag lm` – what `If-Match`, `If-Unmodified-Since`, `If-None-Match`,
@@ -106,7 +109,9 @@ exact `Last-Modified` date when it is at least a second before the response's `D
 of a GET or HEAD (`resolveRange`), `full` for every other method. `fileAnswer req size tag lm now` – the
 answer for a file (`whole`, `part a b`, `unsat`, `notModified`, `failed`); `rfcFileAnswer` – the
 same question answered by RFC 9110 §13.2.2's steps, written out one by one in `SpecCond.lean`.
-`condFinal h req f` – the preconditions of a `return` text or listing answered 200.
+`condFinal h req f` – the preconditions of a `return` text or listing answered 200, as
+`condOutcome req` says: `proceed` for a method that selects no representation (`noSelection`:
+CONNECT, OPTIONS, TRACE), else `preconditions` without validators.
 `aeItems hs`/`aeRefused ps` – the `Accept-Encoding` codings with their parameters, and whether
 the parameters say `q=0`. `wildScore h s` – the length of `s`'s longest wildcard name matching `h`.
 `isWS c` – a space or tab. `joinWith [44] es` – the list value `e₁,e₂,…,eₙ` (comma-separated).
@@ -238,8 +243,12 @@ name) or an `error_page` with a code written `=code`. `absIndex`'s answer: an ab
 
 *Limits (`limit_req`, `limit_conn`).* `ReqZone`/`ConnZone` – a zone (name, `sets` lists, and for
 `limit_req` the `rate` in milli-requests per second: `Nr/s` is `N·1000`); `Table α` – a zone's
-lists of at most `zoneWays` (8) (key, state) pairs; `t.lookup seed k`, `t.bucket seed k` – key
-`k`'s state and list; `ReqNode` – a key's `(excess, last)` (milli-requests, ms); `reqTry rate seed
+lists of at most `zoneWays` (8) (key, state) pairs, each with one debt; `t.lookup seed k`,
+`t.bucket seed k`, `t.floor seed k` – key `k`'s state, list and its list's debt (the largest
+level a state the list evicted would have now); `t.eff seed k` – the state a request of `k`
+starts from (its own, else the debt); `t.put seed drop k v` – the list with `(k, v)` placed
+first, `none` when the list is full of states `drop` keeps; `drained rate now n` – what is left
+of state `n`'s level at `now`; `reqStale rate now n` – state `n` leaked to below a fresh key's; `ReqNode` – a key's `(excess, last)` (milli-requests, ms); `reqTry rate seed
 t k now burst` – one zone's decision (`some (level, table)` let through, `none` refused);
 `limitDelayMs rate e d` – the delay of a request let through at level `e` (`none` = `nodelay`);
 `connAcquire`, `connCount seed t k` – take a place, the places key `k` holds. `Limiter` – all
@@ -325,6 +334,18 @@ of exactly those places). `limTrans rz cz c s` – one call applied to the limit
 last time): an `ask` at time `max now last`. `limTransRun rz cz s cs` – the state after the calls
 `cs` and the `LimEvent`s they are (with the limiter's times).
 
+*Field grammar (R70).* Written from the RFC's ABNF in `SpecGrammar.lean`: `TCharRfc c` – RFC 9110
+§5.6.2 `tchar`; `TokenRfc b` – one or more `tchar`; `FieldVCharRfc c` – `VCHAR` or `obs-text`;
+`FieldValueRfc v` – `field-vchar`, SP and HTAB, not starting or ending with SP or HTAB (RFC 9110
+§5.5 `*field-content`); `FieldLineRfc l` – `l` is `name ": " value CRLF` with a `TokenRfc` name
+and a `FieldValueRfc` value (RFC 9112 §5 `field-line` with one SP of OWS). `cleanName n`,
+`cleanValue v` – a name and a value as `renderField` writes them; `parseField l` – the server's
+parser of one field line (lower-cased name, trimmed value).
+
+*Status sources (R72).* `parseReturn args` – a `return`'s code and text or URL; `tryFilesCode c`
+– the status of `try_files … =c`; `limitStatusArg d` – the code of `limit_req_status` or
+`limit_conn_status`.
+
 *Dates (R47).* `ImfFixdate b` – RFC 9110 §5.6.7's IMF-fixdate grammar, written out from the RFC.
 
 ## Outside this contract
@@ -391,9 +412,11 @@ What these requirements do **not** cover, so that nobody reads more into them th
    inside `server`/`location` it is refused by `nginx -t` rather than ignored. An `error_page`
    hop is a GET (HEAD stays HEAD), so a proxied error page is fetched with GET and without the
    request body. `limit_req`/`limit_conn` (R55–R57) need a single worker (`nginx -t` refuses a
-   zone with `worker_processes` other than 1), key only on `$binary_remote_addr`, and a full list
-   of a zone with no state to drop refuses a new key instead of evicting the least recently used
-   one as nginx does. The shell's limiter I/O (asking, waiting the delay, giving places back on
+   zone with `worker_processes` other than 1) and key only on `$binary_remote_addr`. A full
+   `limit_req` list evicts its least recently written state as nginx evicts the least recently
+   used one (R69), but per list of 8 (nginx: per zone), and the evicted bucket is kept as the
+   list's debt, which a new key in that list starts from (nginx starts it empty); a full
+   `limit_conn` list refuses, as nginx does. The shell's limiter I/O (asking, waiting the delay, giving places back on
    every exit path) is proved over the model (R67); trusted: that `Main.ioOps.limit` applies
    `limTrans` under the mutex (one call at a time) and that `sleep` waits. Regex captures (`$1`…`$9`) are not
    implemented and refused by `nginx -t`. Directives accepted with a `-t` warning (R54) have no effect: the
@@ -440,6 +463,7 @@ open LeanNginx.Spec (ConnTrace PlainOnTls Clean txData ProxyTrace ProxyOnTrace r
 open LeanNginx.Spec (Exchange continueEv rxData tlsPlan closeNotify)
 open LeanNginx.Spec (argOf LocHeadText hackmeConf serverView ImfFixdate)
 open LeanNginx.Spec (Unsupported)
+open LeanNginx.Spec (FieldLineRfc TokenRfc FieldValueRfc TCharRfc FieldVCharRfc)
 open LeanNginx.Spec (LimLog FreeLog pauseLog limTransRun)
 
 /-! ## Requests (RFC 9112) -/
@@ -2064,8 +2088,8 @@ theorem R37_preconditions :
       filePlan types req path size mtime now eff none = .plain 304 hs body →
       ∃ mime, let gz := gzipApplies eff req mime size
         body = none ∧
-        fileAnswer req size (fileTag gz size mtime) (lastModified mtime now) now = .notModified ∧
-        (b!"ETag", fileTag gz size mtime) ∈ hs ∧
+        fileAnswer req size (fileTag (gz || sameSecond mtime now) size mtime) (lastModified mtime now) now = .notModified ∧
+        (b!"ETag", fileTag (gz || sameSecond mtime now) size mtime) ∈ hs ∧
         (b!"Last-Modified", httpDate (lastModified mtime now)) ∈ hs ∧
         (∀ f ∈ fileVary gz (eff.gzipVary.getD false), f ∈ hs) ∧
         ∀ f ∈ addFor (eff.addHeaders.getD []) 200, f ∈ hs) ∧
@@ -2082,12 +2106,12 @@ theorem R37_preconditions :
         else .proceed) ∧
     (∀ (h : HttpConf) (req : Request),
       (∀ ct body ex, condFinal h req (.simple 200 ct body ex) =
-        match preconditions req.method req.headers none none with
+        match condOutcome req with
         | .proceed => .simple 200 ct body ex
         | .notModified => .simple 304 ct [] ex
         | .failed => errorFinal h 412 []) ∧
       (∀ dir uri ex, condFinal h req (.listing dir uri 200 ex) =
-        match preconditions req.method req.headers none none with
+        match condOutcome req with
         | .proceed => .listing dir uri 200 ex
         | .notModified => .simple 304 b!"text/html" [] ex
         | .failed => errorFinal h 412 []) ∧
@@ -2348,7 +2372,7 @@ said where its body ends and the body sent ends there: no body was sent and none
 sent. A short, malformed, chunked or close-delimited relay closes the client connection, so no
 upstream bytes are ever read by the client as the start of the next response.
 That the shell's relay (`Shell.relayLoop`) sends what `RelaySt.feed` says and stops when the state
-is not `waiting`, and reads at most `maxInterim` interim heads, is R45 (over the model).
+is not `waiting`, and relays every interim head before the final one, is R45 (over the model).
 Source: RFC 9112 §6.3, §7.1; CWE-444. primary-spec -/
 theorem R42c_proxy_relay :
     (∀ buf k h rest, upHeadStep buf k = .head h rest →
@@ -2852,7 +2876,7 @@ theorem R55_limit_req :
         1000000 * reqPassed rz cz z k t0 t1 (Limiter.init seed rz cz) evs ≤
           z.rate * (t1 - t0) + 1000000 * (B + 1)) ∧
     (∀ (rate seed : Nat) (t : Table ReqNode) (k : ClientAddr) (now : Nat), 0 < t.size →
-      t.lookup seed k = none → (t.bucket seed k).length < zoneWays →
+      t.eff seed k = none →
       ∃ t1, reqTry rate seed t k now 0 = some (0, t1) ∧ reqTry rate seed t1 k now 0 = none) ∧
     (∀ (rate seed : Nat) (t : Table ReqNode) (k : ClientAddr) (now burst e : Nat) (t' : Table ReqNode),
       0 < t.size → reqTry rate seed t k now burst = some (e, t') → ∀ n, t.lookup seed k = some n →
@@ -2892,8 +2916,8 @@ is answered by the hop that asked, whatever the credentials, user files and acce
 limiter's answer leaves the hop nothing more to ask, so the shell asks at most twice per request
 (once for `limit_req`, once for `limit_conn`). After any sequence of calls every zone has exactly
 its configured number of lists (`size/64/8` for `limit_req_zone`, `size/32/8` for
-`limit_conn_zone`) of at most 8 states each, so no client can make the server keep more state
-than the configuration sized.
+`limit_conn_zone`) of at most 8 states each (and one debt state per list), so no client can make
+the server keep more state than the configuration sized.
 Source: nginx phases (`NGX_HTTP_PREACCESS_PHASE` before `NGX_HTTP_ACCESS_PHASE`),
 `limit_req_zone`/`limit_conn_zone` `size`; CWE-770, CWE-400. -/
 theorem R57_limit_order_memory :
@@ -3137,5 +3161,145 @@ theorem R67_limiter_io (S : Snap) (cx : Shell.Ctx) (ch : Chan) (sc : Bytes) (sni
     fun rz cz c s => (Spec.limTrans_times rz cz c s).1,
     fun rz cz cs s => Spec.limTransRun_events rz cz cs s,
     fun seed rz cz j z hz cs k t0 t1 B hB => Spec.limTrans_window seed rz cz j z hz cs k t0 t1 B hB⟩
+
+/-! ## `limit_req` zones evict -/
+
+/-- **R69. A full `limit_req` zone evicts the least recently used state instead of refusing new
+clients, without resetting anyone's bucket.** nginx: "If the zone storage is exhausted, the least
+recently used state is removed" (`limit_req_zone`); for `limit_conn` "the server will return the
+error" when the zone is full (R56 keeps that). A request is refused by a zone exactly when its
+level is above `burst · 1000`, never for lack of room. When its key has no state and the key's list
+(at most 8 states) has neither a free place nor a stale state, the list's last pair, the least
+recently written one (every request let through puts its key first), is evicted, and what is left
+of its bucket is kept as the list's debt (the larger of it and the old debt, written at `now`).
+For every other key, the state it starts from is kept, or was stale, or becomes a state written at
+`now` holding at least what was left of it, so R55's window bound holds for every key whatever
+the other addresses do; the zone's memory stays as sized (R57). Difference from nginx: nginx
+evicts per zone and starts the next key from an empty bucket; here a key starts from its list's
+debt until it has leaked.
+Source: nginx `ngx_http_limit_req_module` (`limit_req_zone`, `ngx_http_limit_req_expire`); CWE-770. -/
+theorem R69_limit_req_evicts :
+    (∀ (rate seed : Nat) (t : Table ReqNode) (k : ClientAddr) (now burst : Nat),
+      reqTry rate seed t k now burst = none ↔ burst * 1000 < reqLevel rate now (t.eff seed k)) ∧
+    (∀ (rate seed : Nat) (t t' : Table ReqNode) (k : ClientAddr) (now burst e : Nat), 0 < t.size →
+      reqTry rate seed t k now burst = some (e, t') →
+      (t'.bucket seed k).head? = some (k, reqNodeAfter now e (t.eff seed k)) ∧
+      (t.put seed (reqStale rate now) k (reqNodeAfter now e (t.eff seed k)) = none →
+        ∀ x, (t.bucket seed k).getLast? = some x →
+          t'.bucket seed k = (k, reqNodeAfter now e (t.eff seed k)) :: (t.bucket seed k).dropLast ∧
+          t'.floor seed k = some { excess := (max (drained rate now x.2)
+            (((t.floor seed k).map (drained rate now)).getD 0)), last := now }) ∧
+      ∀ k', k' ≠ k →
+        t'.eff seed k' = t.eff seed k' ∨ (∃ nd, t.eff seed k' = some nd ∧ reqStale rate now nd = true) ∨
+        (∃ m, t'.eff seed k' = some m ∧ m.last = now ∧
+          ∀ nd, t.eff seed k' = some nd → drained rate now nd ≤ m.excess)) :=
+  ⟨Spec.reqTry_none_iff,
+    fun rate seed t t' k now burst e hs h =>
+      ⟨Spec.reqTry_head rate seed t t' k now burst e hs h,
+        fun hfull x hl => Spec.reqTry_evicts rate seed t t' k now burst e hs h hfull x hl,
+        fun k' hk => Spec.reqTry_other rate seed t t' k k' now burst e hs h hk⟩⟩
+
+/-! ## Field grammar and the RFC rows of the third round -/
+
+/-- **R70. Every field line the server writes matches the RFC's grammar, and reads back.** RFC 9110
+§2.2: "A sender MUST NOT generate protocol elements that do not match the grammar defined by the
+corresponding ABNF rules"; §5.1, §5.5, §5.6.2; RFC 9112 §5. Every response head (`renderHead`, the
+only writer of response heads: R18, R40c, R43) is the status line, one `field-line` per field and
+the empty line, and so is every request head towards an upstream (`proxyHead`): for every list of
+fields, whatever bytes they hold (operator text from `add_header`, `proxy_set_header` or a
+`return` URL, the client's bytes, a relayed upstream value), the name is a `token` and the value a
+`field-value` without leading or trailing whitespace, and no line can be split or folded (no
+`obs-fold`, which only a recipient may meet). §2.3: a recipient must parse every element as long
+as the ones it generates; the server's own field parser reads every line it writes back as the
+name (lower-cased) and the value, whatever their length.
+Source: RFC 9110 §2.2, §2.3, §5.1, §5.5, §5.6.2; RFC 9112 §2.1, §5; CWE-113. -/
+theorem R70_field_grammar :
+    (∀ (code : Nat) (hs : List (Bytes × Bytes)), ∃ ls : List Bytes,
+      renderHead code hs = statusLine code ++ ls.flatten ++ [13, 10] ∧ ls.length = hs.length ∧
+      ∀ l ∈ ls, FieldLineRfc l) ∧
+    (∀ (method target : Bytes) (fs : List (Bytes × Bytes)), ∃ ls : List Bytes,
+      proxyHead method target fs = upstreamLine method target ++ ls.flatten ++ [13, 10] ∧
+      ls.length = fs.length ∧ ∀ l ∈ ls, FieldLineRfc l) ∧
+    (∀ f : Bytes × Bytes, renderField f = cleanName f.1 ++ [58, 32] ++ cleanValue f.2 ++ [13, 10] ∧
+      parseField (cleanName f.1 ++ [58, 32] ++ cleanValue f.2) =
+        some (lowerB (cleanName f.1), cleanValue f.2)) :=
+  ⟨Spec.renderHead_grammar, Spec.proxyHead_grammar,
+    fun f => ⟨(Spec.renderField_shape f).1, Spec.parseField_renderField f⟩⟩
+
+/-- **R71. Weak tags for files changed this second, `Vary` on a 206, conditionals only where a
+representation is selected, after the normal checks, and no connection-specific field from the
+configuration.** RFC 9110 §8.8.1/§8.8.3: a tag built from a one-second modification time is only
+a strong validator once that second is over: a file whose modification time is the current
+second (or later) gets `W/"…"` (nginx sends it strong); an older file's uncompressed answer keeps
+nginx's strong tag. §15.3.7: a 206 carries the `Vary` field the 200 to the request without `Range`
+would carry (`Vary: Accept-Encoding` with `gzip_vary on` where the 200 would be compressed), for
+one range and for several, besides `ETag` and `Last-Modified` (and `Date`, R43). §13.2.1: for
+CONNECT, OPTIONS and TRACE, which select no representation, the conditional fields are ignored:
+the answer is the same whatever fields but `Authorization` the request has; preconditions are
+evaluated after the server's normal checks: routing, limits, `allow`/`deny` and `auth_basic`
+read no field but `Authorization` (`serveRequest`), the in-memory preconditions are applied to
+their outcome only (`condFinal` changes only a 200), and a file's only once it was selected (R37).
+§7.6.1: `add_header` cannot add `Connection`, `Keep-Alive`, `TE`, `Upgrade`, `Transfer-Encoding`
+or `Proxy-Connection` (`nginx -t` refuses them, R28), the upstream's are not relayed (R31), and
+the server writes only `Connection` of them.
+Source: RFC 9110 §7.6.1, §8.8.1, §8.8.3, §13.2.1, §15.3.7. -/
+theorem R71_rfc_round3 :
+    (∀ (gz : Bool) (size : Nat) (mtime now : Int), sameSecond mtime now = true →
+      fileTag (gz || sameSecond mtime now) size mtime = weakEtag (etag size mtime)) ∧
+    (∀ (size : Nat) (mtime now : Int), mtime < now →
+      fileTag (false || sameSecond mtime now) size mtime = etag size mtime) ∧
+    (∀ (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat) (mtime now : Int)
+      (eff : Settings) (st : Nat) (hs : List (Bytes × Bytes)) (body : Option (Nat × Nat)),
+      filePlan types req path size mtime now eff none = .plain st hs body →
+      ∃ mime, let gz := gzipApplies eff req mime size
+        let fr := fileResponse req mime size mtime now (fileTag (gz || sameSecond mtime now) size mtime)
+        st = fr.status ∧
+        hs = fr.headers ++ (if fr.status == 304 then fileVary gz (eff.gzipVary.getD false)
+            else if fr.status == 206 then
+              fileVary (gzipApplies eff (withoutRange req) mime size) (eff.gzipVary.getD false)
+            else []) ++
+          addFor (eff.addHeaders.getD []) fr.status ∧
+        body = (if req.method == b!"HEAD" then none else fr.body)) ∧
+    (∀ (types : List (Bytes × Bytes)) (req : Request) (path : Bytes) (size : Nat) (mtime now : Int)
+      (eff : Settings) (m : Bytes) (sz : Nat) (hs : List (Bytes × Bytes)) (ps : List (Nat × Nat)) (sb : Bool),
+      filePlan types req path size mtime now eff none = .multipart m sz hs ps sb →
+      ∃ mime, ∀ f ∈ fileVary (gzipApplies eff (withoutRange req) mime size) (eff.gzipVary.getD false),
+        f ∈ hs) ∧
+    (∀ (h : HttpConf) (port : Nat) (tls : Bool) (sni : Option Bytes) (req : Request)
+      (vars : Server → Vars) (users : Bytes → List (Bytes × Bytes)) (hs : List (Bytes × Bytes)),
+      noSelection req.method = true →
+      header? hs b!"authorization" = header? req.headers b!"authorization" →
+      answerRequest h port tls sni { req with headers := hs } vars users =
+        answerRequest h port tls sni req vars users) ∧
+    (noSelection b!"CONNECT" = true ∧ noSelection b!"OPTIONS" = true ∧ noSelection b!"TRACE" = true ∧
+      noSelection b!"GET" = false ∧ noSelection b!"HEAD" = false ∧ noSelection b!"POST" = false) ∧
+    (∀ (h : HttpConf) (port : Nat) (req : Request) (vars : Server → Vars)
+      (users : Bytes → List (Bytes × Bytes)) (hs : List (Bytes × Bytes)),
+      header? hs b!"authorization" = header? req.headers b!"authorization" →
+      serveRequest h port { req with headers := hs } vars users = serveRequest h port req vars users) ∧
+    (∀ (h : HttpConf) (req : Request) (code : Nat) (ct body : Bytes) (ex : List (Bytes × Bytes)),
+      code ≠ 200 → condFinal h req (.simple code ct body ex) = .simple code ct body ex) ∧
+    (∀ n ∈ [b!"connection", b!"keep-alive", b!"te", b!"upgrade", b!"transfer-encoding",
+      b!"proxy-connection"], n ∈ framingHeaders) :=
+  ⟨Spec.fileTag_sameSecond, Spec.fileTag_older, Spec.filePlan_plain, Spec.filePlan_multipart_vary,
+    Spec.answerRequest_noSelection, Spec.noSelection_methods, Spec.serveRequest_headers,
+    fun h req code ct body ex hc => (Spec.condFinal_spec h req).2.2.2 code ct body ex hc,
+    Spec.framingHeaders_connection_specific⟩
+
+/-- **R72. A configuration cannot make a 401 without a challenge.** RFC 9110 §11.6.1, §15.5.2: a
+server generating a 401 must send `WWW-Authenticate` with at least one challenge. The 401s
+`auth_basic` makes carry `Basic realm=…` (R26, R32). No other source of the server's own answers
+can be 401: `nginx -t` refuses `return 401` and `limit_req_status`/`limit_conn_status 401` (nginx
+accepts them and sends a 401 without a challenge), and `try_files … =401` answers 500. (A 401
+relayed from an upstream is the upstream's, with its own fields, R31.)
+Source: RFC 9110 §11.6.1, §15.5.2; nginx `return`, `limit_req_status`, `try_files`. -/
+theorem R72_no_bare_401 :
+    (∀ (args : List Bytes) (c : Nat) (t : Option Bytes), parseReturn args = .ok (c, t) → c ≠ 401) ∧
+    (∀ c : Bytes, tryFilesCode c ≠ 401) ∧
+    (∀ (d : Directive) (n : Nat), limitStatusArg d = .ok n → n ≠ 401) ∧
+    (parseReturn [b!"401"] = .error "invalid return code" ∧ tryFilesCode b!"401" = 500 ∧
+      parseReturn [b!"403"] = .ok (403, none)) :=
+  ⟨Spec.parseReturn_not401, Spec.tryFilesCode_ne_401, Spec.limitStatusArg_ne_401,
+    Spec.refused_401_vectors⟩
 
 end LeanNginx.Requirements

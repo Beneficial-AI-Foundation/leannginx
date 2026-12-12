@@ -343,8 +343,12 @@ def parseUpstream (u : Bytes) : Except String Upstream := do
   pure { host := toStr h, port, uri := (fun p => 47 :: p) <$> path? }
 
 /-- Header names a configuration may not add: the server alone frames a response
-(`Content-Length`, `Transfer-Encoding`) and decides the connection's fate (`Connection`). -/
-def framingHeaders : List Bytes := [b!"content-length", b!"transfer-encoding", b!"connection"]
+(`Content-Length`, `Transfer-Encoding`) and decides the connection's fate (`Connection`), and the
+other connection-specific fields of RFC 9110 §7.6.1 (`Keep-Alive`, `TE`, `Upgrade`,
+`Proxy-Connection`) would have to be listed in a `Connection` field the server does not write. -/
+def framingHeaders : List Bytes :=
+  [b!"content-length", b!"transfer-encoding", b!"connection", b!"keep-alive", b!"te", b!"upgrade",
+   b!"proxy-connection"]
 
 /-- A `server_name` we can match: no `*` except as a leading `*.` (nginx also has trailing
 wildcards, `www.example.*`, which leannginx does not implement and therefore refuses). -/
@@ -355,8 +359,10 @@ def serverNameOk (n : Bytes) : Bool :=
 def errorPageCodeOk (k : Nat) : Bool := 300 ≤ k && k ≤ 599 && k != 304
 
 /-- `return` codes: a final status (200..599) or nginx's 444 (close without answering). 1xx would
-be read as an interim response and leave the client waiting; below 100 is not a status code. -/
-def returnCodeOk (c : Nat) : Bool := (200 ≤ c && c ≤ 599) || c == 444
+be read as an interim response and leave the client waiting; below 100 is not a status code.
+401 is refused (nginx accepts it): a 401 must carry a `WWW-Authenticate` challenge (RFC 9110
+§11.6.1), which only `auth_basic` gives. -/
+def returnCodeOk (c : Nat) : Bool := ((200 ≤ c && c ≤ 599) && c != 401) || c == 444
 
 def parseReturn (args : List Bytes) : Except String (Nat × Option Bytes) :=
   match args with
@@ -877,12 +883,13 @@ def errorPageArgs (d : Directive) : Except String (List (Nat × Bytes)) := do
 def paramVal (name : Bytes) (args : List Bytes) : Option Bytes :=
   (args.find? (isPrefixB (name ++ b!"="))).map (·.drop (name.length + 1))
 
-/-- A status code for `limit_req_status`/`limit_conn_status`: 400..599, as nginx. -/
+/-- A status code for `limit_req_status`/`limit_conn_status`: 400..599, as nginx, except 401 (a
+401 must carry a challenge, RFC 9110 §11.6.1, which a limit cannot give). -/
 def limitStatusArg (d : Directive) : Except String Nat := do
   let a ← oneArg d
   match parseNat? a with
-  | some n => if 400 ≤ n && n ≤ 599 then pure n
-              else throw s!"value must be between 400 and 599 in \"{toStr d.name}\" directive"
+  | some n => if 400 ≤ n && n ≤ 599 && n != 401 then pure n
+              else throw s!"value must be between 400 and 599, and not 401, in \"{toStr d.name}\" directive"
   | none => throw s!"invalid value \"{toStr a}\" in \"{toStr d.name}\" directive"
 
 /-- `limit_req zone=name [burst=n] [nodelay | delay=n]`: nginx refuses a missing zone, a burst or
@@ -1043,14 +1050,14 @@ def elabSetting (k : Known) (d : Directive) (s : Settings) : Except String Setti
     let n ← limitStatusArg d; let v ← setOnce d s.limitConnStatus n; pure { s with limitConnStatus := v }
   | _ => .error s!"\"{toStr d.name}\" is not a settings directive"
 
-/-- `try_files … =code`: the code must be written out (no variables) and be a status an error
-page can be shown for (`errorPageCodeOk`: 300..599 except 304). -/
+/-- `try_files … =code`: the code must be written out (no variables) and be an error status
+400..599 other than 401 (a 401 must carry a challenge, RFC 9110 §11.6.1). -/
 def checkTryFiles (args : List Bytes) : Except String Unit :=
   match args.getLast? with
   | some (61 :: code) =>
     match parseNat? code with
-    | some n => if 400 ≤ n && n ≤ 599 then .ok ()
-                else .error s!"invalid code \"{toStr code}\" in \"try_files\" (it must be 400..599)"
+    | some n => if 400 ≤ n && n ≤ 599 && n != 401 then .ok ()
+                else .error s!"invalid code \"{toStr code}\" in \"try_files\" (it must be 400..599, not 401)"
     | none => .error s!"invalid code \"{toStr code}\" in \"try_files\" (a literal status code is required)"
   | _ => .ok ()
 

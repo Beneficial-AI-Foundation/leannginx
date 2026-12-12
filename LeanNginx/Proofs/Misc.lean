@@ -134,10 +134,109 @@ theorem htmlEscape_safe : ∀ b, ∀ c ∈ htmlEscape b, c ≠ 60 ∧ c ≠ 62 �
 theorem fieldByteOk_nat : ∀ n, n < 256 → fieldByteOk n.toUInt8 = true → n ≠ 0 ∧ n ≠ 10 ∧ n ≠ 13 := by
   decide +kernel
 
+theorem dropWhile_head_not {p : UInt8 → Bool} : ∀ (l : Bytes) (c : UInt8),
+    (l.dropWhile p).head? = some c → p c = false
+  | [], c, h => by simp at h
+  | a :: l, c, h => by
+    rw [List.dropWhile_cons] at h
+    split at h
+    · exact dropWhile_head_not l c h
+    · rename_i ha; simp at h; subst h; simpa using ha
+
+theorem dropWhile_getLast {p : UInt8 → Bool} : ∀ (l : Bytes) (c : UInt8),
+    (l.dropWhile p).getLast? = some c → l.getLast? = some c
+  | [], c, h => by simp at h
+  | a :: l, c, h => by
+    rw [List.dropWhile_cons] at h
+    split at h
+    · have := dropWhile_getLast l c h
+      cases l with
+      | nil => simp at this
+      | cons b l' => rw [List.getLast?_cons_cons]; exact this
+    · exact h
+
+theorem mem_dropWhile {p : UInt8 → Bool} : ∀ (l : Bytes) (c : UInt8), c ∈ l.dropWhile p → c ∈ l
+  | [], c, h => by simp at h
+  | a :: l, c, h => by
+    rw [List.dropWhile_cons] at h
+    split at h
+    · exact List.mem_cons_of_mem _ (mem_dropWhile l c h)
+    · exact h
+
+theorem dropWhile_self {p : UInt8 → Bool} : ∀ (l : Bytes), (∀ c ∈ l, p c = false) → l.dropWhile p = l
+  | [], _ => rfl
+  | a :: l, h => by
+    rw [List.dropWhile_cons, if_neg (by simp [h a List.mem_cons_self])]
+
+theorem trimWS_mem (b : Bytes) (c : UInt8) (h : c ∈ trimWS b) : c ∈ b := by
+  unfold trimWS at h
+  rw [List.mem_reverse] at h
+  have h2 := mem_dropWhile _ c h
+  rw [List.mem_reverse] at h2
+  exact mem_dropWhile _ c h2
+
+/-- A trimmed value starts with no blank. -/
+theorem trimWS_head (b : Bytes) (c : UInt8) (h : (trimWS b).head? = some c) : isWS c = false := by
+  unfold trimWS at h
+  rw [List.head?_reverse] at h
+  have h2 := dropWhile_getLast _ c h
+  rw [List.getLast?_reverse] at h2
+  exact dropWhile_head_not _ c h2
+
+/-- A trimmed value ends with no blank. -/
+theorem trimWS_last (b : Bytes) (c : UInt8) (h : (trimWS b).getLast? = some c) : isWS c = false := by
+  unfold trimWS at h
+  rw [List.getLast?_reverse] at h
+  exact dropWhile_head_not _ c h
+
+theorem trimWS_noWS (b : Bytes) (h : ∀ c ∈ b, isWS c = false) : trimWS b = b := by
+  unfold trimWS
+  rw [dropWhile_self b h, dropWhile_self b.reverse (fun c hc => h c (List.mem_reverse.mp hc)),
+    List.reverse_reverse]
+
+theorem trimWS_eq_self (x : Bytes) (h1 : ∀ c, x.head? = some c → isWS c = false)
+    (h2 : ∀ c, x.getLast? = some c → isWS c = false) : trimWS x = x := by
+  unfold trimWS
+  have e1 : x.dropWhile isWS = x := by
+    cases x with
+    | nil => rfl
+    | cons a l => rw [List.dropWhile_cons, if_neg (by simp [h1 a rfl])]
+  rw [e1]
+  have e2 : x.reverse.dropWhile isWS = x.reverse := by
+    cases hx : x.reverse with
+    | nil => rfl
+    | cons a l =>
+      have : x.getLast? = some a := by rw [← List.head?_reverse, hx]; rfl
+      rw [List.dropWhile_cons, if_neg (by simp [h2 a this])]
+  rw [e2, List.reverse_reverse]
+
+theorem trimWS_cons_ws (c : UInt8) (x : Bytes) (hc : isWS c = true) : trimWS (c :: x) = trimWS x := by
+  unfold trimWS; rw [List.dropWhile_cons, if_pos hc]
+
+theorem trimWS_trimWS (b : Bytes) : trimWS (trimWS b) = trimWS b :=
+  trimWS_eq_self _ (trimWS_head b) (trimWS_last b)
+
+theorem mem_cleanValue (v : Bytes) (c : UInt8) (h : c ∈ cleanValue v) : fieldByteOk c = true := by
+  unfold cleanValue at h
+  exact (List.mem_filter.mp (trimWS_mem _ c h)).2
+
+theorem mem_cleanName (n : Bytes) (c : UInt8) (h : c ∈ cleanName n) : isTChar c = true := by
+  unfold cleanName at h
+  dsimp only at h
+  split at h
+  · simp at h; rcases h with rfl | rfl <;> decide
+  · exact (List.mem_filter.mp h).2
+
+theorem cleanName_ne_nil (n : Bytes) : cleanName n ≠ [] := by
+  unfold cleanName
+  dsimp only
+  split
+  · simp
+  · rename_i h; simpa using h
+
 theorem cleanValue_safe (v : Bytes) : ∀ c ∈ cleanValue v, c ≠ 0 ∧ c ≠ 10 ∧ c ≠ 13 := by
   intro c hc
-  simp only [cleanValue, List.mem_filter] at hc
-  have := fieldByteOk_nat c.toNat c.toNat_lt (by simpa using hc.2)
+  have := fieldByteOk_nat c.toNat c.toNat_lt (by simpa using mem_cleanValue v c hc)
   refine ⟨?_, ?_, ?_⟩ <;> intro e <;> subst e <;> simp at this
 
 theorem tchar_nat : ∀ n, n < 256 → isTChar n.toUInt8 = true →
@@ -146,8 +245,7 @@ theorem tchar_nat : ∀ n, n < 256 → isTChar n.toUInt8 = true →
 
 theorem cleanName_safe (n : Bytes) : ∀ c ∈ cleanName n, c ≠ 0 ∧ c ≠ 10 ∧ c ≠ 13 ∧ c ≠ 32 ∧ c ≠ 58 := by
   intro c hc
-  simp only [cleanName, List.mem_filter] at hc
-  have := tchar_nat c.toNat c.toNat_lt (by simpa using hc.2)
+  have := tchar_nat c.toNat c.toNat_lt (by simpa using mem_cleanName n c hc)
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> intro e <;> subst e <;> simp at this
 
 /-! ## Ranges -/

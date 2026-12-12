@@ -437,8 +437,8 @@ theorem renderField_shape (f : Bytes × Bytes) :
     renderField f = cleanName f.1 ++ [58, 32] ++ cleanValue f.2 ++ [13, 10] ∧
       ∀ c ∈ cleanName f.1, isTChar c = true ∧ isWS c = false := by
   refine ⟨by simp [renderField, crlf], fun c hc => ?_⟩
-  simp only [cleanName, List.mem_filter] at hc
-  exact ⟨hc.2, tchar_not_ws c hc.2⟩
+  have h2 := mem_cleanName f.1 c hc
+  exact ⟨h2, tchar_not_ws c h2⟩
 
 /-- **No whitespace between the start line and the first field** (RFC 9112 §2.2). In every
 response head, the byte after the status line is not a space or tab (it is the first field's
@@ -980,11 +980,15 @@ theorem filePlan_head (types : List (Bytes × Bytes)) (req : Request) (path : By
         intro t l; simp [preconditions]
       simp only [fileResponse, fileAnswer, h1, h3]
     have hg : gzipApplies eff { req with method := b!"HEAD" } = gzipApplies eff { req with method := b!"GET" } := rfl
-    simp only [hf, hg]
+    have hg2 : gzipApplies eff (withoutRange { req with method := b!"HEAD" }) =
+        gzipApplies eff (withoutRange { req with method := b!"GET" }) := rfl
+    simp only [hf, hg, hg2]
     generalize gzipApplies eff { req with method := b!"GET" }
       (mimeFor types (eff.defaultType.getD b!"text/plain") path) size = gz
+    generalize gzipApplies eff (withoutRange { req with method := b!"GET" })
+      (mimeFor types (eff.defaultType.getD b!"text/plain") path) size = gz2
     generalize fileResponse { req with method := b!"GET" }
-      (mimeFor types (eff.defaultType.getD b!"text/plain") path) size mtime now (fileTag gz size mtime) = fr
+      (mimeFor types (eff.defaultType.getD b!"text/plain") path) size mtime now (fileTag (gz || sameSecond mtime now) size mtime) = fr
     cases hA : (fr.status == 200 && gz) <;> cases hB : (fr.status == 412) <;>
       cases hC : (fr.status == 416) <;> cases hD : fr.parts.isEmpty <;>
       simp [hA, hB, hC, hD, plainPlan]
@@ -1001,13 +1005,13 @@ theorem filePlan_304_no_length (types : List (Bytes × Bytes)) (req : Request) (
   obtain ⟨mime, hst, hhs, hb⟩ := filePlan_plain types req path size mtime now eff 304 hs body h
   have hs304 := hst.symm
   rw [fileResponse_status] at hs304
-  generalize hfa : fileAnswer req size (fileTag (gzipApplies eff req mime size) size mtime)
+  generalize hfa : fileAnswer req size (fileTag (gzipApplies eff req mime size || sameSecond mtime now) size mtime)
     (lastModified mtime now) now = fa at hs304
   cases fa <;> simp at hs304
-  have hfr : fileResponse req mime size mtime now (fileTag (gzipApplies eff req mime size) size mtime) =
+  have hfr : fileResponse req mime size mtime now (fileTag (gzipApplies eff req mime size || sameSecond mtime now) size mtime) =
       { status := 304, body := none,
         headers := [(b!"Last-Modified", httpDate (lastModified mtime now)),
-          (b!"ETag", fileTag (gzipApplies eff req mime size) size mtime)] } := by
+          (b!"ETag", fileTag (gzipApplies eff req mime size || sameSecond mtime now) size mtime)] } := by
     unfold fileResponse; simp only; rw [hfa]
   rw [hfr] at hhs hb
   simp only at hhs hb
@@ -1285,24 +1289,31 @@ theorem filePlan_fields_distinct (types : List (Bytes × Bytes)) (req : Request)
     obtain ⟨mime, -, rfl, -⟩ := filePlan_plain types req path size mtime now eff st hs b h
     rw [ha]
     generalize gzipApplies eff req mime size = gz
+    generalize gzipApplies eff (withoutRange req) mime size = gz2
     generalize eff.gzipVary.getD false = vary
-    rcases fileResponse_cases req mime size mtime now (fileTag gz size mtime) with
+    rcases fileResponse_cases req mime size mtime now (fileTag (gz || sameSecond mtime now) size mtime) with
       ⟨h1, h2⟩ | ⟨h1, h2⟩ | ⟨rr, h2⟩
     · rw [h1, h2]
-      cases gz <;> cases vary <;>
+      cases gz <;> cases gz2 <;> cases vary <;>
         simp only [fileVary, baseHeaders, connHeader, List.map, List.cons_append,
           List.nil_append, List.append_nil, Bool.and_true, Bool.and_false, Bool.false_eq_true,
           ite_true, ite_false, beq_self_eq_true] <;> decide
     · rw [h1, h2]
       simp only [baseHeaders, connHeader, List.map, List.cons_append,
         List.nil_append, List.append_nil, ite_false]
-      cases keep <;> cases gz <;> cases vary <;> decide
-    · have hn : ((rangeResponse mime size (fileTag gz size mtime) (httpDate (lastModified mtime now))
+      cases keep <;> cases gz <;> cases gz2 <;> cases vary <;> decide
+    · have hn : ((rangeResponse mime size (fileTag (gz || sameSecond mtime now) size mtime) (httpDate (lastModified mtime now))
           rr).status == 304) = false := by cases rr <;> rfl
       rw [h2, hn]
       cases rr <;> simp only [rangeResponse, baseHeaders, connHeader, List.map, List.cons_append,
         List.nil_append, List.append_nil, ite_false, Bool.false_eq_true] <;>
-        cases keep <;> decide
+        cases keep <;> cases gz2 <;> cases vary <;>
+        first
+          | decide
+          | (simp only [show ((200 : Nat) == 206) = false from rfl, show ((206 : Nat) == 206) = true from rfl,
+              show ((416 : Nat) == 206) = false from rfl, ite_true, ite_false, Bool.false_eq_true,
+              fileVary, List.map, List.cons_append, List.nil_append, List.append_nil,
+              Bool.and_true, Bool.and_false]; decide)
   · intro l hd sb h z
     simp only [filePlan] at h
     split at h

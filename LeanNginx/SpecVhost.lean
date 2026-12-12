@@ -1248,10 +1248,14 @@ theorem answerRequest_locations (h : HttpConf) (port : Nat) (tls : Bool) (sni : 
 theorem locByte_field (c : UInt8) (h : locByteOk c = true) : fieldByteOk c = true :=
   u8_forall_rfc (P := fun c => locByteOk c = true → fieldByteOk c = true) (by decide +kernel) c h
 
+theorem locByte_not_ws (c : UInt8) (h : locByteOk c = true) : isWS c = false :=
+  u8_forall_rfc (P := fun c => locByteOk c = true → isWS c = false) (by decide +kernel) c h
+
 theorem cleanValue_location (loc : Bytes) (h : ∀ c ∈ loc, locByteOk c = true) :
     cleanValue loc = loc := by
   unfold cleanValue
-  exact List.filter_eq_self.mpr (fun c hc => locByte_field c (h c hc))
+  rw [List.filter_eq_self.mpr (fun c hc => locByte_field c (h c hc))]
+  exact trimWS_noWS loc (fun c hc => locByte_not_ws c (h c hc))
 
 /-! ## 4. `nginx -t`: no redirect through an empty `$server_name` -/
 
@@ -1499,9 +1503,7 @@ theorem parseVersion_ok (v : Bytes) (m : Nat) :
 
 /-- **Response field names are made of `tchar`s** (RFC 9110 §5.1): `renderHead` writes
 `cleanName n`, which keeps exactly the token bytes of `n`. -/
-theorem cleanName_tchar (n : Bytes) : ∀ c ∈ cleanName n, isTChar c = true := by
-  intro c hc
-  unfold cleanName at hc
-  exact (List.mem_filter.mp hc).2
+theorem cleanName_tchar (n : Bytes) : ∀ c ∈ cleanName n, isTChar c = true :=
+  fun c hc => mem_cleanName n c hc
 
 end LeanNginx.Spec
