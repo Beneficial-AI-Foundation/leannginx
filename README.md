@@ -525,9 +525,12 @@ Where the time goes, and what was done about it:
   of its directive (nginx only warns).
 - `limit_req`/`limit_conn` (R55–R57): keyed on `$binary_remote_addr` only; zones need
   `worker_processes 1` (state lives in one process, no shared memory); no `limit_req_dry_run`,
-  `limit_*_log_level` or `limit_rate`. A zone's list that is full and holds no state that could be
-  dropped refuses a new client (nginx evicts the least recently used state); the limiter's
-  clock, the delay's sleep and freeing a request's places are done by the shell.
+  `limit_*_log_level` or `limit_rate`. A full `limit_req` list evicts its least recently
+  written state (R69) as nginx evicts the least recently used one, but per list of 8 states
+  rather than per zone, and the evicted bucket stays as the list's debt, which a new client in
+  that list starts from until it leaks (nginx starts it empty); so R55's per-client bound holds
+  however many addresses share a list. A full `limit_conn` list refuses, as in nginx. The
+  shell's limiter I/O (clock, delay, giving places back) is proved over the model (R67).
 - Limits leannginx does not take from the configuration (`keepalive_requests`,
   `client_header_timeout`, body, send and proxy timeouts) and the TLS knobs (`ssl_protocols`,
   `ssl_ciphers`, …) are accepted with a `-t` warning and have no effect (R54): its built-in 60 s

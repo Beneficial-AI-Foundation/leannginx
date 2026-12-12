@@ -24,9 +24,14 @@ states, as nginx's documentation counts). A key lives in the list its address ha
 (`keySet`). A new key takes a free place in that list, or the place of a state that no longer
 matters: a request state whose bucket has drained so far that the key behaves as a new one
 (`reqStale`), a connection state whose count is 0 (removed at once). When there is no such place,
-the request is refused with the zone's status (nginx would evict the least recently used state
-there, which lets that key start again with an empty bucket). So a key's bucket is never reset
-early, and the bound of `SpecLimit.lean` holds for every arrival sequence of every key.
+`limit_conn` refuses the request (as nginx, which answers `limit_conn_status` when its zone is
+full), and `limit_req` evicts the list's least recently written state, as nginx evicts the least
+recently used one (`ngx_http_limit_req_expire`). Unlike nginx, the evicted bucket is not
+forgotten: the list keeps one *debt* state (`Table.floor`), the largest level an evicted state
+would have now, which leaks like any other; a key without a state in that list starts from it
+instead of from 0. So a new client is never refused for lack of room, while evicting a client's
+state (by many other addresses sharing its list) never resets its bucket early, and the window
+bound of R55 holds for every arrival sequence of every key.
 -/
 namespace LeanNginx
 
@@ -76,9 +81,11 @@ def keyNum : ClientAddr → Nat
 
 /-- The list a key lives in: its number mixed with the shell's random `seed`, modulo the number of
 lists. Which list it is does not matter to the bounds (they hold for every choice); the mixing only
-makes it hard for a client to pick addresses that share another client's list. -/
+makes it hard for a client to pick addresses that share another client's list. (The constant is
+the first factor: `Nat.mul` recurses on its second argument, so the kernel never unfolds the
+constant when it meets `keySet` of an unknown key.) -/
 def keySet (seed sets : Nat) (k : ClientAddr) : Nat :=
-  ((keyNum k + seed) * 11400714819323198485 % 18446744073709551616) % (max 1 sets)
+  (11400714819323198485 * (keyNum k + seed) % 18446744073709551616) % (max 1 sets)
 
 /-! ## `limit_req` -/
 
@@ -121,32 +128,74 @@ def bucketPut {α : Type} (drop : α → Bool) (k : ClientAddr) (v : α) (b : Bu
     | some victim => some ((k, v) :: b.filter (fun e => e.1 != victim.1))
     | none => none
 
-/-- A zone's lists. -/
-abbrev Table (α : Type) := Array (Bucket α)
+/-- A zone's lists, each with its debt (`none` until the list had to evict a state that still
+mattered; only `limit_req` zones evict). -/
+abbrev Table (α : Type) := Array (Bucket α × Option α)
 
 /-- An empty zone of `sets` lists. -/
-def Table.empty {α : Type} (sets : Nat) : Table α := Array.replicate (max 1 sets) []
+def Table.empty {α : Type} (sets : Nat) : Table α := Array.replicate (max 1 sets) ([], none)
+
+/-- Key `k`'s list and its debt. -/
+def Table.slot {α : Type} (t : Table α) (seed : Nat) (k : ClientAddr) : Bucket α × Option α :=
+  (t[keySet seed t.size k]?).getD ([], none)
 
 def Table.bucket {α : Type} (t : Table α) (seed : Nat) (k : ClientAddr) : Bucket α :=
-  (t[keySet seed t.size k]?).getD []
+  match t[keySet seed t.size k]? with
+  | some p => p.1
+  | none => []
+
+/-- The debt of `k`'s list. -/
+def Table.floor {α : Type} (t : Table α) (seed : Nat) (k : ClientAddr) : Option α :=
+  match t[keySet seed t.size k]? with
+  | some p => p.2
+  | none => none
 
 def Table.lookup {α : Type} (t : Table α) (seed : Nat) (k : ClientAddr) : Option α :=
   (t.bucket seed k).lookup k
 
+/-- The state a request of `k` starts from: its own, else its list's debt. -/
+def Table.eff {α : Type} (t : Table α) (seed : Nat) (k : ClientAddr) : Option α :=
+  (t.lookup seed k).or (t.floor seed k)
+
 /-- `put` `(k, v)` into `k`'s list (`bucketPut`); `none` when that list has no place. -/
 def Table.put {α : Type} (t : Table α) (seed : Nat) (drop : α → Bool) (k : ClientAddr) (v : α) :
     Option (Table α) :=
-  (bucketPut drop k v (t.bucket seed k)).map fun b => t.setIfInBounds (keySet seed t.size k) b
+  (bucketPut drop k v (t.bucket seed k)).map fun b =>
+    t.setIfInBounds (keySet seed t.size k) (b, t.floor seed k)
+
+/-- `put` `(k, v)`, and when `k`'s list has no place (full of states that matter), evict its least
+recently written state (the last: every put places its key first), as nginx evicts the least
+recently used node (`ngx_http_limit_req_expire`), folding it into the list's debt with `merge`. -/
+def Table.putEvict {α : Type} (t : Table α) (seed : Nat) (drop : α → Bool) (merge : Option α → α → α)
+    (k : ClientAddr) (v : α) : Table α :=
+  match t.put seed drop k v with
+  | some t' => t'
+  | none =>
+    t.setIfInBounds (keySet seed t.size k)
+      ((k, v) :: (t.bucket seed k).dropLast,
+        match (t.bucket seed k).getLast? with
+        | some e => some (merge (t.floor seed k) e.2)
+        | none => t.floor seed k)
+
+/-- What is left of a state's level at `now` (milli-requests): `excess` minus the leak since
+`last`. -/
+def drained (rate now : Nat) (n : ReqNode) : Nat := n.excess - leak rate (now - n.last)
+
+/-- A list's debt after evicting the state `n` at `now`: the larger of what is left of `n` and of
+the old debt, as a state written at `now`. -/
+def reqMerge (rate now : Nat) (fl : Option ReqNode) (n : ReqNode) : ReqNode :=
+  { excess := max (drained rate now n) ((fl.map (drained rate now)).getD 0), last := now }
 
 /-- The decision of one zone for a request of key `k` at `now` with `burst`: `some (level, table)`
-when it is let through (the table with the new state), `none` when it is refused (bucket full, or
-no place for a new key). -/
+when it is let through (the table with the new state), `none` when it is refused (the bucket is
+full). The key's bucket is its state, else its list's debt (`Table.eff`); a list with no place
+evicts (`Table.putEvict`), so a request is never refused for lack of room. -/
 def reqTry (rate seed : Nat) (t : Table ReqNode) (k : ClientAddr) (now burst : Nat) :
     Option (Nat × Table ReqNode) :=
-  let old := t.lookup seed k
+  let old := t.eff seed k
   let e := reqLevel rate now old
   if e ≤ burst * 1000 then
-    (t.put seed (reqStale rate now) k (reqNodeAfter now e old)).map (e, ·)
+    some (e, t.putEvict seed (reqStale rate now) (reqMerge rate now) k (reqNodeAfter now e old))
   else none
 
 /-- The delay nginx imposes on a request let through with level `e` (ms): none with `nodelay`,
@@ -170,7 +219,7 @@ def connRelease (seed : Nat) (t : Table Nat) (k : ClientAddr) : Table Nat :=
   let b := t.bucket seed k
   let c := (b.lookup k).getD 0
   let b' := if c ≤ 1 then b.filter (·.1 != k) else (k, c - 1) :: b.filter (·.1 != k)
-  t.setIfInBounds (keySet seed t.size k) b'
+  t.setIfInBounds (keySet seed t.size k) (b', t.floor seed k)
 
 /-! ## The limiter: every zone, and one request's decision -/
 

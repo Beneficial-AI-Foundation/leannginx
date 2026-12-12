@@ -6,6 +6,10 @@ bound, and the leaky-bucket invariant. -/
 namespace LeanNginx.Proofs
 open LeanNginx
 
+/- `keySet` multiplies by a 64-bit constant: a definitional unfolding of it (e.g. `rfl` deciding
+`keySet … = i`) never ends. Proofs only use its bound `keySet_lt`. -/
+attribute [local irreducible] keySet
+
 /-! ## Lists of (key, state) -/
 
 theorem lookup_filter_ne {α : Type} (x y : ClientAddr) : ∀ b : Bucket α,
@@ -129,7 +133,8 @@ theorem keySet_lt (seed n : Nat) (k : ClientAddr) (h : 0 < n) : keySet seed n k 
 
 theorem table_put_eq {α : Type} (t t' : Table α) (seed : Nat) (drop : α → Bool) (k : ClientAddr) (v : α)
     (h : t.put seed drop k v = some t') :
-    ∃ b', bucketPut drop k v (t.bucket seed k) = some b' ∧ t' = t.setIfInBounds (keySet seed t.size k) b' := by
+    ∃ b', bucketPut drop k v (t.bucket seed k) = some b' ∧
+      t' = t.setIfInBounds (keySet seed t.size k) (b', t.floor seed k) := by
   unfold Table.put at h
   cases hb : bucketPut drop k v (t.bucket seed k) with
   | none => rw [hb] at h; cases h
@@ -140,15 +145,50 @@ theorem table_put_size {α : Type} (t t' : Table α) (seed : Nat) (drop : α →
   obtain ⟨b', _, rfl⟩ := table_put_eq t t' seed drop k v h
   simp
 
-theorem table_bucket_set {α : Type} (t : Table α) (seed : Nat) (i : Nat) (b : Bucket α) (k : ClientAddr)
-    (hi : i < t.size) :
-    Table.bucket (t.setIfInBounds i b) seed k = if keySet seed t.size k = i then b else t.bucket seed k := by
-  unfold Table.bucket
+theorem table_slot_set {α : Type} (t : Table α) (seed : Nat) (i : Nat) (x : Bucket α × Option α)
+    (k : ClientAddr) (hi : i < t.size) :
+    Table.slot (t.setIfInBounds i x) seed k = if keySet seed t.size k = i then x else t.slot seed k := by
+  unfold Table.slot
   rw [Array.size_setIfInBounds, Array.getElem?_setIfInBounds]
   by_cases he : i = keySet seed t.size k
   · subst he; simp [hi]
   · have : keySet seed t.size k ≠ i := fun e => he e.symm
     simp [he, this]
+
+theorem bucket_slot {α : Type} (t : Table α) (seed : Nat) (k : ClientAddr) :
+    t.bucket seed k = (t.slot seed k).1 := by
+  unfold Table.bucket Table.slot
+  cases t[keySet seed t.size k]? <;> rfl
+
+theorem floor_slot {α : Type} (t : Table α) (seed : Nat) (k : ClientAddr) :
+    t.floor seed k = (t.slot seed k).2 := by
+  unfold Table.floor Table.slot
+  cases t[keySet seed t.size k]? <;> rfl
+
+theorem table_bucket_set {α : Type} (t : Table α) (seed : Nat) (i : Nat) (x : Bucket α × Option α)
+    (k : ClientAddr) (hi : i < t.size) :
+    Table.bucket (t.setIfInBounds i x) seed k = if keySet seed t.size k = i then x.1 else t.bucket seed k := by
+  rw [bucket_slot, bucket_slot, table_slot_set t seed i x k hi]
+  by_cases hc : keySet seed t.size k = i
+  · rw [ite_cond_eq_true _ _ (eq_true hc), ite_cond_eq_true _ _ (eq_true hc)]
+  · rw [ite_cond_eq_false _ _ (eq_false hc), ite_cond_eq_false _ _ (eq_false hc)]
+
+theorem table_floor_set {α : Type} (t : Table α) (seed : Nat) (i : Nat) (x : Bucket α × Option α)
+    (k : ClientAddr) (hi : i < t.size) :
+    Table.floor (t.setIfInBounds i x) seed k = if keySet seed t.size k = i then x.2 else t.floor seed k := by
+  rw [floor_slot, floor_slot, table_slot_set t seed i x k hi]
+  by_cases hc : keySet seed t.size k = i
+  · rw [ite_cond_eq_true _ _ (eq_true hc), ite_cond_eq_true _ _ (eq_true hc)]
+  · rw [ite_cond_eq_false _ _ (eq_false hc), ite_cond_eq_false _ _ (eq_false hc)]
+
+/-- Keys of one list share its debt. -/
+theorem floor_same {α : Type} (t : Table α) (seed : Nat) (k k' : ClientAddr)
+    (he : keySet seed t.size k' = keySet seed t.size k) : t.floor seed k' = t.floor seed k := by
+  unfold Table.floor; rw [he]
+
+theorem bucket_same {α : Type} (t : Table α) (seed : Nat) (k k' : ClientAddr)
+    (he : keySet seed t.size k' = keySet seed t.size k) : t.bucket seed k' = t.bucket seed k := by
+  unfold Table.bucket; rw [he]
 
 theorem table_put_self {α : Type} (t t' : Table α) (seed : Nat) (drop : α → Bool) (k : ClientAddr) (v : α)
     (hs : 0 < t.size) (h : t.put seed drop k v = some t') : t'.lookup seed k = some v := by
@@ -157,6 +197,15 @@ theorem table_put_self {α : Type} (t t' : Table α) (seed : Nat) (drop : α →
   rw [table_bucket_set _ _ _ _ _ (keySet_lt _ _ _ hs)]
   simp only [↓reduceIte]
   exact bucketPut_self drop k v _ b' hb
+
+/-- A put leaves every debt as it was. -/
+theorem table_put_floor {α : Type} (t t' : Table α) (seed : Nat) (drop : α → Bool) (k k' : ClientAddr)
+    (v : α) (hs : 0 < t.size) (h : t.put seed drop k v = some t') : t'.floor seed k' = t.floor seed k' := by
+  obtain ⟨b', hb, rfl⟩ := table_put_eq t t' seed drop k v h
+  rw [table_floor_set _ _ _ _ _ (keySet_lt _ _ _ hs)]
+  split
+  · rename_i he; exact (floor_same t seed k k' he).symm
+  · rfl
 
 theorem table_put_other {α : Type} (t t' : Table α) (seed : Nat) (drop : α → Bool) (k k' : ClientAddr)
     (v : α) (hs : 0 < t.size) (h : t.put seed drop k v = some t') (hk : k' ≠ k) :
@@ -167,23 +216,33 @@ theorem table_put_other {α : Type} (t t' : Table α) (seed : Nat) (drop : α �
   rw [table_bucket_set _ _ _ _ _ (keySet_lt _ _ _ hs)]
   by_cases he : keySet seed t.size k' = keySet seed t.size k
   · simp only [he, ↓reduceIte]
-    have hbk : t.bucket seed k' = t.bucket seed k := by unfold Table.bucket; rw [he]
-    rw [hbk]
+    rw [bucket_same t seed k k' he]
     exact bucketPut_other drop k k' v _ b' hb hk
   · left; simp [he]
 
-theorem table_set_other {α : Type} (t : Table α) (seed : Nat) (k k' : ClientAddr) (b : Bucket α)
-    (hs : 0 < t.size) (hb : ∀ k'', k'' ≠ k → b.lookup k'' = (t.bucket seed k).lookup k'') (hk : k' ≠ k) :
-    Table.lookup (t.setIfInBounds (keySet seed t.size k) b) seed k' = t.lookup seed k' := by
+theorem table_set_other {α : Type} (t : Table α) (seed : Nat) (k k' : ClientAddr) (x : Bucket α × Option α)
+    (hs : 0 < t.size) (hb : ∀ k'', k'' ≠ k → x.1.lookup k'' = (t.bucket seed k).lookup k'') (hk : k' ≠ k) :
+    Table.lookup (t.setIfInBounds (keySet seed t.size k) x) seed k' = t.lookup seed k' := by
   unfold Table.lookup
   rw [table_bucket_set _ _ _ _ _ (keySet_lt _ _ _ hs)]
   by_cases he : keySet seed t.size k' = keySet seed t.size k
   · simp only [he, ↓reduceIte]
-    rw [hb k' hk]; unfold Table.bucket; rw [he]
+    rw [hb k' hk, bucket_same t seed k k' he]
   · simp [he]
 
-/-- Every list of a table keeps at most `zoneWays` states, and the table keeps its size. -/
-def Table.Bounded {α : Type} (t : Table α) : Prop := ∀ b ∈ t, b.length ≤ zoneWays
+/-- Every list of a table keeps at most `zoneWays` states (and its one debt). -/
+def Table.Bounded {α : Type} (t : Table α) : Prop := ∀ x ∈ t, x.1.length ≤ zoneWays
+
+theorem slot_mem_table {α : Type} (t : Table α) (seed : Nat) (k : ClientAddr) (hs : 0 < t.size) :
+    t.slot seed k ∈ t := by
+  unfold Table.slot
+  have hi := keySet_lt seed t.size k hs
+  rw [Array.getElem?_eq_getElem hi]
+  exact Array.getElem_mem hi
+
+theorem bucket_bounded {α : Type} (t : Table α) (seed : Nat) (k : ClientAddr) (hs : 0 < t.size)
+    (hb : Table.Bounded t) : (t.bucket seed k).length ≤ zoneWays := by
+  rw [bucket_slot]; exact hb _ (slot_mem_table t seed k hs)
 
 theorem table_put_bounded {α : Type} (t t' : Table α) (seed : Nat) (drop : α → Bool) (k : ClientAddr)
     (v : α) (hs : 0 < t.size) (h : t.put seed drop k v = some t') (hb : Table.Bounded t) :
@@ -193,11 +252,160 @@ theorem table_put_bounded {α : Type} (t t' : Table α) (seed : Nat) (drop : α 
   rcases Array.mem_or_eq_of_mem_setIfInBounds hx with hx | hx
   · exact hb x hx
   · subst hx
-    apply bucketPut_length drop k v _ x hp
-    unfold Table.bucket
-    have hi := keySet_lt seed t.size k hs
-    rw [Array.getElem?_eq_getElem hi]
-    exact hb _ (Array.getElem_mem hi)
+    exact bucketPut_length drop k v _ b' hp (bucket_bounded t seed k hs hb)
+
+/-! ## Eviction -/
+
+/-- Dropping a list's last pair changes a key's state only when that pair was the key's one. -/
+theorem lookup_dropLast {α : Type} (k' : ClientAddr) : ∀ b : Bucket α,
+    b.dropLast.lookup k' = b.lookup k' ∨
+      (b.dropLast.lookup k' = none ∧ ∃ e, b.getLast? = some e ∧ b.lookup k' = some e.2)
+  | [] => .inl rfl
+  | [(a, w)] => by
+    by_cases h : k' = a
+    · right; subst h; simp [List.lookup_cons]
+    · left
+      have : (k' == a) = false := by simpa using h
+      simp [List.lookup_cons, this]
+  | (a, w) :: y :: rest => by
+    have ih := lookup_dropLast k' (y :: rest)
+    have hd : ((a, w) :: y :: rest).dropLast = (a, w) :: (y :: rest).dropLast := rfl
+    have hl : ((a, w) :: y :: rest).getLast? = (y :: rest).getLast? := by simp [List.getLast?_cons]
+    rw [hd, hl]
+    by_cases h : k' = a
+    · left; subst h; simp [List.lookup_cons]
+    · have : (k' == a) = false := by simpa using h
+      simp only [List.lookup_cons, this]
+      exact ih
+
+theorem putEvict_size {α : Type} (t : Table α) (seed : Nat) (drop : α → Bool) (merge : Option α → α → α)
+    (k : ClientAddr) (v : α) : (t.putEvict seed drop merge k v).size = t.size := by
+  unfold Table.putEvict
+  split
+  · rename_i t' h; exact table_put_size _ _ _ _ _ _ h
+  · simp
+
+theorem putEvict_self {α : Type} (t : Table α) (seed : Nat) (drop : α → Bool) (merge : Option α → α → α)
+    (k : ClientAddr) (v : α) (hs : 0 < t.size) : (t.putEvict seed drop merge k v).lookup seed k = some v := by
+  unfold Table.putEvict
+  split
+  · rename_i t' h; exact table_put_self _ _ _ _ _ _ hs h
+  · unfold Table.lookup
+    rw [table_bucket_set _ _ _ _ _ (keySet_lt _ _ _ hs)]
+    simp
+
+/-- After a put with eviction, a debt is the old one or a merge. -/
+theorem putEvict_floor {α : Type} (t : Table α) (seed : Nat) (drop : α → Bool) (merge : Option α → α → α)
+    (k k' : ClientAddr) (v : α) (hs : 0 < t.size) :
+    (t.putEvict seed drop merge k v).floor seed k' = t.floor seed k' ∨
+      ∃ fl x, (t.putEvict seed drop merge k v).floor seed k' = some (merge fl x) := by
+  unfold Table.putEvict
+  split
+  · rename_i t' h; exact .inl (table_put_floor _ _ _ _ _ _ _ hs h)
+  · rw [table_floor_set _ _ _ _ _ (keySet_lt _ _ _ hs)]
+    split
+    · rename_i he
+      dsimp only
+      split
+      · rename_i e _; exact .inr ⟨_, _, rfl⟩
+      · exact .inl (floor_same t seed k k' he).symm
+    · exact .inl rfl
+
+/-- After a put with eviction for `k`, another key keeps its state and debt; or its state was one
+`drop` allowed to drop and was dropped (the debt unchanged); or its list evicted its last pair
+`e` (the least recently written), the debt became `merge` of the old debt and `e`'s state, and the
+key kept its state or was that pair. -/
+theorem putEvict_other {α : Type} (t : Table α) (seed : Nat) (drop : α → Bool) (merge : Option α → α → α)
+    (k k' : ClientAddr) (v : α) (hs : 0 < t.size) (hk : k' ≠ k) :
+    ((t.putEvict seed drop merge k v).lookup seed k' = t.lookup seed k' ∧
+      (t.putEvict seed drop merge k v).floor seed k' = t.floor seed k') ∨
+    (∃ n, t.lookup seed k' = some n ∧ drop n = true ∧ (t.putEvict seed drop merge k v).lookup seed k' = none ∧
+      (t.putEvict seed drop merge k v).floor seed k' = t.floor seed k') ∨
+    (∃ e : ClientAddr × α, (t.putEvict seed drop merge k v).floor seed k' = some (merge (t.floor seed k') e.2) ∧
+      ((t.putEvict seed drop merge k v).lookup seed k' = t.lookup seed k' ∨
+        ((t.putEvict seed drop merge k v).lookup seed k' = none ∧ t.lookup seed k' = some e.2))) := by
+  unfold Table.putEvict
+  split
+  · rename_i t' h
+    have hf := table_put_floor _ _ _ _ _ k' _ hs h
+    rcases table_put_other _ _ _ _ _ k' _ hs h hk with he | ⟨n, ho, hd, hn⟩
+    · exact .inl ⟨he, hf⟩
+    · exact .inr (.inl ⟨n, ho, hd, hn, hf⟩)
+  · have hi := keySet_lt seed t.size k hs
+    by_cases he : keySet seed t.size k' = keySet seed t.size k
+    · have hne : (k' == k) = false := by simpa using hk
+      have hb := bucket_same t seed k k' he
+      have hfl := floor_same t seed k k' he
+      unfold Table.lookup
+      rw [table_bucket_set _ _ _ _ _ hi, table_floor_set _ _ _ _ _ hi]
+      simp only [he, ↓reduceIte, List.lookup_cons, hne, hb, hfl]
+      cases hl : (t.bucket seed k).getLast? with
+      | none =>
+        left
+        have : t.bucket seed k = [] := List.getLast?_eq_none_iff.mp hl
+        simp [this]
+      | some e =>
+        right; right
+        refine ⟨e, rfl, ?_⟩
+        rcases lookup_dropLast k' (t.bucket seed k) with h1 | ⟨h1, e', he', h2⟩
+        · exact .inl h1
+        · rw [hl] at he'; cases he'
+          exact .inr ⟨h1, h2⟩
+    · left
+      unfold Table.lookup
+      rw [table_bucket_set _ _ _ _ _ hi, table_floor_set _ _ _ _ _ hi]
+      simp [he]
+
+theorem putEvict_bounded {α : Type} (t : Table α) (seed : Nat) (drop : α → Bool) (merge : Option α → α → α)
+    (k : ClientAddr) (v : α) (hs : 0 < t.size) (hb : Table.Bounded t) :
+    Table.Bounded (t.putEvict seed drop merge k v) := by
+  unfold Table.putEvict
+  split
+  · rename_i t' h; exact table_put_bounded _ _ _ _ _ _ hs h hb
+  · intro x hx
+    rcases Array.mem_or_eq_of_mem_setIfInBounds hx with hx | hx
+    · exact hb x hx
+    · subst hx
+      have h1 := bucket_bounded t seed k hs hb
+      simp only [List.length_cons, List.length_dropLast]
+      have : 1 ≤ zoneWays := by decide
+      omega
+
+/-- **Eviction is of the least recently written state.** When `k`'s list has no place (`put`
+fails), the list becomes `k`'s new pair followed by the old list without its last pair, and the
+debt becomes `merge` of the old debt and that last pair's state. Every put places its key first,
+so the last pair is the one written least recently. -/
+theorem putEvict_full {α : Type} (t : Table α) (seed : Nat) (drop : α → Bool) (merge : Option α → α → α)
+    (k : ClientAddr) (v : α) (hs : 0 < t.size) (hn : t.put seed drop k v = none) (e : ClientAddr × α)
+    (hl : (t.bucket seed k).getLast? = some e) :
+    (t.putEvict seed drop merge k v).bucket seed k = (k, v) :: (t.bucket seed k).dropLast ∧
+    (t.putEvict seed drop merge k v).floor seed k = some (merge (t.floor seed k) e.2) := by
+  unfold Table.putEvict
+  rw [hn]
+  simp only
+  rw [table_bucket_set _ _ _ _ _ (keySet_lt _ _ _ hs), table_floor_set _ _ _ _ _ (keySet_lt _ _ _ hs)]
+  simp [hl]
+
+/-- Every put (with or without eviction) places its key first in its list. -/
+theorem putEvict_head {α : Type} (t : Table α) (seed : Nat) (drop : α → Bool) (merge : Option α → α → α)
+    (k : ClientAddr) (v : α) (hs : 0 < t.size) :
+    ((t.putEvict seed drop merge k v).bucket seed k).head? = some (k, v) := by
+  unfold Table.putEvict
+  split
+  · rename_i t' h
+    obtain ⟨b', hb, rfl⟩ := table_put_eq t t' seed drop k v h
+    rw [table_bucket_set _ _ _ _ _ (keySet_lt _ _ _ hs)]
+    simp only [↓reduceIte]
+    unfold bucketPut at hb
+    split at hb
+    · cases hb; rfl
+    · split at hb
+      · cases hb; rfl
+      · split at hb
+        · cases hb; rfl
+        · cases hb
+  · rw [table_bucket_set _ _ _ _ _ (keySet_lt _ _ _ hs)]
+    simp
 
 end LeanNginx.Proofs
 
@@ -238,15 +446,13 @@ namespace LeanNginx.Proofs
 
 theorem reqTry_some (rate seed : Nat) (t t' : Table ReqNode) (k : ClientAddr) (now b e : Nat)
     (h : reqTry rate seed t k now b = some (e, t')) :
-    e = reqLevel rate now (t.lookup seed k) ∧ e ≤ b * 1000 ∧
-      t.put seed (reqStale rate now) k (reqNodeAfter now e (t.lookup seed k)) = some t' := by
+    e = reqLevel rate now (t.eff seed k) ∧ e ≤ b * 1000 ∧
+      t' = t.putEvict seed (reqStale rate now) (reqMerge rate now) k (reqNodeAfter now e (t.eff seed k)) := by
   unfold reqTry at h
   dsimp only at h
   split at h
   · rename_i hle
-    cases hp : t.put seed (reqStale rate now) k (reqNodeAfter now (reqLevel rate now (t.lookup seed k)) (t.lookup seed k)) with
-    | none => rw [hp] at h; cases h
-    | some t2 => rw [hp] at h; cases h; exact ⟨rfl, hle, hp⟩
+    cases h; exact ⟨rfl, hle, rfl⟩
   · cases h
 
 theorem zoneStep_cases (rate seed : Nat) (t : Table ReqNode) (a : Arrival) :
@@ -285,8 +491,10 @@ def NodeInv (rate n a1 cur : Nat) : Option ReqNode → Prop
   | some nd => a1 ≤ nd.last ∧ 1000000 * n ≤ 1000 * nd.excess + rate * (nd.last - a1) + 1000000
   | none => 1000000 * n ≤ rate * (cur - a1)
 
+/-- The invariant on the state key `k` starts from (its own or its list's debt): the node form for
+it, or the stateless form (the debt only ever adds to a bucket). -/
 def BucketInv (rate : Nat) (o : Option ReqNode) (n a1 cur : Nat) : Prop :=
-  n = 0 ∨ (a1 ≤ cur ∧ NodeInv rate n a1 cur o)
+  n = 0 ∨ (a1 ≤ cur ∧ (NodeInv rate n a1 cur o ∨ NodeInv rate n a1 cur none))
 
 def ReqLastOk (o : Option ReqNode) (cur : Nat) : Prop := ∀ nd, o = some nd → nd.last ≤ cur
 
@@ -303,7 +511,7 @@ theorem mul_sub_split (r a b c : Nat) (h1 : a ≤ b) (h2 : b ≤ c) : r * (c - a
   rw [← Nat.mul_add]; congr 1; omega
 
 /-- A request of `k` let through at `now` keeps the invariant with one more request counted. -/
-theorem inv_accept (rate n a1 cur now e : Nat) (o : Option ReqNode) (hn : 1 ≤ n) (hcur : cur ≤ now)
+theorem inv_accept_own (rate n a1 cur now e : Nat) (o : Option ReqNode) (hn : 1 ≤ n) (hcur : cur ≤ now)
     (hlast : ReqLastOk o cur) (hinv : a1 ≤ cur ∧ NodeInv rate n a1 cur o) (he : e = reqLevel rate now o) :
     a1 ≤ now ∧ NodeInv rate (n + 1) a1 now (some (reqNodeAfter now e o)) := by
   have hl := reqNodeAfter_last now e o (fun nd h => Nat.le_trans (hlast nd h) hcur)
@@ -326,6 +534,20 @@ theorem inv_accept (rate n a1 cur now e : Nat) (o : Option ReqNode) (hn : 1 ≤ 
     have hdiv := Nat.div_mul_le_self (rate * (now - nd.last)) 1000
     omega
 
+theorem inv_accept (rate n a1 cur now e : Nat) (o : Option ReqNode) (hn : 1 ≤ n) (hcur : cur ≤ now)
+    (hlast : ReqLastOk o cur) (hinv : a1 ≤ cur ∧ (NodeInv rate n a1 cur o ∨ NodeInv rate n a1 cur none))
+    (he : e = reqLevel rate now o) :
+    a1 ≤ now ∧ NodeInv rate (n + 1) a1 now (some (reqNodeAfter now e o)) := by
+  rcases hinv.2 with hi | hi
+  · exact inv_accept_own rate n a1 cur now e o hn hcur hlast ⟨hinv.1, hi⟩ he
+  · have hl := reqNodeAfter_last now e o (fun nd h => Nat.le_trans (hlast nd h) hcur)
+    refine ⟨Nat.le_trans hinv.1 hcur, ?_⟩
+    simp only [NodeInv, hl]
+    refine ⟨Nat.le_trans hinv.1 hcur, ?_⟩
+    have h2 : 1000000 * n ≤ rate * (cur - a1) := hi
+    have h3 : rate * (cur - a1) ≤ rate * (now - a1) := Nat.mul_le_mul_left _ (by omega)
+    omega
+
 /-- A state dropped as stale at `now` leaves the invariant in its stateless form. -/
 theorem inv_evict (rate n a1 cur now : Nat) (nd : ReqNode) (hcur : cur ≤ now)
     (hinv : a1 ≤ cur ∧ NodeInv rate n a1 cur (some nd)) (hst : reqStale rate now nd = true) :
@@ -342,16 +564,108 @@ theorem inv_evict (rate n a1 cur now : Nat) (nd : ReqNode) (hcur : cur ≤ now)
   · have : now - nd.last = 0 := by omega
     rw [this] at hst'; simp at hst'
 
+theorem nodeInv_mono (rate n a1 cur now : Nat) (o : Option ReqNode) (hcur : cur ≤ now)
+    (hi : NodeInv rate n a1 cur o) : NodeInv rate n a1 now o := by
+  cases o with
+  | some nd => exact hi
+  | none =>
+    simp only [NodeInv] at hi ⊢
+    exact Nat.le_trans hi (Nat.mul_le_mul_left _ (by omega))
+
 theorem inv_mono (rate n a1 cur now : Nat) (o : Option ReqNode) (hcur : cur ≤ now)
     (hinv : BucketInv rate o n a1 cur) : BucketInv rate o n a1 now := by
   rcases hinv with h | ⟨hac, hi⟩
   · exact Or.inl h
   · right; refine ⟨by omega, ?_⟩
-    cases o with
-    | some nd => exact hi
+    rcases hi with hi | hi
+    · exact .inl (nodeInv_mono rate n a1 cur now o hcur hi)
+    · exact .inr (nodeInv_mono rate n a1 cur now none hcur hi)
+
+/-- A state replaced at `now` by one with at least what is left of it keeps the invariant. -/
+theorem inv_drain (rate n a1 cur now : Nat) (nd m : ReqNode) (hcur : cur ≤ now) (hl : nd.last ≤ cur)
+    (hi : NodeInv rate n a1 cur (some nd)) (hm : drained rate now nd ≤ m.excess) (hml : m.last = now) :
+    NodeInv rate n a1 now (some m) := by
+  obtain ⟨ha, h2⟩ : a1 ≤ nd.last ∧ 1000000 * n ≤ 1000 * nd.excess + rate * (nd.last - a1) + 1000000 := hi
+  simp only [NodeInv, hml]
+  refine ⟨by omega, ?_⟩
+  have hsplit := mul_sub_split rate a1 nd.last now ha (by omega)
+  have hdiv := Nat.div_mul_le_self (rate * (now - nd.last)) 1000
+  simp only [drained, leak] at hm
+  omega
+
+/-- How the state a key starts from may change when another key is let through: not at all; or
+its own state was stale and dropped; or it became a state written at `now` holding at least what
+is left of the old one. Each keeps the invariant. -/
+theorem inv_other (rate n a1 cur now : Nat) (o o' : Option ReqNode) (hcur : cur ≤ now)
+    (hlast : ReqLastOk o cur)
+    (h : o' = o ∨ (∃ nd, o = some nd ∧ reqStale rate now nd = true) ∨
+      (∃ m, o' = some m ∧ m.last = now ∧ ∀ nd, o = some nd → drained rate now nd ≤ m.excess))
+    (hinv : BucketInv rate o n a1 cur) : BucketInv rate o' n a1 now := by
+  rcases h with rfl | ⟨nd, rfl, hst⟩ | ⟨m, rfl, hml, hm⟩
+  · exact inv_mono rate n a1 cur now _ hcur hinv
+  · rcases hinv with h0 | ⟨hac, hi | hi⟩
+    · exact .inl h0
+    · exact .inr ⟨(inv_evict rate n a1 cur now nd hcur ⟨hac, hi⟩ hst).1,
+        .inr (inv_evict rate n a1 cur now nd hcur ⟨hac, hi⟩ hst).2⟩
+    · exact .inr ⟨by omega, .inr (nodeInv_mono rate n a1 cur now none hcur hi)⟩
+  · rcases hinv with h0 | ⟨hac, hi | hi⟩
+    · exact .inl h0
+    · cases o with
+      | none => exact .inr ⟨by omega, .inr (nodeInv_mono rate n a1 cur now none hcur hi)⟩
+      | some nd =>
+        exact .inr ⟨by omega, .inl (inv_drain rate n a1 cur now nd m hcur (hlast nd rfl) hi (hm nd rfl) hml)⟩
+    · exact .inr ⟨by omega, .inr (nodeInv_mono rate n a1 cur now none hcur hi)⟩
+
+theorem reqMerge_last (rate now : Nat) (fl : Option ReqNode) (x : ReqNode) :
+    (reqMerge rate now fl x).last = now := rfl
+
+theorem lastOk_eff (t : Table ReqNode) (seed : Nat) (k : ClientAddr) (cur : Nat)
+    (h1 : ReqLastOk (t.lookup seed k) cur) (h2 : ReqLastOk (t.floor seed k) cur) :
+    ReqLastOk (t.eff seed k) cur := by
+  intro nd h
+  unfold Table.eff at h
+  cases hl : t.lookup seed k with
+  | some x => rw [hl] at h; simp at h; subst h; exact h1 _ hl
+  | none => rw [hl] at h; simp at h; exact h2 _ h
+
+/-- For a `limit_req` table: how another key's starting state changes when `k` is let through
+(`inv_other`'s three cases), and its own state and its list's debt stay written at or before `now`. -/
+theorem reqPut_other (rate now seed : Nat) (t : Table ReqNode) (k k' : ClientAddr) (v : ReqNode)
+    (hs : 0 < t.size) (hk : k' ≠ k) :
+    let t' := t.putEvict seed (reqStale rate now) (reqMerge rate now) k v
+    (t'.eff seed k' = t.eff seed k' ∨ (∃ nd, t.eff seed k' = some nd ∧ reqStale rate now nd = true) ∨
+      (∃ m, t'.eff seed k' = some m ∧ m.last = now ∧ ∀ nd, t.eff seed k' = some nd → drained rate now nd ≤ m.excess)) ∧
+    (t'.lookup seed k' = t.lookup seed k' ∨ t'.lookup seed k' = none) ∧
+    (t'.floor seed k' = t.floor seed k' ∨ ∃ m, t'.floor seed k' = some m ∧ m.last = now) := by
+  intro t'
+  rcases putEvict_other t seed (reqStale rate now) (reqMerge rate now) k k' v hs hk with
+    ⟨h1, h2⟩ | ⟨n, ho, hd, h1, h2⟩ | ⟨e, h2, h1 | ⟨h1, ho⟩⟩
+  · refine ⟨.inl ?_, .inl h1, .inl h2⟩
+    unfold Table.eff; rw [h1, h2]
+  · refine ⟨.inr (.inl ⟨n, ?_, hd⟩), .inr h1, .inl h2⟩
+    unfold Table.eff; rw [ho]; rfl
+  · refine ⟨?_, .inl h1, .inr ⟨_, h2, rfl⟩⟩
+    cases hl : t.lookup seed k' with
+    | some x => left; unfold Table.eff; rw [h1, hl]; rfl
     | none =>
-      simp only [NodeInv] at hi ⊢
-      exact Nat.le_trans hi (Nat.mul_le_mul_left _ (by omega))
+      right; right
+      refine ⟨reqMerge rate now (t.floor seed k') e.2, ?_, rfl, ?_⟩
+      · unfold Table.eff; rw [h1, hl, h2]; rfl
+      · intro nd hnd
+        unfold Table.eff at hnd; rw [hl] at hnd; simp at hnd
+        simp only [reqMerge, hnd, Option.map_some, Option.getD_some]
+        omega
+  · refine ⟨.inr (.inr ⟨reqMerge rate now (t.floor seed k') e.2, ?_, rfl, ?_⟩), .inr h1,
+      .inr ⟨_, h2, rfl⟩⟩
+    · unfold Table.eff; rw [h1, h2]; rfl
+    · intro nd hnd
+      unfold Table.eff at hnd; rw [ho] at hnd; simp at hnd; subst hnd
+      simp only [reqMerge]
+      omega
+
+theorem eff_of_lookup (t : Table ReqNode) (seed : Nat) (k : ClientAddr) (x : ReqNode)
+    (h : t.lookup seed k = some x) : t.eff seed k = some x := by
+  unfold Table.eff; rw [h]; rfl
 
 /-- **The bucket invariant over a run**: if the requests of `k` counted so far (`n`, the first at
 `a1`) satisfy the bound, all of them counted in the window satisfy it. -/
@@ -362,20 +676,22 @@ theorem bucket_run (rate seed : Nat) (k : ClientAddr) (t0 t1 B : Nat) :
       (∀ a ∈ as, cur ≤ a.time) →
       (∀ a ∈ as, a.key = k → a.burst ≤ B) →
       ReqLastOk (t.lookup seed k) cur →
-      BucketInv rate (t.lookup seed k) n a1 cur →
+      ReqLastOk (t.floor seed k) cur →
+      BucketInv rate (t.eff seed k) n a1 cur →
       (n = 0 ∨ (t0 ≤ a1 ∧ cur ≤ t1 ∧ 1000000 * n ≤ rate * (t1 - t0) + 1000000 * (B + 1))) →
       1000000 * (n + letThrough k t0 t1 (zoneRun rate seed t as)) ≤
         rate * (t1 - t0) + 1000000 * (B + 1)
-  | [], t, n, a1, cur, _, _, _, _, _, _, hb => by
+  | [], t, n, a1, cur, _, _, _, _, _, _, _, hb => by
     simp only [zoneRun, letThrough, List.filter_nil, List.length_nil, Nat.add_zero]
     rcases hb with h | h
     · subst h; simp
     · exact h.2.2
-  | a :: as, t, n, a1, cur, hs, hsort, hcur, hB, hlast, hinv, hb => by
+  | a :: as, t, n, a1, cur, hs, hsort, hcur, hB, hlast, hfl, hinv, hb => by
     have hcura := hcur a List.mem_cons_self
     have hsort' := List.pairwise_cons.mp hsort
     have hrest : ∀ b ∈ as, a.time ≤ b.time := hsort'.1
     have hB' : ∀ b ∈ as, b.key = k → b.burst ≤ B := fun b hb => hB b (List.mem_cons_of_mem _ hb)
+    have heffl : ReqLastOk (t.eff seed k) cur := lastOk_eff t seed k cur hlast hfl
     simp only [zoneRun]
     rw [letThrough_cons]
     -- after the window: nothing more is counted
@@ -392,51 +708,63 @@ theorem bucket_run (rate seed : Nat) (k : ClientAddr) (t0 t1 B : Nat) :
       rw [hok, ht]
       simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte, Nat.zero_add]
       apply bucket_run rate seed k t0 t1 B as t n a1 a.time hs hsort'.2 hrest hB'
-        (fun nd h => Nat.le_trans (hlast nd h) hcura) (inv_mono rate n a1 cur a.time _ hcura hinv)
+        (fun nd h => Nat.le_trans (hlast nd h) hcura) (fun nd h => Nat.le_trans (hfl nd h) hcura)
+        (inv_mono rate n a1 cur a.time _ hcura hinv)
       rcases hb with h | h
       · exact Or.inl h
       · exact Or.inr ⟨h.1, hle1, h.2.2⟩
     · obtain ⟨he, hbe, hput⟩ := reqTry_some rate seed t _ a.key a.time a.burst e hr
-      have hs' : 0 < (zoneStep rate seed t a).1.size := by rw [table_put_size _ _ _ _ _ _ hput]; exact hs
+      have hs' : 0 < (zoneStep rate seed t a).1.size := by rw [hput, putEvict_size]; exact hs
+      have hfl' : ReqLastOk ((zoneStep rate seed t a).1.floor seed k) a.time := by
+        rw [hput]
+        rcases putEvict_floor t seed (reqStale rate a.time) (reqMerge rate a.time) a.key k
+          (reqNodeAfter a.time e (t.eff seed a.key)) hs with h | ⟨fl, x, h⟩
+        · rw [h]; exact fun nd h => Nat.le_trans (hfl nd h) hcura
+        · rw [h]; intro nd hnd; cases hnd; exact Nat.le_refl _
       rw [hok]
       by_cases hk : a.key = k
       · -- a request of `k` let through
-        have hself := table_put_self _ _ _ _ _ _ hs hput
-        simp only [hk] at hself he hput
+        have hself := putEvict_self t seed (reqStale rate a.time) (reqMerge rate a.time) a.key
+          (reqNodeAfter a.time e (t.eff seed a.key)) hs
+        rw [← hput, hk] at hself
+        rw [hk] at he
         have hbB : a.burst ≤ B := hB a List.mem_cons_self hk
-        have hlastA : ReqLastOk (t.lookup seed k) a.time := fun nd h => Nat.le_trans (hlast nd h) hcura
-        have hnl := reqNodeAfter_last a.time e (t.lookup seed k) hlastA
+        have hlastA : ReqLastOk (t.eff seed k) a.time := fun nd h => Nat.le_trans (heffl nd h) hcura
+        have hnl := reqNodeAfter_last a.time e (t.eff seed k) hlastA
+        have heff' := eff_of_lookup _ seed k _ hself
+        have hlast' : ReqLastOk ((zoneStep rate seed t a).1.lookup seed k) a.time := by
+          rw [hself]; intro nd h; cases h; exact Nat.le_of_eq hnl
         by_cases hin : t0 ≤ a.time
         · have hc : (true && a.key == k && decide (t0 ≤ a.time) && decide (a.time ≤ t1)) = true := by
             simp [hk, hin, hle1]
           simp only [hc, ↓reduceIte]
           -- n + 1 counted; first in the window when n = 0
-          have key : BucketInv rate ((zoneStep rate seed t a).1.lookup seed k) (n + 1)
+          have key : BucketInv rate ((zoneStep rate seed t a).1.eff seed k) (n + 1)
               (if n = 0 then a.time else a1) a.time ∧
               (t0 ≤ (if n = 0 then a.time else a1) ∧ a.time ≤ t1 ∧
                 1000000 * (n + 1) ≤ rate * (t1 - t0) + 1000000 * (B + 1)) := by
-            rw [hself]
+            rw [heff']
             by_cases hn0 : n = 0
             · subst hn0
               simp only [↓reduceIte]
-              refine ⟨Or.inr ⟨Nat.le_refl _, ?_⟩, hin, hle1, ?_⟩
+              refine ⟨Or.inr ⟨Nat.le_refl _, .inl ?_⟩, hin, hle1, ?_⟩
               · simp only [NodeInv, hnl]; omega
               · omega
             · simp only [hn0, ↓reduceIte]
               rcases hinv with h0 | hi
               · exact absurd h0 hn0
               have hb2 : t0 ≤ a1 ∧ cur ≤ t1 ∧ _ := hb.resolve_left hn0
-              obtain ⟨ha1, hni⟩ := inv_accept rate n a1 cur a.time e _ (by omega) hcura hlast hi he
-              refine ⟨Or.inr ⟨ha1, hni⟩, hb2.1, hle1, ?_⟩
+              obtain ⟨ha1, hni⟩ := inv_accept rate n a1 cur a.time e _ (by omega) hcura heffl hi he
+              refine ⟨Or.inr ⟨ha1, .inl hni⟩, hb2.1, hle1, ?_⟩
               simp only [NodeInv, hnl] at hni
               have hw : rate * (a.time - a1) ≤ rate * (t1 - t0) := Nat.mul_le_mul_left _ (by omega)
-              have hx : (reqNodeAfter a.time e (t.lookup seed k)).excess = e := by
-                cases t.lookup seed k <;> rfl
+              have hx : (reqNodeAfter a.time e (t.eff seed k)).excess = e := by
+                cases t.eff seed k <;> rfl
               rw [hx] at hni
               have : 1000 * e ≤ 1000 * (B * 1000) := Nat.mul_le_mul_left _ (Nat.le_trans hbe (Nat.mul_le_mul_right _ hbB))
               omega
           have := bucket_run rate seed k t0 t1 B as _ (n + 1) _ a.time hs' hsort'.2 hrest hB'
-            (by rw [hself]; intro nd h; cases h; exact Nat.le_of_eq hnl) key.1 (Or.inr key.2)
+            hlast' hfl' key.1 (Or.inr key.2)
           have e1 : n + letThrough k t0 t1 (zoneRun rate seed (zoneStep rate seed t a).fst as) + 1 =
               n + 1 + letThrough k t0 t1 (zoneRun rate seed (zoneStep rate seed t a).fst as) := by omega
           rw [Nat.add_comm 1, ← Nat.add_assoc, e1]; exact this
@@ -452,8 +780,8 @@ theorem bucket_run (rate seed : Nat) (k : ClientAddr) (t0 t1 B : Nat) :
               · omega
           subst hn0
           exact bucket_run rate seed k t0 t1 B as _ 0 a1 a.time hs' hsort'.2 hrest hB'
-            (by rw [hself]; intro nd h; cases h; exact Nat.le_of_eq hnl) (Or.inl rfl) (Or.inl rfl)
-      · -- another key let through: `k` keeps its state, or loses a stale one
+            hlast' hfl' (Or.inl rfl) (Or.inl rfl)
+      · -- another key let through: `k`'s starting state is kept, loses a stale state, or grows
         have hc : (true && a.key == k && decide (t0 ≤ a.time) && decide (a.time ≤ t1)) = false := by
           simp [hk]
         simp only [hc, Bool.false_eq_true, ↓reduceIte, Nat.zero_add]
@@ -461,19 +789,16 @@ theorem bucket_run (rate seed : Nat) (k : ClientAddr) (t0 t1 B : Nat) :
           rcases hb with h | h
           · exact Or.inl h
           · exact Or.inr ⟨h.1, hle1, h.2.2⟩
-        rcases table_put_other _ _ _ _ _ k _ hs hput (Ne.symm hk) with hsame | ⟨nd, hold, hst, hnone⟩
-        · apply bucket_run rate seed k t0 t1 B as _ n a1 a.time hs' hsort'.2 hrest hB'
-          · rw [hsame]; exact fun nd h => Nat.le_trans (hlast nd h) hcura
-          · rw [hsame]; exact inv_mono rate n a1 cur a.time _ hcura hinv
-          · exact hb'
-        · apply bucket_run rate seed k t0 t1 B as _ n a1 a.time hs' hsort'.2 hrest hB'
-          · rw [hnone]; intro nd h; cases h
-          · rw [hnone]
-            rcases hinv with h0 | hi
-            · exact Or.inl h0
-            · rw [hold] at hi
-              exact Or.inr (inv_evict rate n a1 cur a.time nd hcura hi hst)
-          · exact hb'
+        obtain ⟨hE, hL, -⟩ := reqPut_other rate a.time seed t a.key k
+          (reqNodeAfter a.time e (t.eff seed a.key)) hs (Ne.symm hk)
+        rw [← hput] at hE hL
+        apply bucket_run rate seed k t0 t1 B as _ n a1 a.time hs' hsort'.2 hrest hB'
+        · rcases hL with h | h
+          · rw [h]; exact fun nd h => Nat.le_trans (hlast nd h) hcura
+          · rw [h]; intro nd h; cases h
+        · exact hfl'
+        · exact inv_other rate n a1 cur a.time _ _ hcura heffl hE hinv
+        · exact hb'
 
 end LeanNginx.Proofs
 
@@ -529,8 +854,9 @@ theorem connRelease_spec (seed : Nat) (t : Table Nat) (k : ClientAddr) (hs : 0 <
       (connRelease seed t k).size = t.size := by
   have hb := connRelease_bucket k (t.bucket seed k)
   have he : connRelease seed t k = t.setIfInBounds (keySet seed t.size k)
-      (if ((t.bucket seed k).lookup k).getD 0 ≤ 1 then (t.bucket seed k).filter (·.1 != k)
-      else (k, ((t.bucket seed k).lookup k).getD 0 - 1) :: (t.bucket seed k).filter (·.1 != k)) := rfl
+      ((if ((t.bucket seed k).lookup k).getD 0 ≤ 1 then (t.bucket seed k).filter (·.1 != k)
+      else (k, ((t.bucket seed k).lookup k).getD 0 - 1) :: (t.bucket seed k).filter (·.1 != k)),
+        t.floor seed k) := rfl
   rw [he]
   generalize hB : (if ((t.bucket seed k).lookup k).getD 0 ≤ 1 then (t.bucket seed k).filter (·.1 != k)
       else (k, ((t.bucket seed k).lookup k).getD 0 - 1) :: (t.bucket seed k).filter (·.1 != k)) = B at hb ⊢
@@ -540,7 +866,7 @@ theorem connRelease_spec (seed : Nat) (t : Table Nat) (k : ClientAddr) (hs : 0 <
     exact hb.1
   · intro k' hk
     unfold connCount
-    rw [table_set_other _ _ _ _ _ hs hb.2 hk]
+    rw [table_set_other _ _ _ _ (B, t.floor seed k) hs hb.2 hk]
 
 end LeanNginx.Proofs
 
@@ -948,14 +1274,19 @@ theorem table_empty_size {α : Type} (n : Nat) : (Table.empty n : Table α).size
   simp [Table.empty]
 
 theorem table_empty_bucket {α : Type} (n seed : Nat) (k : ClientAddr) : (Table.empty n : Table α).bucket seed k = [] := by
-  unfold Table.bucket Table.empty
+  rw [bucket_slot]; unfold Table.slot Table.empty
+  rw [Array.getElem?_replicate]
+  split <;> rfl
+
+theorem table_empty_floor {α : Type} (n seed : Nat) (k : ClientAddr) : (Table.empty n : Table α).floor seed k = none := by
+  rw [floor_slot]; unfold Table.slot Table.empty
   rw [Array.getElem?_replicate]
   split <;> rfl
 
 theorem table_empty_lookup {α : Type} (n seed : Nat) (k : ClientAddr) : (Table.empty n : Table α).lookup seed k = none := by
-  unfold Table.lookup Table.bucket Table.empty
-  rw [Array.getElem?_replicate]
-  split <;> rfl
+  unfold Table.lookup
+  rw [table_empty_bucket]
+  rfl
 
 end LeanNginx.Proofs
 
@@ -988,6 +1319,7 @@ theorem limRun_req_bound (seed : Nat) (rz : List ReqZone) (cz : List ConnZone) (
       obtain ⟨a, rg, cg, r, hm, ha, hb⟩ := mem_zoneArr rz cz z evs _ x hx
       rw [hk] at hm; rw [hb]; exact hB _ a rg cg r hm ha)
     (by intro nd h; rw [table_empty_lookup] at h; cases h)
+    (by intro nd h; rw [table_empty_floor] at h; cases h)
     (Or.inl rfl) (Or.inl rfl)
   simpa [Limiter.init] using this
 
@@ -1170,24 +1502,19 @@ theorem connAll_length (cz : List ConnZone) (lim lim' : Limiter) (k : ClientAddr
     simp [optAll_length _ _ hts, hl]
   · cases h
 
-theorem bucket_mem_table {α : Type} (t : Table α) (seed : Nat) (k : ClientAddr) (hs : 0 < t.size) :
-    t.bucket seed k ∈ t := by
-  unfold Table.bucket
-  have hi := keySet_lt seed t.size k hs
-  rw [Array.getElem?_eq_getElem hi]
-  exact Array.getElem_mem hi
-
 theorem connRelease_bounded (seed : Nat) (t : Table Nat) (k : ClientAddr) (hs : 0 < t.size)
     (hb : Table.Bounded t) : Table.Bounded (connRelease seed t k) := by
   have he : connRelease seed t k = t.setIfInBounds (keySet seed t.size k)
-      (if ((t.bucket seed k).lookup k).getD 0 ≤ 1 then (t.bucket seed k).filter (·.1 != k)
-      else (k, ((t.bucket seed k).lookup k).getD 0 - 1) :: (t.bucket seed k).filter (·.1 != k)) := rfl
+      ((if ((t.bucket seed k).lookup k).getD 0 ≤ 1 then (t.bucket seed k).filter (·.1 != k)
+      else (k, ((t.bucket seed k).lookup k).getD 0 - 1) :: (t.bucket seed k).filter (·.1 != k)),
+        t.floor seed k) := rfl
   rw [he]
-  have hbk := hb _ (bucket_mem_table t seed k hs)
+  have hbk := bucket_bounded t seed k hs hb
   intro x hx
   rcases Array.mem_or_eq_of_mem_setIfInBounds hx with hx | hx
   · exact hb x hx
   · subst hx
+    dsimp only
     split
     · exact Nat.le_trans (List.length_filter_le _ _) hbk
     · rename_i hc
@@ -1242,7 +1569,8 @@ theorem zonesOk_reqAll (rz : List ReqZone) (cz : List ConnZone) (lim lim' : Limi
     cases h2
     obtain ⟨-, -, hput⟩ := reqTry_some _ _ _ _ _ _ _ _ h1
     have hpos : 0 < t.size := by rw [hsz]; omega
-    exact ⟨by rw [table_put_size _ _ _ _ _ _ hput, hsz], table_put_bounded _ _ _ _ _ _ hpos hput hb⟩
+    rw [hput]
+    exact ⟨by rw [putEvict_size, hsz], putEvict_bounded _ _ _ _ _ _ hpos hb⟩
 
 theorem zonesOk_connAll (cz : List ConnZone) (lim lim' : Limiter) (k : ClientAddr)
     (conns : List LimitConn) (h : connAll cz lim k conns = some lim') (hlen0 : lim.conns.length = cz.length)

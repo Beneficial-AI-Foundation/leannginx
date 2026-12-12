@@ -36,37 +36,25 @@ theorem limit_req_window (seed : Nat) (rz : List ReqZone) (cz : List ConnZone) (
       z.rate * (t1 - t0) + 1000000 * (B + 1) :=
   limRun_req_bound seed rz cz j z hz evs k t0 t1 B hsort hB
 
-/-- A key without a state, whose list takes it, is let through at level 0 whatever the burst. -/
-theorem reqTry_fresh_some (rate seed : Nat) (t t1 : Table ReqNode) (k : ClientAddr) (now burst : Nat)
-    (hn : t.lookup seed k = none)
-    (ht1 : t.put seed (reqStale rate now) k (reqNodeAfter now 0 none) = some t1) :
-    reqTry rate seed t k now burst = some (0, t1) := by
-  have hl : reqLevel rate now (t.lookup seed k) = 0 := by rw [hn]; rfl
-  have hp : t.put seed (reqStale rate now) k
-      (reqNodeAfter now (reqLevel rate now (t.lookup seed k)) (t.lookup seed k)) = some t1 := by
-    rw [hl, hn]; exact ht1
-  show (if reqLevel rate now (t.lookup seed k) ≤ burst * 1000 then
-    (t.put seed (reqStale rate now) k (reqNodeAfter now (reqLevel rate now (t.lookup seed k))
-      (t.lookup seed k))).map (reqLevel rate now (t.lookup seed k), ·) else none) = some (0, t1)
-  rw [if_pos (by rw [hl]; exact Nat.zero_le _), hp, hl]
-  rfl
+/-- A key without a state, in a list without a debt, is let through at level 0 whatever the
+burst. -/
+theorem reqTry_fresh_some (rate seed : Nat) (t : Table ReqNode) (k : ClientAddr) (now burst : Nat)
+    (hn : t.eff seed k = none) :
+    reqTry rate seed t k now burst =
+      some (0, t.putEvict seed (reqStale rate now) (reqMerge rate now) k (reqNodeAfter now 0 none)) := by
+  unfold reqTry
+  simp only [hn, reqLevel, Nat.zero_le, ↓reduceIte]
 
-/-- The bound is reached: with `burst=0`, a client without state whose list has a free place
-gets its first request through (level 0), and a second one in the same millisecond is refused
+/-- The bound is reached: with `burst=0`, a client without state, in a list without a debt, gets
+its first request through (level 0), and a second one in the same millisecond is refused
 (level 1000 > 0, nginx's `excess > burst`). -/
 theorem limit_req_first_then_refused (rate seed : Nat) (t : Table ReqNode) (k : ClientAddr) (now : Nat)
-    (hs : 0 < t.size) (hn : t.lookup seed k = none) (hroom : (t.bucket seed k).length < zoneWays) :
+    (hs : 0 < t.size) (hn : t.eff seed k = none) :
     ∃ t1, reqTry rate seed t k now 0 = some (0, t1) ∧ reqTry rate seed t1 k now 0 = none := by
-  have hl : ((t.bucket seed k).lookup k).isSome = false := by
-    unfold Table.lookup at hn; rw [hn]; rfl
-  obtain ⟨t1, ht1⟩ : ∃ t1, t.put seed (reqStale rate now) k (reqNodeAfter now 0 none) = some t1 := by
-    unfold Table.put bucketPut
-    rw [if_neg (by rw [hl]; exact Bool.false_ne_true), if_pos hroom]
-    exact ⟨_, rfl⟩
-  refine ⟨t1, reqTry_fresh_some rate seed t t1 k now 0 hn ht1, ?_⟩
-  have hself := table_put_self _ _ _ _ _ _ hs ht1
+  refine ⟨_, reqTry_fresh_some rate seed t k now 0 hn, ?_⟩
+  have hself := putEvict_self t seed (reqStale rate now) (reqMerge rate now) k (reqNodeAfter now 0 none) hs
   unfold reqTry
-  rw [hself]
+  rw [eff_of_lookup _ _ _ _ hself]
   have hlev : reqLevel rate now (some (reqNodeAfter now 0 none)) = 1000 := by
     unfold reqLevel reqNodeAfter leak; simp
   simp only [hlev]
@@ -82,28 +70,76 @@ theorem reqTry_spec (rate seed : Nat) (t : Table ReqNode) (k : ClientAddr) (now 
     e = (n.excess + 1000) - rate * (now - n.last) / 1000 ∧ e ≤ burst * 1000 ∧
     t'.lookup seed k = some ⟨e, if now - n.last = 0 then n.last else now⟩ := by
   obtain ⟨he, hle, hput⟩ := reqTry_some rate seed t t' k now burst e h
-  rw [hn] at he hput
+  rw [eff_of_lookup _ _ _ _ hn] at he hput
   refine ⟨he, hle, ?_⟩
-  rw [table_put_self _ _ _ _ _ _ hs hput]
+  rw [hput, putEvict_self _ _ _ _ _ _ hs]
   simp only [reqNodeAfter]
 
-/-- A key without a state starts at level 0 (nginx creates its node with `excess = 0`): a request
-let through has `e = 0` and the key's state becomes `(0, now)`. -/
+/-- A key without a state, in a list without a debt, starts at level 0 (nginx creates its node
+with `excess = 0`): a request let through has `e = 0` and the key's state becomes `(0, now)`. -/
 theorem reqTry_spec_fresh (rate seed : Nat) (t : Table ReqNode) (k : ClientAddr) (now burst e : Nat)
     (t' : Table ReqNode) (hs : 0 < t.size) (h : reqTry rate seed t k now burst = some (e, t'))
-    (hn : t.lookup seed k = none) :
+    (hn : t.eff seed k = none) :
     e = 0 ∧ t'.lookup seed k = some ⟨0, now⟩ := by
   obtain ⟨he, _, hput⟩ := reqTry_some rate seed t t' k now burst e h
   rw [hn] at he hput
   refine ⟨he, ?_⟩
-  rw [table_put_self _ _ _ _ _ _ hs hput]
+  rw [hput, putEvict_self _ _ _ _ _ _ hs]
   simp only [reqNodeAfter, he, reqLevel]
 
-/-- A request whose level is above `burst · 1000` is refused (and `limitDecide` keeps every zone:
-`limitDecide_refused_keeps`). -/
+/-- A request whose level (from its state, else its list's debt) is above `burst · 1000` is
+refused (and `limitDecide` keeps every zone: `limitDecide_refused_keeps`). -/
 theorem reqTry_over_burst (rate seed : Nat) (t : Table ReqNode) (k : ClientAddr) (now burst : Nat)
-    (h : burst * 1000 < reqLevel rate now (t.lookup seed k)) : reqTry rate seed t k now burst = none := by
+    (h : burst * 1000 < reqLevel rate now (t.eff seed k)) : reqTry rate seed t k now burst = none := by
   unfold reqTry; simp only; rw [if_neg (by omega)]
+
+/-- **`limit_req` refuses only for the rate (LRU eviction, R69).** A request is refused exactly
+when its level is above `burst · 1000`; never because its list is full: then the list evicts. -/
+theorem reqTry_none_iff (rate seed : Nat) (t : Table ReqNode) (k : ClientAddr) (now burst : Nat) :
+    reqTry rate seed t k now burst = none ↔ burst * 1000 < reqLevel rate now (t.eff seed k) := by
+  unfold reqTry
+  simp only
+  split
+  · rename_i h; simp only [reduceCtorEq, false_iff]; omega
+  · rename_i h; simp only [true_iff]; omega
+
+/-- **What a full list evicts (R69).** When a request of a key with no state is let through and
+its list has no place (no free place and no stale state: `put` fails), the list's least recently
+written pair `e` (the last: every put places its key first, `putEvict_head`) is evicted, the key
+takes the first place, and the list's debt becomes `reqMerge`: the larger of what is left at
+`now` of `e`'s bucket and of the old debt. -/
+theorem reqTry_evicts (rate seed : Nat) (t t' : Table ReqNode) (k : ClientAddr) (now burst e : Nat)
+    (hs : 0 < t.size) (h : reqTry rate seed t k now burst = some (e, t'))
+    (hfull : t.put seed (reqStale rate now) k (reqNodeAfter now e (t.eff seed k)) = none)
+    (x : ClientAddr × ReqNode) (hl : (t.bucket seed k).getLast? = some x) :
+    t'.bucket seed k = (k, reqNodeAfter now e (t.eff seed k)) :: (t.bucket seed k).dropLast ∧
+    t'.floor seed k = some { excess := (max (drained rate now x.2)
+        (((t.floor seed k).map (drained rate now)).getD 0)), last := now } := by
+  obtain ⟨-, -, hput⟩ := reqTry_some rate seed t t' k now burst e h
+  rw [hput]
+  exact putEvict_full t seed _ _ k _ hs hfull x hl
+
+/-- Every request let through puts its key first in its list, so a list is ordered from the most
+to the least recently written key (R69). -/
+theorem reqTry_head (rate seed : Nat) (t t' : Table ReqNode) (k : ClientAddr) (now burst e : Nat)
+    (hs : 0 < t.size) (h : reqTry rate seed t k now burst = some (e, t')) :
+    (t'.bucket seed k).head? = some (k, reqNodeAfter now e (t.eff seed k)) := by
+  obtain ⟨-, -, hput⟩ := reqTry_some rate seed t t' k now burst e h
+  rw [hput]
+  exact putEvict_head t seed _ _ k _ hs
+
+/-- **Eviction does not reset a bucket (R69).** Whatever a request of another key does to the
+table (keep, drop a stale state, evict), the state a key starts from is unchanged, or was a stale
+one (leaked to below a fresh key's), or becomes a state written at `now` holding at least what is
+left of the old one at `now` (`drained`). -/
+theorem reqTry_other (rate seed : Nat) (t t' : Table ReqNode) (k k' : ClientAddr) (now burst e : Nat)
+    (hs : 0 < t.size) (h : reqTry rate seed t k now burst = some (e, t')) (hk : k' ≠ k) :
+    t'.eff seed k' = t.eff seed k' ∨ (∃ nd, t.eff seed k' = some nd ∧ reqStale rate now nd = true) ∨
+      (∃ m, t'.eff seed k' = some m ∧ m.last = now ∧
+        ∀ nd, t.eff seed k' = some nd → drained rate now nd ≤ m.excess) := by
+  obtain ⟨-, -, hput⟩ := reqTry_some rate seed t t' k now burst e h
+  rw [hput]
+  exact (reqPut_other rate now seed t k k' _ hs hk).1
 
 /-- **A request `limit_req` refuses changes no `limit_req` zone** (nginx accounts a request only
 when all its zones let it through). -/
