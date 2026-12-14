@@ -88,18 +88,18 @@ To install it, copy the binary somewhere on your `PATH`, for example
 
 `lnginx -t` never silently ignores a directive. Each one is implemented, accepted as a known
 no-op (with a warning if it would change responses in nginx), or refused. The full table, the
-list of refusals and the variables supported are in [docs/proofs.md](docs/proofs.md#what-works-in-full).
+list of refusals and the variables supported are in [SRC/DOC/proofs.md](SRC/DOC/proofs.md#what-works-in-full).
 
 ## Standards
 
 | Standard | What leannginx does |
 |---|---|
-| RFC 9110 + RFC 9112 (HTTP/1.1) | 289 MUST-level rules. 183 apply to a web server and reverse proxy. leannginx follows 179 of them: 177 with a proof, 2 implemented and tested but not proved. 4 are not followed or only in part ([docs/gaps.md](docs/gaps.md), rule by rule in [docs/rfc-coverage.md](docs/rfc-coverage.md)) |
+| RFC 9110 + RFC 9112 (HTTP/1.1) | 289 MUST-level rules. 183 apply to a web server and reverse proxy. leannginx follows 179 of them: 177 with a proof, 2 implemented and tested but not proved. 4 are not followed or only in part ([SRC/DOC/gaps.md](SRC/DOC/gaps.md), rule by rule in [SRC/DOC/rfc-coverage.md](SRC/DOC/rfc-coverage.md)) |
 | RFC 3986 (URIs) | Paths are percent-decoded exactly once and normalised into safe segments (proved) |
 | RFC 7617 (Basic auth) | `auth_basic` with nginx's user-file rules; SHA-256-crypt `$5$` hashes only |
 | RFC 9846 (TLS 1.3) | Through LeanTLS: TLS 1.3 only, ChaCha20-Poly1305, KeyUpdate; ECDSA signing checked against the RFC 6979 test vector |
 | RFC 1952 (gzip) | Through lean-zip: decompressing the output gives back the file (proved over lean-zip's reference code) |
-| nginx directives | Of the 765 directive entries in nginx's HTTP and core modules, 37 are implemented in some form, 19 of them proved; 29 are refused on purpose ([docs/directive-coverage.md](docs/directive-coverage.md), [docs/coverage.md](docs/coverage.md)) |
+| nginx directives | Of the 765 directive entries in nginx's HTTP and core modules, 37 are implemented in some form, 19 of them proved; 29 are refused on purpose ([SRC/DOC/directive-coverage.md](SRC/DOC/directive-coverage.md), [SRC/DOC/coverage.md](SRC/DOC/coverage.md)) |
 
 The RFC classification is our own reading of the RFCs, made with an AI assistant. It has not
 been reviewed line by line by a person.
@@ -107,7 +107,12 @@ been reviewed line by line by a person.
 ## What is guaranteed, in plain words
 
 These hold for **every** configuration, **every** request and **every** state of the file system.
-The details, with the requirement and theorem for each, are in [docs/proofs.md](docs/proofs.md).
+The details, with the requirement and theorem for each, are in [SRC/DOC/proofs.md](SRC/DOC/proofs.md).
+The 34 primary specs, each a plain-English sentence with the Lean statement it summarises, are
+listed in [`specs.csv`](specs.csv) and written in
+[`SRC/LEAN/SPECS/LeanNginxSpec/SPECS_FOR_HUMANS`](SRC/LEAN/SPECS/LeanNginxSpec/SPECS_FOR_HUMANS)
+(Privacy & Security, Stability, Correctness); the 80 secondary specs state every requirement R1–R75
+in full; [`DEPENDENCIES.md`](SRC/LEAN/SPECS/DEPENDENCIES.md) shows which primary uses which.
 
 - **Memory safety.** The server is Lean code. It cannot overflow a buffer or use freed memory.
   This does not cover the C it runs on (see [Assumptions](#assumptions-trusted-not-proved)).
@@ -169,7 +174,7 @@ The details, with the requirement and theorem for each, are in [docs/proofs.md](
   | HTTPS, one 50 MB file | 28.7 MB/s | 537 MB/s | 541 MB/s |
 
   HTTPS is the weakest part: ChaCha20 and the handshake arithmetic (X25519, P-256) still run
-  as simple, unoptimised Lean. [Where the time goes](docs/proofs.md#performance-where-the-time-goes).
+  as simple, unoptimised Lean. [Where the time goes](SRC/DOC/proofs.md#performance-where-the-time-goes).
 - **One core per process.** All socket I/O goes through one libuv event loop. Several worker
   processes need a small C shim (`SO_REUSEPORT`) and work on Linux only.
 - **A small part of nginx.** No caching, no HTTP/2 or HTTP/3, no load balancing (`upstream`
@@ -185,7 +190,7 @@ The proofs are only as good as what they rest on:
   is proved over a model of these effects; we trust that the real effects behave like the model.
   Timeouts, caches, worker processes, DNS lookups and loading certificates are trusted too.
 - **The toolchain and the C.** The Lean runtime and compiler, the C compiler, libuv, and about
-  115 lines of hand-written C in [`c/reuseport.c`](c/reuseport.c) (two functions, each with its
+  115 lines of hand-written C in [`SRC/NATIVE/reuseport.c`](SRC/NATIVE/reuseport.c) (two functions, each with its
   contract written above it).
 - **LeanTLS.** Its TLS 1.3 logic is proved against the RFC 9846 MUST sentences, but it has its
   own trusted base (its IO shell, the compilers, GMP; RSA signing is not constant-time, and
@@ -212,7 +217,7 @@ The proofs are only as good as what they rest on:
   sets `Host` from the configuration, re-encodes the path, adds no `Via` to responses, and keeps
   HTTP/1.0 keep-alive clients. A few more rules depend on the client's clock or can be broken by
   the configuration (for example `add_header` repeating a field). None of them lets a visitor read
-  a protected file. Details in [docs/gaps.md](docs/gaps.md).
+  a protected file. Details in [SRC/DOC/gaps.md](SRC/DOC/gaps.md).
 - **Timeouts are fixed.** Timeout directives are accepted with a warning and ignored; built-in
   60-second limits apply.
 - **Rate limits** (`limit_req`, `limit_conn`) key on the client address only and need
@@ -224,7 +229,7 @@ The proofs are only as good as what they rest on:
   location's file to that location, exact file-name case on macOS, and the proxy sending a
   normalised path.
 
-The full list is in [docs/proofs.md](docs/proofs.md#not-done-yet).
+The full list is in [SRC/DOC/proofs.md](SRC/DOC/proofs.md#not-done-yet).
 
 ## Next steps
 
@@ -242,18 +247,39 @@ The full list is in [docs/proofs.md](docs/proofs.md#not-done-yet).
 8. Merge the current integration work into `main`, tag a release, and get an outside security
    review.
 
+## Repository layout
+
+The repository follows the VeriApps layout. One Lake project at the root, three libraries:
+
+- `SRC/LEAN/CODE` (library `LeanNginx`, and the `lnginx` executable from `Main.lean`): the
+  server. It imports no spec and no proof.
+- `SRC/LEAN/SPECS` (library `LeanNginxSpec`): what is promised. `LeanNginxSpec/SPECS_FOR_HUMANS`
+  holds the primary specs, `LeanNginxSpec/SECONDARY_SPECS` the requirements R1–R75 stated in full,
+  and `LeanNginx/Vocab/*` and `LeanNginx/ShellModel.lean` the definitions they are stated in
+  (written for the specs, e.g. nginx's location search as documented). SPECS imports only CODE.
+- `SRC/LEAN/PROOFS` (library `LeanNginxProofs`): the proofs. `LeanNginxProofs/` proves each spec
+  under the same name; `LeanNginx/Requirements.lean` (R1–R75), the suites `LeanNginx/Spec*.lean`,
+  the lemmas `LeanNginx/Proofs/*` and the axiom audit `LeanNginx/Audit.lean` are what they cite.
+- `SRC/NATIVE/reuseport.c` (the hand-written C), `SRC/DOC` (documentation), `SRC/TOOLS`
+  (`specs_csv.py`, `SpecGraph.lean`), `SRC/packaging` (release builds for VeriLib).
+- At the root, because the server and its checks find them there: `conf/` and `html/` (the
+  default site, served from the `-p` prefix), `scripts/` (smoke test, generators), `patches/`
+  (lean-zip's Lean 4.36 patch), `audit.sh`, `specs.csv` and `veriapps-build.toml`.
+
+Module names did not change in the move (`LeanNginx.Route`, `LeanNginx.SpecCore`, …).
+
 ## More
 
-- [docs/proofs.md](docs/proofs.md): the contract (all requirements), what is proved, how the code
+- [SRC/DOC/proofs.md](SRC/DOC/proofs.md): the contract (all requirements), what is proved, how the code
   is built, penetration tests, the full feature table and the full not-done list
-- [docs/gaps.md](docs/gaps.md): the HTTP rules leannginx does not follow, in plain words
-- [docs/rfc-coverage.md](docs/rfc-coverage.md): every MUST of RFC 9110 and RFC 9112, with status
+- [SRC/DOC/gaps.md](SRC/DOC/gaps.md): the HTTP rules leannginx does not follow, in plain words
+- [SRC/DOC/rfc-coverage.md](SRC/DOC/rfc-coverage.md): every MUST of RFC 9110 and RFC 9112, with status
   and evidence
-- [docs/coverage.md](docs/coverage.md): how much of nginx and of HTTP is covered, and what
+- [SRC/DOC/coverage.md](SRC/DOC/coverage.md): how much of nginx and of HTTP is covered, and what
   "proved" does and does not mean
-- [docs/directive-coverage.md](docs/directive-coverage.md): every nginx directive and its status
-- [docs/function-audit.md](docs/function-audit.md): every function and the theorems about it
-- [`LeanNginx/Requirements.lean`](LeanNginx/Requirements.lean): the contract itself, including
+- [SRC/DOC/directive-coverage.md](SRC/DOC/directive-coverage.md): every nginx directive and its status
+- [SRC/DOC/function-audit.md](SRC/DOC/function-audit.md): every function and the theorems about it
+- [`SRC/LEAN/PROOFS/LeanNginx/Requirements.lean`](SRC/LEAN/PROOFS/LeanNginx/Requirements.lean): the contract itself, including
   what is outside it
 - <https://hackme.click/>: a public test target running leannginx
 
