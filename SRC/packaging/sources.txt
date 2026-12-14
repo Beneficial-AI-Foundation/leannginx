@@ -1,0 +1,18 @@
+# The Lake dependencies a release build needs, offline: one line per package, at the revs in
+# lake-manifest.json (GitHub's archive of each commit). Columns: Lake package name, source name
+# (as in veriapps-build.toml), archive file, sha256. Keep in sync with veriapps-build.toml.
+# Only leantls, lean-zip and zipCommon are compiled; the others are in the manifest (inherited
+# through LeanTLS) and Lake reads their lakefiles to load the workspace, but no module of theirs is
+# imported, so none is built.
+leantls          leantls          leantls-a103db5c5f8d81384c8cc1b0b5de23cc3a455be5.tar.gz           cd4d4b7ed4bebb935be2222c4f00ef92ac4595433dc79cc465a9fee6ec40be00
+«lean-zip»       lean-zip         lean-zip-2f7a63f38195bc667a926881b55d10c9f8a88eeb.tar.gz          8f21efcf0bb7cc5ebbefccd8947b59b324a236ff331fc2d2a56715a86d162e64
+zipCommon        zipCommon        lean-zip-common-a9ffa91f53ff542c3ce96619d7b455d676e8ebc9.tar.gz   656b54bb0ff186e98ec1e33c550744ed56508b7c5213b5177bc1fcbc42ae90c6
+mathlib          mathlib          mathlib4-fc4f59e577feb1a4956671bc04ac18aaaf8cd842.tar.gz          0fe05bcc667f0b0dbcd7e7e10f4614a474eb6715bac250182d0281bb7c9c876f
+plausible        plausible        plausible-054b228ce0ac61d767c6e71ba73a24728f191b72.tar.gz         b4603df64709d628172b32bfa3fe96524eeb3a62ab4042d58ffb258693c4d816
+LeanSearchClient LeanSearchClient LeanSearchClient-4fb58e749ef3fc0395fe274f6cab70c2ea85f1c9.tar.gz  a0ab7e0b3ec259e0f218a7433097fb0a1c64729792155645eb4f7ee659d005ac
+importGraph      importGraph      import-graph-8370c640afcd1cc3fb1cb9bf1560cc66eafee5e0.tar.gz      87d8eeb924c53b2bc4d35e9e706fd15608fad4da880efda9bf2267f08e8ce88b
+proofwidgets     proofwidgets     ProofWidgets4-2f0f3520daeac2d9310ff25b7a877a0e5cdaa203.tar.gz     eb4dd3d135c6f87d4525e730ec4a3c52683cbc06dbceb3166ae6be9cd963fdec
+aesop            aesop            aesop-66ff77cf0c4c898799e4b94d14db55f7a02d0c5a.tar.gz             124d88dd049f354e09ccee1e99cf7488f42e986f1c00a40ca39e46647d26c3dd
+Qq               Qq               quote4-ff055a2fcc835935e0ae607339b455a5f5896b4b.tar.gz            2ff3d91e60a43bdd111f0274a1446c6e501d0a4c04d1b4636be91d1ed2cfa35f
+batteries        batteries        batteries-b4b25a3886a16daacaf6615c2eea7170a6e8f458.tar.gz         dfb91e30d8a0f7665d3b7c1ca7ffcae70e973d35a6a6cea09a913589a64fd016
+Cli              Cli              lean4-cli-50810f72af7618bee62fe9800dc26e806c188703.tar.gz         b6f215885669e6dc829decb0282d9a67163a9da6c14503136fc6ec4493d412b2

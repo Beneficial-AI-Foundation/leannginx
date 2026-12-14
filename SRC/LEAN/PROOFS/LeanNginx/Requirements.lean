@@ -488,7 +488,7 @@ What these requirements do **not** cover, so that nobody reads more into them th
    server answers carries its challenge (R72) when the limiter's decisions are not `refused 401`:
    the shell's limiter answers with the location's `limit_req_status`/`limit_conn_status`
    (R55–R60, R67), which `nginx -t` refuses at 401 (R72); that chain is not one theorem.
-7. **Trusted base:** the Lean kernel and compiler, the C shim `c/reuseport.c` (two functions,
+7. **Trusted base:** the Lean kernel and compiler, the C shim `SRC/NATIVE/reuseport.c` (two functions,
    `lnginx_tcp_bind_reuseport` and `lnginx_tcp_abort`, each with its contract stated there),
    libuv, and the LeanTLS and lean-zip libraries (lean-zip's own C files are linked into the
    gzip path) (their own specs apply; SHA-256 is pinned by the kernel-checked

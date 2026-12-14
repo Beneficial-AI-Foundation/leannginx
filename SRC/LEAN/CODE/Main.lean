@@ -24,7 +24,7 @@ functions, run over a pure model of the effects, are what `LeanNginx/SpecShell.l
 `answerRequest`, `filePlan`, `proxyPlan`, `upHeadStep`, `upstreamVerdict`, `RelaySt.feed`, …).
 
 Networking uses Lean's built-in `Std.Async` (libuv); TLS 1.3 comes from LeanTLS
-(`LeanTLS.Server`). Hand-written C: `c/reuseport.c` (SO_REUSEPORT bind and the socket abort of
+(`LeanTLS.Server`). Hand-written C: `SRC/NATIVE/reuseport.c` (SO_REUSEPORT bind and the socket abort of
 `send_timeout`; each function's contract is stated there) and lean-zip's C files, which the gzip
 path links; everything else is Lean or compiler-generated.
 -/open Std.Async Std.Net LeanNginx
@@ -242,7 +242,7 @@ def recvW (w : Watch) (ms : Nat) : Async (Option (Option ByteArray)) := do
   | some (.ok v) => return some v
   | some (.error e) => throw e
 
-/-- Make the kernel fail a pending write on this socket (see `c/reuseport.c`). -/
+/-- Make the kernel fail a pending write on this socket (see `SRC/NATIVE/reuseport.c`). -/
 @[extern "lnginx_tcp_abort"]
 opaque abortSocket (socket : @& Std.Internal.UV.TCP.Socket) : IO Unit
 
@@ -431,7 +431,7 @@ def serveConn (env : Env) (port : Nat) (ssl : Bool) (c : TCP.Socket.Client) : As
 /-! ## Listeners and main -/
 
 /-- `bind` with SO_REUSEPORT, so every worker process can listen on the same port (Linux; elsewhere
-libuv reports "operation not supported"). Implemented in `c/reuseport.c` until Lean's `Std.Async`
+libuv reports "operation not supported"). Implemented in `SRC/NATIVE/reuseport.c` until Lean's `Std.Async`
 has it (leanprover/lean4#16687). -/
 @[extern "lnginx_tcp_bind_reuseport"]
 opaque bindReusePortNative (socket : @& Std.Internal.UV.TCP.Socket) (addr : @& SocketAddress) : IO Unit

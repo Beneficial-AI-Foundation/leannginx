@@ -8,12 +8,12 @@ Source: the official directive index, <https://nginx.org/en/docs/dirindex.html>:
 What the statuses mean:
 
 - **proved**: what the directive does is stated by a requirement in
-  [`Requirements.lean`](../LeanNginx/Requirements.lean) (R1–R33) or a named spec theorem, proved for
+  [`Requirements.lean`](../LEAN/PROOFS/LeanNginx/Requirements.lean) (R1–R33) or a named spec theorem, proved for
   every configuration, request and file-system state. It does not mean every nginx option of the
   directive is supported; limits are noted in the evidence column.
 - **partly proved**: parsing and inheritance are proved (`effective_nearest`), or only part of the
   effect is stated.
-- **implemented, not proved**: done by the unverified IO shell (`Main.lean`, `c/reuseport.c`).
+- **implemented, not proved**: done by the unverified IO shell (`Main.lean`, `SRC/NATIVE/reuseport.c`).
 - **accepted, no effect**: tuning knobs that `nginx -t` accepts and the server ignores (listed in
   `silentDirectives`/`ignoredDirectives`; R28 proves nothing else is ignored).
 - **refused (security)**: `nginx -t` refuses them because accepting them silently would switch off a
@@ -146,7 +146,7 @@ measure: `location` or `proxy_pass` is worth far more than `gzip_vary`.
 | `keepalive_timeout` | ngx_http_core_module | implemented, not proved | shell timer |
 | `server_tokens` | ngx_http_core_module | implemented, not proved | used for the `Server` header and error pages; no theorem |
 | `worker_connections` | ngx_core_module | implemented, not proved | shell, enforced per worker |
-| `worker_processes` | ngx_core_module | implemented, not proved | shell + c/reuseport.c (SO_REUSEPORT workers) |
+| `worker_processes` | ngx_core_module | implemented, not proved | shell + SRC/NATIVE/reuseport.c (SO_REUSEPORT workers) |
 | `absolute_redirect` | ngx_http_core_module | accepted, no effect | accepted with a warning (R28 lists it as no-effect) |
 | `accept_mutex` | ngx_core_module | accepted, no effect | parsed, no effect |
 | `accept_mutex_delay` | ngx_core_module | accepted, no effect | parsed, no effect |

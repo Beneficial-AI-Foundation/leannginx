@@ -13,7 +13,7 @@ links to two generated tables:
 
 ## What "proved" means here, and what it does not
 
-A requirement in [`Requirements.lean`](../LeanNginx/Requirements.lean) is a Lean statement, and
+A requirement in [`Requirements.lean`](../LEAN/PROOFS/LeanNginx/Requirements.lean) is a Lean statement, and
 Lean checks that the code satisfies it for every configuration, request and file-system state.
 That is the *proved* part. Three things stand between that and "leannginx is proved correct
 against the RFCs and nginx":
@@ -34,7 +34,7 @@ against the RFCs and nginx":
    case-insensitive file systems (`statPath`, `exactNames`, `caselessDir`), the listeners built per
    address and port (`uniq`, which merges `ssl`), loading the TLS identities, choosing the
    upstream's address (IPv4 first), `listDir` and the socket address reads; the 114 lines of C in
-   `c/reuseport.c`, LeanTLS (TLS 1.3: round-trip and test-vector specs, no handshake or security
+   `SRC/NATIVE/reuseport.c`, LeanTLS (TLS 1.3: round-trip and test-vector specs, no handshake or security
    proof, not constant-time), lean-zip's C (five files, 577 lines: four in lean-zip, `io_ffi.c` in its `zipCommon` package; its
    proofs are about pure-Lean reference bodies, and lean-zip calls the C trusted to refine them),
    libuv, the Lean runtime and the Lean compiler are trusted. See "Outside this contract" in

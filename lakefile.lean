@@ -66,7 +66,7 @@ lean_lib LeanNginx where
 lean_lib LeanNginxSpec where
   srcDir := "SRC/LEAN/SPECS"
   roots := #[`LeanNginxSpec]
-  globs := #[.one `LeanNginx.ShellModel, .submodules `LeanNginx.Vocab, .one `LeanNginxSpec]
+  globs := #[.one `LeanNginx.ShellModel, .submodules `LeanNginx.Vocab, .andSubmodules `LeanNginxSpec]
 
 @[default_target]
 lean_lib LeanNginxProofs where
@@ -106,7 +106,7 @@ lean_lib LeanNginxProofs where
     .one `LeanNginx.SpecTls,
     .one `LeanNginx.SpecVhost,
     .submodules `LeanNginx.Proofs,
-    .one `LeanNginxProofs]
+    .andSubmodules `LeanNginxProofs]
 
 -- SO_REUSEPORT bind for the worker processes: project-local stopgap until Std.Async has it
 -- (leanprover/lean4#16687). Tied to the Lean v4.36 runtime internals; see SRC/NATIVE/reuseport.c.

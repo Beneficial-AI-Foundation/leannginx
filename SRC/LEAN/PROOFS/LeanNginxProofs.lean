@@ -65,6 +65,45 @@ import LeanNginx.SpecShellLimit
 import LeanNginx.SpecShellProxy
 import LeanNginx.SpecTls
 import LeanNginx.SpecVhost
+import LeanNginxProofs.Correctness.ConditionalRequests
+import LeanNginxProofs.Correctness.Configuration
+import LeanNginxProofs.Correctness.Locations
+import LeanNginxProofs.Correctness.RequestParsing
+import LeanNginxProofs.Correctness.Responses
+import LeanNginxProofs.Correctness.ReverseProxy
+import LeanNginxProofs.Correctness.ServingFiles
+import LeanNginxProofs.Correctness.VirtualHosts
+import LeanNginxProofs.PrivacyAndSecurity.Configuration
+import LeanNginxProofs.PrivacyAndSecurity.DirectoryListings
+import LeanNginxProofs.PrivacyAndSecurity.FileAccess
+import LeanNginxProofs.PrivacyAndSecurity.HTTPS
+import LeanNginxProofs.PrivacyAndSecurity.HeaderInjection
+import LeanNginxProofs.PrivacyAndSecurity.PasswordsAndAccessRules
+import LeanNginxProofs.PrivacyAndSecurity.Redirects
+import LeanNginxProofs.PrivacyAndSecurity.RequestSmuggling
+import LeanNginxProofs.PrivacyAndSecurity.ReverseProxy
+import LeanNginxProofs.SECONDARY_SPECS.ConditionalRequests
+import LeanNginxProofs.SECONDARY_SPECS.Configuration
+import LeanNginxProofs.SECONDARY_SPECS.Connections
+import LeanNginxProofs.SECONDARY_SPECS.DirectoryListings
+import LeanNginxProofs.SECONDARY_SPECS.FileAccess
+import LeanNginxProofs.SECONDARY_SPECS.GzipRoundTrip
+import LeanNginxProofs.SECONDARY_SPECS.HTTPS
+import LeanNginxProofs.SECONDARY_SPECS.HeaderInjection
+import LeanNginxProofs.SECONDARY_SPECS.Locations
+import LeanNginxProofs.SECONDARY_SPECS.PasswordsAndAccessRules
+import LeanNginxProofs.SECONDARY_SPECS.Redirects
+import LeanNginxProofs.SECONDARY_SPECS.Regex
+import LeanNginxProofs.SECONDARY_SPECS.RequestParsing
+import LeanNginxProofs.SECONDARY_SPECS.RequestSmuggling
+import LeanNginxProofs.SECONDARY_SPECS.ResourceLimits
+import LeanNginxProofs.SECONDARY_SPECS.Responses
+import LeanNginxProofs.SECONDARY_SPECS.ReverseProxy
+import LeanNginxProofs.SECONDARY_SPECS.ServingFiles
+import LeanNginxProofs.SECONDARY_SPECS.VirtualHosts
+import LeanNginxProofs.Stability.Connections
+import LeanNginxProofs.Stability.Regex
+import LeanNginxProofs.Stability.ResourceLimits
 /-!
 # LeanNginxProofs (PROOFS)
 

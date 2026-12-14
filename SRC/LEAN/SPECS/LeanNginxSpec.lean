@@ -21,6 +21,46 @@ import LeanNginx.Vocab.SpecShellConn
 import LeanNginx.Vocab.SpecShellLimit
 import LeanNginx.Vocab.SpecShellProxy
 import LeanNginx.Vocab.SpecTls
+import LeanNginxSpec.SECONDARY_SPECS.ConditionalRequests
+import LeanNginxSpec.SECONDARY_SPECS.Configuration
+import LeanNginxSpec.SECONDARY_SPECS.Connections
+import LeanNginxSpec.SECONDARY_SPECS.DirectoryListings
+import LeanNginxSpec.SECONDARY_SPECS.FileAccess
+import LeanNginxSpec.SECONDARY_SPECS.GzipRoundTrip
+import LeanNginxSpec.SECONDARY_SPECS.HTTPS
+import LeanNginxSpec.SECONDARY_SPECS.HeaderInjection
+import LeanNginxSpec.SECONDARY_SPECS.Locations
+import LeanNginxSpec.SECONDARY_SPECS.PasswordsAndAccessRules
+import LeanNginxSpec.SECONDARY_SPECS.Redirects
+import LeanNginxSpec.SECONDARY_SPECS.Regex
+import LeanNginxSpec.SECONDARY_SPECS.RequestParsing
+import LeanNginxSpec.SECONDARY_SPECS.RequestSmuggling
+import LeanNginxSpec.SECONDARY_SPECS.ResourceLimits
+import LeanNginxSpec.SECONDARY_SPECS.Responses
+import LeanNginxSpec.SECONDARY_SPECS.ReverseProxy
+import LeanNginxSpec.SECONDARY_SPECS.ServingFiles
+import LeanNginxSpec.SECONDARY_SPECS.VirtualHosts
+import LeanNginxSpec.SPECS_FOR_HUMANS.Correctness.ConditionalRequests
+import LeanNginxSpec.SPECS_FOR_HUMANS.Correctness.Configuration
+import LeanNginxSpec.SPECS_FOR_HUMANS.Correctness.Locations
+import LeanNginxSpec.SPECS_FOR_HUMANS.Correctness.RequestParsing
+import LeanNginxSpec.SPECS_FOR_HUMANS.Correctness.Responses
+import LeanNginxSpec.SPECS_FOR_HUMANS.Correctness.ReverseProxy
+import LeanNginxSpec.SPECS_FOR_HUMANS.Correctness.ServingFiles
+import LeanNginxSpec.SPECS_FOR_HUMANS.Correctness.VirtualHosts
+import LeanNginxSpec.SPECS_FOR_HUMANS.«Privacy & Security».Configuration
+import LeanNginxSpec.SPECS_FOR_HUMANS.«Privacy & Security».DirectoryListings
+import LeanNginxSpec.SPECS_FOR_HUMANS.«Privacy & Security».FileAccess
+import LeanNginxSpec.SPECS_FOR_HUMANS.«Privacy & Security».HTTPS
+import LeanNginxSpec.SPECS_FOR_HUMANS.«Privacy & Security».HeaderInjection
+import LeanNginxSpec.SPECS_FOR_HUMANS.«Privacy & Security».PasswordsAndAccessRules
+import LeanNginxSpec.SPECS_FOR_HUMANS.«Privacy & Security».Redirects
+import LeanNginxSpec.SPECS_FOR_HUMANS.«Privacy & Security».RequestSmuggling
+import LeanNginxSpec.SPECS_FOR_HUMANS.«Privacy & Security».ReverseProxy
+import LeanNginxSpec.SPECS_FOR_HUMANS.Stability.Connections
+import LeanNginxSpec.SPECS_FOR_HUMANS.Stability.Regex
+import LeanNginxSpec.SPECS_FOR_HUMANS.Stability.ResourceLimits
+import LeanNginxSpec.Vocabulary
 /-!
 # LeanNginxSpec (SPECS): what leannginx promises
 

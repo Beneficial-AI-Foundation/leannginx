@@ -1,9 +1,9 @@
 # leannginx: the proofs in detail
 
-This page holds the detail behind the [README](../README.md): the full contract, what is proved
+This page holds the detail behind the [README](../../README.md): the full contract, what is proved
 and how, how the code is built, the performance notes, the full feature table and the full list
 of what is not done yet. Theorem and requirement names refer to
-[`LeanNginx/Requirements.lean`](../LeanNginx/Requirements.lean) and the `LeanNginx/Spec*.lean`
+[`LeanNginx/Requirements.lean`](../LEAN/PROOFS/LeanNginx/Requirements.lean) and the `LeanNginx/Spec*.lean`
 files.
 
 ## Libraries and the headline guarantee
@@ -15,7 +15,7 @@ leannginx is built on two other verified Lean libraries:
 - [lean-zip](https://github.com/kim-em/lean-zip) for gzip (a DEFLATE implementation whose
   `decompress (compress x) = x` is a theorem).
 
-The headline guarantee (`route_confined` in [`LeanNginx/Spec.lean`](../LeanNginx/Spec.lean)):
+The headline guarantee (`route_confined` in [`LeanNginx/Spec.lean`](../LEAN/PROOFS/LeanNginx/Spec.lean)):
 
 > For **every** configuration, **every** request and **every** state of the file system, every
 > path the server `stat`s, serves or lists is the matched location's `root`/`alias` directory
@@ -26,7 +26,7 @@ That excludes path traversal, including nginx's well-known `alias` off-by-slash 
 
 ## The contract
 
-[`LeanNginx/Requirements.lean`](../LeanNginx/Requirements.lean) is the part to read: 73
+[`LeanNginx/Requirements.lean`](../LEAN/PROOFS/LeanNginx/Requirements.lean) is the part to read: 73
 requirements (R1–R64 and R67–R75; R40 is four theorems R40a–R40d and R42 four theorems R42a–R42d, 79 in
 all)
 in a few pages. Each is a plain sentence with its source (RFC section, nginx
@@ -152,7 +152,7 @@ layer (R42a–R42d). It found and fixed:
 ## What's proved
 
 In `LeanNginx/Spec.lean` and the twenty-nine other `LeanNginx/Spec*.lean` files: 1163 theorems, restated
-as the 73 requirements (79 theorems) of [`LeanNginx/Requirements.lean`](../LeanNginx/Requirements.lean);
+as the 73 requirements (79 theorems) of [`LeanNginx/Requirements.lean`](../LEAN/PROOFS/LeanNginx/Requirements.lean);
 all 1242 are pinned by the axiom audit. Of the 183 RFC 9110/9112 MUSTs that apply to leannginx,
 177 are proved, 2 are implemented but not proved, and 4 are not implemented ([rfc-coverage.md](rfc-coverage.md)).
 They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`),
@@ -296,7 +296,7 @@ peer's close or an error; `send` writes the bytes or fails; `close` closes, on T
 `close_notify` (the records a connection asks for are R64; what LeanTLS puts on the wire for them
 is proved over LeanTLS's model, R73); `stat`/`statPath`, `openFile`/`read`, `readWhole`, `gzipFile` (lean-zip),
 `listDir` answer from the file system; `monoMs`/`nowSecs` are clocks; `connect` resolves and
-connects); socket I/O (`Std.Async`, libuv, `c/reuseport.c`: `lnginx_tcp_bind_reuseport` and
+connects); socket I/O (`Std.Async`, libuv, `SRC/NATIVE/reuseport.c`: `lnginx_tcp_bind_reuseport` and
 `lnginx_tcp_abort`, contracts in the file); the sweeper that enforces the deadlines; LeanTLS's
 socket effects (that they deliver the bytes its model says, LeanTLS's own trusted base); lean-zip's C (577 lines); and the decisions
 the shell still makes itself: the `-p` prefix string (`absolutize` itself is proved, R46), the exact-name check on
@@ -310,7 +310,7 @@ client being refused, gzip and regex locations).
 The IO shell also has limits that the specs cannot state: the request head (and the TLS
 handshake) must arrive within 60 s in all, however slowly its bytes come (nginx's
 `client_header_timeout`), a write that makes no progress for 60 s fails and closes the
-connection (nginx's `send_timeout`; `c/reuseport.c` shuts the socket down, since libuv cannot
+connection (nginx's `send_timeout`; `SRC/NATIVE/reuseport.c` shuts the socket down, since libuv cannot
 cancel a write), at most `worker_connections` connections are open, and on a
 case-insensitive file system (macOS, Windows, casefolded mounts) a file is found only if every
 name below `root`/`alias` is spelled exactly as on disk. The specs model the file system as a
@@ -382,7 +382,7 @@ program (`Step`) that asks `stat` questions. `Main.lean` answers them with real 
 the specs quantify over *all* possible answers, so they hold whatever is on disk.
 
 Networking uses Lean's built-in `Std.Async` (libuv). The only hand-written C in leannginx is
-`c/reuseport.c` (~130 lines with comments: two functions, an SO_REUSEPORT bind and a socket-abort
+`SRC/NATIVE/reuseport.c` (~130 lines with comments: two functions, an SO_REUSEPORT bind and a socket-abort
 for the send timeout, until `Std.Async` offers them, each with its contract written above it); LeanTLS has none. lean-zip brings five C files (577 lines: four in
 lean-zip, `io_ffi.c` in its `zipCommon` package) that the gzip path runs. Each primitive has a
 pure-Lean reference, and lean-zip's proofs are about those references; lean-zip itself calls the C
@@ -400,13 +400,13 @@ but not built.
 
 Against nginx 1.31.9 on the same 14-core Apple-silicon laptop: same files and configuration,
 access logs off, keep-alive, best of two alternating rounds (`hey`). Requests per second unless
-noted. The table is in the README's [Compared with nginx](../README.md#compared-with-nginx) section.
+noted. The table is in the README's [Compared with nginx](../../README.md#compared-with-nginx) section.
 
 Where the time goes, and what was done about it:
 
 - **One event loop.** Lean's `Std.Async` runs all socket I/O through one libuv loop, and its TCP
   sockets cannot share a port between processes (no `SO_REUSEPORT`), so nginx's one-process-per-core
-  model needs `c/reuseport.c` and is available on Linux only (`worker_processes`). Throughput is
+  model needs `SRC/NATIVE/reuseport.c` and is available on Linux only (`worker_processes`). Throughput is
   nearly flat from 1 to 14 threads. Each request therefore keeps its loop operations to a minimum: reads have no timer of their own (a once-a-second
   watchdog cancels overdue reads), small files go out in one write, and the `Date` header is
   formatted once a second.
