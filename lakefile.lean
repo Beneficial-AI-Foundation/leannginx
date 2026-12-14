@@ -13,20 +13,105 @@ require leantls from git "https://github.com/Beneficial-AI-Foundation/leantls" @
 -- Verified DEFLATE/gzip (gzip_decompressSingle_compress: decompress ∘ compress = id).
 -- Pinned commit declares Lean 4.35-rc2 (no lean-zip commit declares 4.36). Three of its proofs need
 -- small changes on 4.36: patches/lean-zip-2f7a63f-lean-v4.36.patch, applied to .lake/packages/lean-zip
--- by scripts/patch-deps.sh after `lake update --keep-toolchain` or a fresh clone.
+-- by scripts/patch-deps.sh after `lake update --keep-toolchain` or a fresh clone (and by the release
+-- recipe, SRC/packaging/linux/build-release.sh, to the pinned source archive).
 require «lean-zip» from git "https://github.com/kim-em/lean-zip" @
   "2f7a63f38195bc667a926881b55d10c9f8a88eeb"
 
--- The library only: VeriLib's probe-lean loads the default targets into one environment.
--- Build the server binary with `lake build lnginx`.
+/-! The VeriApps layout (see CLAUDE.md). Every Lean file is under `SRC/LEAN`, in one of three
+libraries; module names did not change when the files moved (`import LeanNginx.Serve` still
+works). Each library lists its modules by name, so no module belongs to two libraries.
+
+* `LeanNginx` (`SRC/LEAN/CODE`): the implementation, the pure layer and the shell, and the
+  `lnginx` executable (`Main`). Imports neither SPECS nor PROOFS.
+* `LeanNginxSpec` (`SRC/LEAN/SPECS`): what is promised. `LeanNginxSpec/SPECS_FOR_HUMANS` holds the
+  primary specs (one folder per category, listed in `specs.csv`), `LeanNginxSpec/SECONDARY_SPECS`
+  the requirements R1–R75 they are made of, and `LeanNginx/Vocab/*` and `LeanNginx/ShellModel`
+  the definitions they are stated in. Imports CODE only.
+* `LeanNginxProofs` (`SRC/LEAN/PROOFS`): the proofs. `LeanNginxProofs/*` proves each spec under its
+  own name; `LeanNginx/Requirements.lean`, the specification suites `LeanNginx/Spec*.lean` and the
+  lemmas `LeanNginx/Proofs/*` are what those proofs cite; `LeanNginx/Audit.lean` is the axiom audit.
+
+The three libraries are the default targets: VeriLib's probe-lean loads them into one
+environment. Build the server binary with `lake build lnginx`; it is built from CODE only. -/
+
 @[default_target]
 lean_lib LeanNginx where
-  globs := #[.one `LeanNginx, .submodules `LeanNginx]
+  srcDir := "SRC/LEAN/CODE"
+  roots := #[]
+  globs := #[
+    .one `LeanNginx,
+    .one `LeanNginx.Access,
+    .one `LeanNginx.Auth,
+    .one `LeanNginx.Bytes,
+    .one `LeanNginx.Chunked,
+    .one `LeanNginx.Config,
+    .one `LeanNginx.Crypt,
+    .one `LeanNginx.Http,
+    .one `LeanNginx.Limit,
+    .one `LeanNginx.Multipart,
+    .one `LeanNginx.Prefix,
+    .one `LeanNginx.Proxy,
+    .one `LeanNginx.ProxyManners,
+    .one `LeanNginx.Regex,
+    .one `LeanNginx.RegexCap,
+    .one `LeanNginx.Response,
+    .one `LeanNginx.Route,
+    .one `LeanNginx.Serve,
+    .one `LeanNginx.Shell,
+    .one `LeanNginx.TlsLink,
+    .one `LeanNginx.Uri]
+
+@[default_target]
+lean_lib LeanNginxSpec where
+  srcDir := "SRC/LEAN/SPECS"
+  roots := #[`LeanNginxSpec]
+  globs := #[.one `LeanNginx.ShellModel, .submodules `LeanNginx.Vocab, .one `LeanNginxSpec]
+
+@[default_target]
+lean_lib LeanNginxProofs where
+  srcDir := "SRC/LEAN/PROOFS"
+  roots := #[`LeanNginxProofs]
+  globs := #[
+    .one `LeanNginx.Audit,
+    .one `LeanNginx.Requirements,
+    .one `LeanNginx.Spec,
+    .one `LeanNginx.SpecAccess,
+    .one `LeanNginx.SpecAccessExact,
+    .one `LeanNginx.SpecAuthRegex,
+    .one `LeanNginx.SpecCapture,
+    .one `LeanNginx.SpecChallenge,
+    .one `LeanNginx.SpecChunked,
+    .one `LeanNginx.SpecCond,
+    .one `LeanNginx.SpecConfig,
+    .one `LeanNginx.SpecConfigText,
+    .one `LeanNginx.SpecConn,
+    .one `LeanNginx.SpecCore,
+    .one `LeanNginx.SpecFeat,
+    .one `LeanNginx.SpecFeat2,
+    .one `LeanNginx.SpecGrammar,
+    .one `LeanNginx.SpecProxy2,
+    .one `LeanNginx.SpecReqLine,
+    .one `LeanNginx.SpecRfc,
+    .one `LeanNginx.SpecRfc2,
+    .one `LeanNginx.SpecRfc3,
+    .one `LeanNginx.SpecRfc4,
+    .one `LeanNginx.SpecRfc5,
+    .one `LeanNginx.SpecRouting,
+    .one `LeanNginx.SpecServe,
+    .one `LeanNginx.SpecShell,
+    .one `LeanNginx.SpecShellConn,
+    .one `LeanNginx.SpecShellLimit,
+    .one `LeanNginx.SpecShellProxy,
+    .one `LeanNginx.SpecTls,
+    .one `LeanNginx.SpecVhost,
+    .submodules `LeanNginx.Proofs,
+    .one `LeanNginxProofs]
 
 -- SO_REUSEPORT bind for the worker processes: project-local stopgap until Std.Async has it
--- (leanprover/lean4#16687). Tied to the Lean v4.36 runtime internals; see c/reuseport.c.
+-- (leanprover/lean4#16687). Tied to the Lean v4.36 runtime internals; see SRC/NATIVE/reuseport.c.
 input_file reuseport.c where
-  path := "c" / "reuseport.c"
+  path := "SRC" / "NATIVE" / "reuseport.c"
   text := true
 
 target reuseport.o pkg : FilePath := do
@@ -40,4 +125,5 @@ extern_lib libreuseport pkg := do
 
 -- The web server: lnginx [-p PREFIX] [-c CONF] [-t] [-v]
 lean_exe lnginx where
+  srcDir := "SRC/LEAN/CODE"
   root := `Main

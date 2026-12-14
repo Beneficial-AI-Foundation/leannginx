@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate LeanNginx/Proofs/CryptVector.lean: Drepper's SHA-256-crypt `rounds=1000` vector,
+"""Generate SRC/LEAN/PROOFS/LeanNginx/Proofs/CryptVector/*.lean: Drepper's SHA-256-crypt `rounds=1000` vector,
 checked by the Lean kernel.
 
 The kernel cannot evaluate a thousand chained SHA-256 runs in one `decide` (it does not share
@@ -99,7 +99,7 @@ def words(h): return "⟨" + ", ".join(str(x) for x in h) + "⟩"
 CHUNKS = 4
 CH = ROUNDS // CHUNKS
 NAMES = {0: "Av"} | {i * CH: f"R{i * CH}" for i in range(1, CHUNKS + 1)}
-DIR = "LeanNginx/Proofs/CryptVector"
+DIR = "SRC/LEAN/PROOFS/LeanNginx/Proofs/CryptVector"
 os.makedirs(DIR, exist_ok=True)
 PROLOGUE = "set_option maxRecDepth 100000\n" + (
     "set_option trace.profiler true\nset_option trace.profiler.threshold 300\n"

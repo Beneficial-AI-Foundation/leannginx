@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Generate docs/directive-coverage.md: every directive in nginx's official directive index
+"""Generate SRC/DOC/directive-coverage.md: every directive in nginx's official directive index
 (https://nginx.org/en/docs/dirindex.html), classified against leannginx.
 
 Usage: scripts/gen_coverage.py [dirindex.html]   (downloads the index if no file is given)
 
-The directive lists (implemented, no-effect, refused) are read from LeanNginx/Config.lean and
-LeanNginx/SpecConfig.lean, so the table follows the code. The *evidence* column (which
+The directive lists (implemented, no-effect, refused) are read from SRC/LEAN/CODE/LeanNginx/Config.lean and
+SRC/LEAN/PROOFS/LeanNginx/SpecConfig.lean, so the table follows the code. The *evidence* column (which
 requirement or theorem states the directive's behaviour) is curated by hand in EVIDENCE below
-and has to be kept in step with LeanNginx/Requirements.lean.
+and has to be kept in step with SRC/LEAN/PROOFS/LeanNginx/Requirements.lean.
 """
 import collections, html, pathlib, re, sys, urllib.request
 
@@ -15,8 +15,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 INDEX_URL = "https://nginx.org/en/docs/dirindex.html"
 
 # --- what the code accepts -------------------------------------------------------------------
-config = (ROOT / "LeanNginx/Config.lean").read_text()
-specconfig = (ROOT / "LeanNginx/SpecConfig.lean").read_text()
+config = (ROOT / "SRC/LEAN/CODE/LeanNginx/Config.lean").read_text()
+specconfig = (ROOT / "SRC/LEAN/PROOFS/LeanNginx/SpecConfig.lean").read_text()
 
 def blist(src, name):
     m = re.search(rf"def {name}\b[^=]*:=\s*\[(.*?)\]\s*\n\s*\n", src, re.S)
@@ -68,7 +68,7 @@ EVIDENCE = {
     "client_max_body_size": (SH, "enforced by the shell, `http` level only (refused elsewhere)"),
     "keepalive_timeout": (SH, "shell timer"),
     "error_log": (SH, "shell"),
-    "worker_processes": (SH, "shell + c/reuseport.c (SO_REUSEPORT workers)"),
+    "worker_processes": (SH, "shell + SRC/NATIVE/reuseport.c (SO_REUSEPORT workers)"),
     "worker_connections": (SH, "shell, enforced per worker"),
     "use": (NE, "parsed, no effect (libuv picks the event method)"),
     "multi_accept": (NE, "parsed, no effect"),
@@ -152,12 +152,12 @@ w(f"{len({n for n, _ in entries})} distinct directive names. leannginx serves HT
 w("`stream`, `mail` and other non-HTTP modules are counted as out of scope.\n")
 w("What the statuses mean:\n")
 w("- **proved**: what the directive does is stated by a requirement in")
-w("  [`Requirements.lean`](../LeanNginx/Requirements.lean) (R1–R33) or a named spec theorem, proved for")
+w("  [`Requirements.lean`](../LEAN/PROOFS/LeanNginx/Requirements.lean) (R1–R33) or a named spec theorem, proved for")
 w("  every configuration, request and file-system state. It does not mean every nginx option of the")
 w("  directive is supported; limits are noted in the evidence column.")
 w("- **partly proved**: parsing and inheritance are proved (`effective_nearest`), or only part of the")
 w("  effect is stated.")
-w("- **implemented, not proved**: done by the unverified IO shell (`Main.lean`, `c/reuseport.c`).")
+w("- **implemented, not proved**: done by the unverified IO shell (`Main.lean`, `SRC/NATIVE/reuseport.c`).")
 w("- **accepted, no effect**: tuning knobs that `nginx -t` accepts and the server ignores (listed in")
 w("  `silentDirectives`/`ignoredDirectives`; R28 proves nothing else is ignored).")
 w("- **refused (security)**: `nginx -t` refuses them because accepting them silently would switch off a")
@@ -202,5 +202,5 @@ for mod in sorted(by_mod):
     if names:
         w(f"- **{mod}**: " + ", ".join(f"`{n}`" for n in names))
 w("")
-(ROOT / "docs/directive-coverage.md").write_text("\n".join(out))
-print("wrote docs/directive-coverage.md;", dict(zip(ORDER, count(oss_http))), "of", len(oss_http))
+(ROOT / "SRC/DOC/directive-coverage.md").write_text("\n".join(out))
+print("wrote SRC/DOC/directive-coverage.md;", dict(zip(ORDER, count(oss_http))), "of", len(oss_http))
