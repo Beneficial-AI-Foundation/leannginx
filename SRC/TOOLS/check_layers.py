@@ -4,7 +4,9 @@ CODE imports only CODE; SPECS imports CODE and SPECS; PROOFS imports anything.
 Also checks that no CODE module (what lnginx is built from) imports Mathlib or LeanTLSMath or
 uses unsafe code or @[implemented_by], that its only @[extern] functions are the two listed in
 EXTERN_OK (the C in SRC/NATIVE/reuseport.c), and that every .lean file under SRC/LEAN is in one
-of the three layers. Dependencies (LeanTLS, lean-zip) are imported by module name.
+of the three layers. Dependencies (LeanTLS, lean-zip) are imported by module name. Left out: the
+VeriApps Challenge (SRC/LEAN/SPEC, the claims Lean's Comparator checks, written `:= sorry`, part of
+no library), its project's lakefile.lean, and Lake's build folder .lake.
 
     python3 SRC/TOOLS/check_layers.py
 """
@@ -28,10 +30,18 @@ def modname(rel: Path) -> str:
     return ".".join(rel.with_suffix("").parts)
 
 
+def challenge(rel: Path) -> bool:
+    return rel.parts in (("SPEC", "Challenge.lean"), ("lakefile.lean",)) or rel.parts[:2] == ("SPEC", "Challenge")
+
+
 def main() -> int:
     where, errors = {}, []
-    for f in sorted(LEAN.rglob("*.lean")):
+    sources = sorted(f for d in LEAN.iterdir() if d.name != ".lake"
+                     for f in (d.rglob("*.lean") if d.is_dir() else [d]) if f.suffix == ".lean")
+    for f in sources:
         rel = f.relative_to(LEAN)
+        if challenge(rel):
+            continue
         if rel.parts[0] not in LAYERS:
             errors.append(f"{rel}: not under CODE, SPECS or PROOFS")
             continue
@@ -39,7 +49,7 @@ def main() -> int:
         if m in where:
             errors.append(f"module {m} is in both {where[m]} and {rel.parts[0]}")
         where[m] = rel.parts[0]
-    for f in sorted(LEAN.rglob("*.lean")):
+    for f in sources:
         rel = f.relative_to(LEAN)
         layer = rel.parts[0]
         if layer not in LAYERS:

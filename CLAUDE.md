@@ -199,6 +199,10 @@
   after a build: `lake env lean --run SRC/TOOLS/SpecGraph.lean > SRC/LEAN/SPECS/dependencies.json`,
   then `python3 SRC/TOOLS/spec_graph_md.py SRC/LEAN/SPECS/dependencies.json specs.csv >
   SRC/LEAN/SPECS/DEPENDENCIES.md`.
+- The VeriApps Challenge (`SRC/LEAN/SPEC/`: every primary spec as a claim for Lean's Comparator) and
+  the Lake project around it (`SRC/LEAN/lakefile.lean`, `lake-manifest.json`, `lean-toolchain`) are
+  generated: after changing a primary spec, the root lakefile or its manifest run
+  `python3 SRC/TOOLS/make_challenge.py` (`./audit.sh` fails while they are stale).
 - Release builds: `veriapps-build.toml` lists every Lake dependency as an archive with its sha256
   (`SRC/packaging/sources.txt`, keep both in step with `lake-manifest.json`);
   `SRC/packaging/stage-deps.sh` unpacks them, applies the lean-zip patch (sha256-pinned, `patch -p1
