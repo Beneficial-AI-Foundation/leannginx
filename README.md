@@ -83,7 +83,7 @@ To install it, copy the binary somewhere on your `PATH`, for example
 | HTTPS | TLS 1.3 only, ChaCha20-Poly1305, X25519 or P-256 key exchange, ECDSA P-256 or RSA certificates, SNI |
 | gzip | `gzip`, `gzip_types`, `gzip_min_length`, `gzip_comp_level`, `gzip_vary` (static files up to 1 MiB) |
 | Regex | PCRE-style syntax nginx configurations use (classes, groups, repetition, anchors, lazy forms), captures `$1`…`$9`; unsupported syntax is refused |
-| HTTP | HTTP/1.0 and 1.1, keep-alive, pipelining, `Expect: 100-continue`, chunked request bodies, preconditions (`If-Match`, `If-None-Match`, …), byte ranges, nginx's error pages |
+| HTTP | HTTP/1.0 and 1.1 (1.2 to 1.9 are read as 1.1, as nginx does), keep-alive, pipelining, `Expect: 100-continue`, chunked request bodies, preconditions (`If-Match`, `If-None-Match`, …), byte ranges, nginx's error pages |
 | Proxy | `proxy_pass http://…` with DNS and nginx's URI replacement, `502`/`504`, `Via` with loop detection |
 
 `lnginx -t` never silently ignores a directive. Each one is implemented, accepted as a known
@@ -111,7 +111,7 @@ The details, with the requirement and theorem for each, are in [SRC/DOC/proofs.m
 The 35 primary specs, each a plain-English sentence with the Lean statement it summarises, are
 listed in [`specs.csv`](specs.csv) and written in
 [`SRC/LEAN/SPECS/LeanNginxSpec/SPECS_FOR_HUMANS`](SRC/LEAN/SPECS/LeanNginxSpec/SPECS_FOR_HUMANS)
-(Privacy & Security, Stability, Correctness); the 81 secondary specs state every requirement R1–R76
+(Privacy & Security, Stability, Correctness); the 82 secondary specs state every requirement R1–R77
 in full; [`DEPENDENCIES.md`](SRC/LEAN/SPECS/DEPENDENCIES.md) shows which primary uses which.
 
 - **Memory safety.** The server is Lean code. It cannot overflow a buffer or use freed memory.
@@ -220,15 +220,17 @@ The proofs are only as good as what they rest on:
   HTTP/1.0 keep-alive clients. A few more rules depend on the client's clock or can be broken by
   the configuration (for example `add_header` repeating a field). None of them lets a visitor read
   a protected file. Details in [SRC/DOC/gaps.md](SRC/DOC/gaps.md).
-- **Timeouts are fixed.** Timeout directives are accepted with a warning and ignored; built-in
-  60-second limits apply.
+- **Timeouts are fixed.** `keepalive_timeout` is applied; the other timeout directives are
+  accepted with a warning and ignored, and built-in 60-second limits apply.
 - **Rate limits** (`limit_req`, `limit_conn`) key on the client address only and need
   `worker_processes 1`.
 - **Each password check costs CPU** (tens of milliseconds for a long password) unless
   `limit_req` limits the attempts. The amount of work is the same for every user name, but time
   itself is not modelled.
-- **Behaviour that differs from nginx on purpose**, such as `try_files` handing another
-  location's file to that location, exact file-name case on macOS, and the proxy sending a
+- **Behaviour that differs from nginx on purpose**, such as `try_files` not serving another
+  location's file (it hands the request to that location: at once when that location is
+  protected, otherwise only when the file also exists under the current location's root, so a
+  file there decides whether the hand-off happens), exact file-name case on macOS, and the proxy sending a
   normalised path.
 
 The full list is in [SRC/DOC/proofs.md](SRC/DOC/proofs.md#not-done-yet).
@@ -256,11 +258,11 @@ The repository follows the VeriApps layout. One Lake project at the root, three 
 - `SRC/LEAN/CODE` (library `LeanNginx`, and the `lnginx` executable from `Main.lean`): the
   server. It imports no spec and no proof.
 - `SRC/LEAN/SPECS` (library `LeanNginxSpec`): what is promised. `LeanNginxSpec/SPECS_FOR_HUMANS`
-  holds the primary specs, `LeanNginxSpec/SECONDARY_SPECS` the requirements R1–R76 stated in full,
+  holds the primary specs, `LeanNginxSpec/SECONDARY_SPECS` the requirements R1–R77 stated in full,
   and `LeanNginx/Vocab/*` and `LeanNginx/ShellModel.lean` the definitions they are stated in
   (written for the specs, e.g. nginx's location search as documented). SPECS imports only CODE.
 - `SRC/LEAN/PROOFS` (library `LeanNginxProofs`): the proofs. `LeanNginxProofs/` proves each spec
-  under the same name; `LeanNginx/Requirements.lean` (R1–R76), the suites `LeanNginx/Spec*.lean`,
+  under the same name; `LeanNginx/Requirements.lean` (R1–R77), the suites `LeanNginx/Spec*.lean`,
   the lemmas `LeanNginx/Proofs/*` and the axiom audit `LeanNginx/Audit.lean` are what they cite.
 - `SRC/NATIVE/reuseport.c` (the hand-written C), `SRC/DOC` (documentation), `SRC/TOOLS`
   (`specs_csv.py`, `SpecGraph.lean`), `SRC/packaging` (release builds for VeriLib).

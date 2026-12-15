@@ -282,6 +282,9 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Requirements.R76_cert_local_address' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R76_cert_local_address
 
+/-- info: 'LeanNginx.Requirements.R77_dispatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R77_dispatch
+
 /-- info: 'LeanNginx.Spec.parseRequest_method_token' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseRequest_method_token
 

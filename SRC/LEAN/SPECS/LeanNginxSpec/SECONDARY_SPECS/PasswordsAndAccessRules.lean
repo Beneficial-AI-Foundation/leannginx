@@ -31,8 +31,11 @@ answer is a file, it is the file of a path that selects the *same* location that
 request (the location chosen for the URI, R4), and that location's `auth_basic` check passed for
 the request's credentials. That path is not a directory path (so `location = /x` and
 `$`-anchored regex locations are covered as written), and it is the request's own path or a
-`try_files` entry made of safe segments. A `try_files` entry that names another location's file is handed to
-that location (internal redirect), so its own check decides. The check that applies is the
+`try_files` entry made of safe segments. (Not stated here, only described: a `try_files` entry
+whose path selects another location is not served by this one. When that location is protected,
+the request is handed to it by an internal redirect without a `stat`; otherwise the entry is
+looked up under this location's root, and only when it is found there is the request handed to
+that location, whose own rules then decide.) The check that applies is the
 *chosen* location's: a regex location chosen for `/vault/x.png` applies its own rules, not those
 of `location /vault/` (as in nginx); R15 says when `nginx -t` warns about that.
 Source: nginx `auth_basic`; CWE-284, CWE-863.

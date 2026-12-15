@@ -819,8 +819,11 @@ answer is a file, it is the file of a path that selects the *same* location that
 request (the location chosen for the URI, R4), and that location's `auth_basic` check passed for
 the request's credentials. That path is not a directory path (so `location = /x` and
 `$`-anchored regex locations are covered as written), and it is the request's own path or a
-`try_files` entry made of safe segments. A `try_files` entry that names another location's file is handed to
-that location (internal redirect), so its own check decides. The check that applies is the
+`try_files` entry made of safe segments. (Not stated here, only described: a `try_files` entry
+whose path selects another location is not served by this one. When that location is protected,
+the request is handed to it by an internal redirect without a `stat`; otherwise the entry is
+looked up under this location's root, and only when it is found there is the request handed to
+that location, whose own rules then decide.) The check that applies is the
 *chosen* location's: a regex location chosen for `/vault/x.png` applies its own rules, not those
 of `location /vault/` (as in nginx); R15 says when `nginx -t` warns about that.
 Source: nginx `auth_basic`; CWE-284, CWE-863. primary-spec -/
@@ -1333,7 +1336,10 @@ closes the connection: a head too large (`tooLarge`, which the shell answers wit
 414 when the request line itself is longer than `maxTarget`, else 431; R38), 413 (body over the
 limit), or the head's own parse error. The connection stays open exactly when `keepalive_timeout` is not 0, the client asked for
 keep-alive, the status leaves the stream in order and the response was completely framed; the
-`Connection` header says what the server does (`keepalive_timeout 0` always says `close`).
+`Connection` header says what the server decided when it wrote the head (`keepalive_timeout 0`
+always says `close`); a relayed body that ends early (the other server closes before the length
+its head gave) closes the connection, whatever the head said (R42c), since a streaming proxy has
+written the head before it can know.
 The shell's loop asks `frame` only through `connStep`, which cuts the buffer at these positions;
 that the requests it answers on a connection are consecutive wires of the stream is R42a.
 Source: RFC 9112 §2.2, §6.3, §9.3, §9.6; CWE-444 (request smuggling). primary-spec -/
@@ -1896,8 +1902,8 @@ bare product name. The `Basic` challenge is `Basic realm="…"`: one parameter, 
 (quotes and control bytes removed); a backslash is sent as a quoted-pair (it used to escape the
 closing quote).
 Not covered: `add_header` (operator text, which may repeat a generated field, as in nginx), the
-field set of in-memory answers beyond R18/R19, and a configured `return 401` (no challenge, as in
-nginx).
+field set of in-memory answers beyond R18/R19 (a configured `return 401`, which would have no
+challenge, is refused by `nginx -t`, R72).
 Source: RFC 9110 §5.3, §5.6.1.1, §5.6.3, §6.2, §8.6, §10.1.5, §11.2, §11.5; RFC 9112 §2.2, §4. -/
 theorem R40c_generated_heads :
     (∀ code hs, renderHead code hs =
@@ -3404,7 +3410,9 @@ theorem R71_rfc_round3 :
 server generating a 401 must send `WWW-Authenticate` with at least one challenge. The 401s
 `auth_basic` makes carry `Basic realm=…` (R26, R32). No other source of the server's own answers
 can be 401: `nginx -t` refuses `return 401` and `limit_req_status`/`limit_conn_status 401` (nginx
-accepts them and sends a 401 without a challenge), and `try_files … =401` answers 500. (A 401
+accepts them and sends a 401 without a challenge) and a literal `try_files … =401`; a `=` code
+taken from a variable that comes to 401 (`try_files /nope $args;` with `GET /tf/?=401`) answers
+500. (A 401
 relayed from an upstream is the upstream's, with its own fields, R31.)
 Over the whole serving loop: for every configuration whose `return`s are not 401 (`RetFree`:
 every accepted configuration, and every server a connection sees), every request, file system and
@@ -3545,5 +3553,37 @@ theorem R76_cert_local_address :
     fun ident servers la port sni sv i hc hi =>
       Spec.pickIdentityAt_cert ident servers la port sni sv i hc hi,
     fun ident servers la port sni hw => Spec.pickIdentityAt_wildcard ident servers la port sni hw⟩
+
+/-! ## What the shell sends for each decision -/
+
+/-- **R77. Each decided answer is sent by the function the specs are about.** For every effect
+monad (the server's own `IO` one and the model of R43–R45 alike), every connection context,
+request and body, the shell's `sendAnswer` sends the answer `answerRequest` decided (R43) as
+follows: a file answer by `sendFile` (which sends its bytes with `sendFileRange`, R44) with
+exactly the decided path, size, modification time, settings and error status; a directory
+listing of exactly the decided directory, rendered by `autoindexPage` (R23); and a proxied
+request by `proxyRequest` (R45) with exactly the decided upstream, target, method and header
+changes, with the request's body only when it is to be forwarded. So the guarantees about which
+file is served, which folder is listed and where a request is forwarded (R7, R11, R14, R17, R39)
+reach what the connection sends: a shell that sent another file, listed another folder or
+forwarded elsewhere would not satisfy this.
+Source: nginx `root`, `alias`, `autoindex`, `proxy_pass`; CWE-22, CWE-284. primary-spec -/
+theorem R77_dispatch :
+    ∀ {m : Type → Type} [Monad m] [MonadExcept IO.Error m] (o : Shell.Ops m) (cx : Shell.Ctx)
+      (c : Shell.Link m) (req : Request) (body : ByteArray),
+      (∀ path size mtime eff err,
+        Shell.sendAnswer o cx c req body (.file path size mtime eff err) =
+          Shell.sendFile o cx c req path size mtime eff err) ∧
+      (∀ dir uri code ex,
+        Shell.sendAnswer o cx c req body (.listing dir uri code ex) = (do
+          let es ← o.listDir dir
+          Shell.sendSimple o cx c (req.method == b!"HEAD")
+            (keepAfter cx.http.keepaliveTimeout req code true) code b!"text/html"
+            (autoindexPage uri es) ex)) ∧
+      (∀ up target method fwd adds sets pv,
+        Shell.sendAnswer o cx c req body (.proxy up target method fwd adds sets pv) =
+          Shell.proxyRequest o cx c req (if fwd then body else .empty) up target method adds sets pv) := by
+  intro m _ _ o cx c req body
+  exact ⟨fun _ _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ _ _ => rfl⟩
 
 end LeanNginx.Requirements

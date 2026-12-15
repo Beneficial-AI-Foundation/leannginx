@@ -128,4 +128,34 @@ def R63_continue_first : Prop :=
         ∀ j, j < R1.length → ∀ b : ByteArray, b.data.toList = pend ++ rxData ch (R1.take j) →
           ∃ k, connStep b 0 (bodyLimit cx.http) = .readHead k
 
+/--SECONDARY SPEC
+**R77. Each decided answer is sent by the function the specs are about.** For every effect
+monad (the server's own `IO` one and the model of R43–R45 alike), every connection context,
+request and body, the shell's `sendAnswer` sends the answer `answerRequest` decided (R43) as
+follows: a file answer by `sendFile` (which sends its bytes with `sendFileRange`, R44) with
+exactly the decided path, size, modification time, settings and error status; a directory
+listing of exactly the decided directory, rendered by `autoindexPage` (R23); and a proxied
+request by `proxyRequest` (R45) with exactly the decided upstream, target, method and header
+changes, with the request's body only when it is to be forwarded. So the guarantees about which
+file is served, which folder is listed and where a request is forwarded (R7, R11, R14, R17, R39)
+reach what the connection sends: a shell that sent another file, listed another folder or
+forwarded elsewhere would not satisfy this.
+Source: nginx `root`, `alias`, `autoindex`, `proxy_pass`; CWE-22, CWE-284.
+-/
+def R77_dispatch : Prop :=
+    ∀ {m : Type → Type} [Monad m] [MonadExcept IO.Error m] (o : Shell.Ops m) (cx : Shell.Ctx)
+      (c : Shell.Link m) (req : Request) (body : ByteArray),
+      (∀ path size mtime eff err,
+        Shell.sendAnswer o cx c req body (.file path size mtime eff err) =
+          Shell.sendFile o cx c req path size mtime eff err) ∧
+      (∀ dir uri code ex,
+        Shell.sendAnswer o cx c req body (.listing dir uri code ex) = (do
+          let es ← o.listDir dir
+          Shell.sendSimple o cx c (req.method == b!"HEAD")
+            (keepAfter cx.http.keepaliveTimeout req code true) code b!"text/html"
+            (autoindexPage uri es) ex)) ∧
+      (∀ up target method fwd adds sets pv,
+        Shell.sendAnswer o cx c req body (.proxy up target method fwd adds sets pv) =
+          Shell.proxyRequest o cx c req (if fwd then body else .empty) up target method adds sets pv)
+
 end LeanNginxSpec

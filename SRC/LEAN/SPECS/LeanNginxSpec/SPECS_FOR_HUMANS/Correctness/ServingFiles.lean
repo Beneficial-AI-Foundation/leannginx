@@ -19,12 +19,16 @@ a spec rests on more than this, its text says so.
 namespace LeanNginxSpec
 
 /--PRIMARY SPEC
-In a location without return, proxy_pass or try_files, a GET or HEAD for a path not ending in
-'/' looks at exactly the root folder followed by that path (with alias: the alias in place of
-the location's prefix), and sends that file if it exists, redirects to the path with '/' added
-if it is a folder, and answers 404 otherwise. With 'try_files $uri $uri/ …' the only file that
-can be sent is the one the request names, and an index file, absolute or not, is reached by an
-internal redirect, as in nginx.
+In a location without return, proxy_pass or try_files, and with no return in the server, a GET
+or HEAD for a path not ending in '/' makes routing look at exactly the root folder followed by
+that path (with alias: the alias in place of the location's prefix, and only files inside the
+alias folder: where nginx would continue the alias's last name, as 'location /p { alias /dir; }'
+would map /px to /dirx, the answer is 404 and 'nginx -t' warns). Routing sends that file if it
+exists, redirects to the path with '/' added (and the query) if it is a folder, and answers 404
+otherwise. A directory request goes to its index file by an internal redirect (absolute or not,
+as in nginx). With 'try_files $uri $uri/ …' the only file a routing step in that location sends
+is the one the request names; the last entry and index files are internal redirects, answered
+by the location they select.
 -/
 def root_alias_try_files_and_index_serve_the_named_file : Prop :=
   R9_root_serves_named_file ∧
@@ -34,7 +38,7 @@ def root_alias_try_files_and_index_serve_the_named_file : Prop :=
 
 /--PRIMARY SPEC
 A file answer sends only bytes inside the file, as the disk returns them, with a Content-Length
-equal to what is sent; a range request gets exactly the bytes asked for and a Content-Range
+equal to what a GET is sent (a HEAD gets the same head and no body); a range request gets exactly the bytes asked for and a Content-Range
 saying which, several ranges get a multipart answer whose separator never occurs in the parts
 (or the whole file when they add up to more than the file), and an invalid range gets error 416.
 Sending the bytes is proved over a model of file reading, assuming the file does not change

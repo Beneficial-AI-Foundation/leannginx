@@ -31,8 +31,9 @@ dates read back covers the modern format; the two old formats are checked on exa
 
 **Affects:** sites whose configuration does this. **Safe:** yes.
 
-- A `return 401` written in the configuration sends no `WWW-Authenticate` challenge, though every
-  401 should carry one (`auth_basic` 401s always do). nginx behaves the same way.
+- A `return 401` (or `limit_req_status 401`, `try_files … =401`) written in the configuration
+  would send no `WWW-Authenticate` challenge, as in nginx; `lnginx -t` refuses it (R72). Only a
+  `try_files` code taken from a variable can come to 401, and it is answered 500.
 - `add_header` can repeat a field the server already sends, such as `Content-Type` or `Date`.
   The configuration check refuses only fields that would break framing.
 - On a proxied 2xx or 3xx answer, an `add_header` line for `Allow`, `WWW-Authenticate` or `Vary`
