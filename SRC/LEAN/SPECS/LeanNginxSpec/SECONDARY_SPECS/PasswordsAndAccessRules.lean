@@ -52,17 +52,20 @@ def R14_file_authorized : Prop :=
 **R15. No content without access, and no regex location silently takes a protected prefix's
 URIs.** (a) If the answer hands out content (a file, a directory listing or a proxied response),
 the `auth_basic` check of the location that handled the request (the chosen one, R4) passed. A
-`return` may answer without credentials, as in nginx, but never with content. (b) nginx lets the
+`return` answers before that check, as in nginx; its answer is its configured text or redirect,
+which is not content in this sense. (b) nginx lets the
 first matching regex location win over a plain (not `^~`) prefix location, so with
 `location /vault/ { auth_basic …; }` and `location ~ \.png$ { }` the URI `/vault/x.png` is
 answered without the password (in nginx too). `nginx -t` prints a warning for every pair of a
 plain prefix location and a regex location that can match a URI under it (checked on the regex's
-derivative by the prefix) without refusing everything the prefix location refuses
-(`shadowWarnings`). When it prints none, then for every server, every plain prefix location `p`
-and every URI under `p`'s path, the chosen location is either not a regex location, and then its
-path is `p`'s or a longer one under it (a location the operator wrote for that path, which
-decides as written), or a regex location that refuses every request `p`'s `auth_basic` refuses
-and every client `p`'s `allow`/`deny` refuses. A `^~` prefix location is not checked: regexes are
+derivative by the prefix) without refusing everything the prefix location refuses, or with a
+`return` while the prefix location refuses anyone (the `return` answers before any password or
+`allow`/`deny` check, as in nginx) (`shadowWarnings`). When it prints none, then for every server,
+every plain prefix location `p` and every URI under `p`'s path, the chosen location is either not
+a regex location, and then its path is `p`'s or a longer one under it (a location the operator
+wrote for that path, which decides as written), or a regex location that refuses every request
+`p`'s `auth_basic` refuses and every client `p`'s `allow`/`deny` refuses, and has no `return` when
+`p` refuses anyone. A `^~` prefix location is not checked: regexes are
 never tried when it is the longest prefix, and a regex can only answer under it through a longer
 plain prefix location written under it, which is itself checked. The warning does not stop the
 server (nginx accepts such a configuration).
@@ -84,7 +87,9 @@ def R15_content_authorized : Prop :=
             (∀ users authz, authDenied (effective cfg.http sv p) users authz = true →
               authDenied (effective cfg.http sv l) users authz = true) ∧
             (∀ c, accessDenied (effective cfg.http sv p) c = true →
-              accessDenied (effective cfg.http sv l) c = true))))
+              accessDenied (effective cfg.http sv l) c = true) ∧
+            ((∃ users authz, authDenied (effective cfg.http sv p) users authz = true) ∨
+              (∃ c, accessDenied (effective cfg.http sv p) c = true) → l.ret = none))))
 
 /--SECONDARY SPEC
 **R16. Credentials are checked against the user file as nginx does for `$5$` hashes, with a

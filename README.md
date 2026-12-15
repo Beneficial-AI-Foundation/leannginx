@@ -75,7 +75,7 @@ To install it, copy the binary somewhere on your `PATH`, for example
 
 | Area | Supported |
 |---|---|
-| Syntax | nginx block syntax, comments, quoted strings, `include` (with `*` globs), nginx-style `-t` errors |
+| Syntax | nginx block syntax, comments, quoted strings, `include` (any number of `*` in the file name, as glob(3); other glob syntax and an `include` with a block are refused), nginx-style `-t` errors |
 | Main / events | `worker_processes` (Linux only: SO_REUSEPORT workers), `worker_connections`; `user` is refused (no privilege drop) |
 | `http` / `server` | `server`, `types`, `default_type`, `access_log`, `keepalive_timeout`, `server_tokens`, `client_max_body_size`; `listen` (IPv4/IPv6, `default_server`, `ssl`), `server_name` (exact and wildcard), `return` |
 | `location` | `=`, `^~`, prefix, `~` and `~*` regex in nginx's order; `root`, `alias`, `index`, `autoindex`, `try_files`, `return`, `error_page`, `add_header`, `proxy_pass`, `proxy_set_header` |
@@ -119,7 +119,9 @@ in full; [`DEPENDENCIES.md`](SRC/LEAN/SPECS/DEPENDENCIES.md) shows which primary
 - **Files stay inside `root` and `alias`.** Every path the server looks at, serves or lists is the
   chosen location's `root` or `alias` plus safe path segments. Path traversal is impossible,
   including nginx's well-known `alias` off-by-slash bug (`location /img { alias /data/img/; }` +
-  `GET /img../secret`).
+  `GET /img../secret`) and an alias without a trailing `/` reaching a sibling folder
+  (`location /img { alias /data/img; }` + `GET /img.bak/secret` is 404 here; nginx serves
+  `/data/img.bak/secret`, and `lnginx -t` warns about such an alias).
 - **Routing cannot skip access control.** A file is served only by the location chosen for its
   URI, and only after that location's `allow`/`deny` and `auth_basic` passed. This holds across
   index files, `try_files`, `error_page` and internal redirects.

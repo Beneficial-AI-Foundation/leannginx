@@ -74,9 +74,7 @@ what follows it.
 `r.originTarget` – nginx's `$request_uri`: the target as sent, without scheme and authority.
 `Safe s` – a path segment that is non-empty, not `.`/`..`, without `/` and NUL.
 `Under base p` – `p` is `base` followed by `/seg₁/…/segₙ` with every segment `Safe`.
-`baseOf l eff` – the directory a location serves from: its `alias`, else its effective `root`;
-for an `alias` without a trailing `/` in a prefix location (`aliasSplit`), the alias's own
-directory, since nginx lets the rest of the URI continue the alias's last name.
+`baseOf l eff` – the directory a location serves from: its `alias`, else its effective `root`.
 `FileOf l eff np p` – `p` is the file that path `np` names inside location `l`.
 `prog.Confined P` – every path the routing/serving program `prog` `stat`s, serves or lists
 satisfies `P`, whatever the file system answers.
@@ -432,14 +430,16 @@ What these requirements do **not** cover, so that nobody reads more into them th
    address and port with `ssl` when any of its `listen`s says so (`uniq`; `nginx -t` makes the
    `listen`s of one address and port agree on `ssl`, R38), loading the TLS certificates and
    mapping them to servers (`idents`; startup fails when a server with an `ssl` listen has
-   none), the upstream's DNS lookup and address choice (IPv4 first), `include` and glob
-   expansion, and the `worker_connections` cap.
+   none), the upstream's DNS lookup and address choice (IPv4 first), reading the files an
+   `include` names (which names a pattern matches is the pure `includeMatch`, proved to be
+   glob(3)'s meaning of `*`: `Spec.globMatch_iff`, `Spec.includeMatch_iff`; patterns with other
+   glob syntax and an `include` with a block are refused), and the `worker_connections` cap.
 2. **The routing specs model the file system as a function of path bytes** (R43–R45's model
    does not: there every `stat` answer is a fresh one, and file contents are a snapshot `Snap`
    fixed for the connection). Symlinks inside a served
    directory are followed; a file can change between the `stat` and the read. On a
    case-insensitive file system the shell enforces exact names below configured `root`/`alias`
-   directories (and the directory of an alias the URI may continue, `aliasSplit`) only, not below
+   directories only, not below
    the implicit default root `html` (`statPath`, `exactNames`; which directories are
    case-insensitive is a heuristic, `caselessDir`).
 3. **Header values from outside the pure layer:** only the `Date` value (the shell's clock) and
@@ -486,7 +486,9 @@ What these requirements do **not** cover, so that nobody reads more into them th
    directive *behaves* as in nginx beyond what the requirements here state (R27 states it for
    `auth_basic`, the location list and quoted strings; R46 for the location heads, `root`,
    `alias`, `auth_basic_user_file` and the `-p` prefix). `include` is expanded by the shell (file
-   IO, globs, at most 10 levels deep) before elaboration; the theorems are about the expanded
+   IO, `*` in the file name as glob(3) expands it, at most 10 levels deep) before elaboration; an
+   `include` with a block, or with a pattern it would not expand exactly (`?`, `[`, `\`, or `*`
+   in a directory name), is refused rather than read in part. The theorems are about the expanded
    directive tree, so an `include` the shell left in place would be refused.
    `proxy_set_header Host …` replaces the upstream `Host` (R36) only with a valid authority
    (R75); unlike nginx, any other value falls back to the configured upstream's. Every 401 the
@@ -700,10 +702,10 @@ theorem R6_regex_exact :
 the server serves or lists is the chosen location's directory (`alias`, else `root`) followed by
 safe segments. This includes nginx's own `alias` off-by-slash traversal
 (`location /img { alias /data/img/; }` with `GET /img../secret`). For an alias without a trailing
-`/` in a prefix location, nginx lets the rest of the URI continue the alias's last name
-(`/imgx/a` → `/data/imgx/a`); there the directory is the alias's own directory (`baseOf`), and the
-first segment, which starts with the alias's name, is safe too (`/img..` gives the name `img..`,
-never `..`).
+`/`, nginx lets the rest of the URI continue the alias's last name (`location /img { alias
+/data/img; }` serves `/img.bak/secret` from `/data/img.bak/secret`, beside the alias's folder);
+leannginx answers such a request 404 (`Spec.route_alias_leaves`), so the directory is the alias
+itself in every case (`baseOf`).
 Source: CWE-22; nginx `root`, `alias`. primary-spec -/
 theorem R7_no_traversal (h : HttpConf) (sv : Server) (req : Request) (v : Vars) (raw : Bytes)
     (np : NPath) (hn : normalizePath raw = some np) (o : Bytes → Option Kind) :
@@ -743,9 +745,10 @@ theorem R9_root_serves_named_file (h : HttpConf) (sv : Server) (req : Request) (
 /-- **R10. With `alias`, the location prefix is replaced, and nothing else.** For
 `location /p/ { alias /dir/; }`, `location /p { alias /dir/; }` or `location /p { alias /dir; }`,
 a GET or HEAD for `/p/x/y` looks at exactly `/dir/x/y`. As in nginx, the path is the alias
-followed by the rest of the URI as written: with `location /p/ { alias /dir; }` the rest `x/y`
-continues the alias's last name (`/dirx/y`), stated in `Spec.fsTarget_alias_glued`; that file
-stays in the alias's directory (R7).
+followed by the rest of the URI; where nginx would let that rest continue the alias's last name
+(`location /p/ { alias /dir; }` with `/p/x/y` → `/dirx/y`, or `location /p { alias /dir; }` with
+`/px/y` → `/dirx/y`, beside the alias's folder), leannginx looks at no file and answers 404
+(`Spec.route_alias_leaves`), and `nginx -t` warns about such an alias (`aliasWarnings`).
 Source: nginx documentation, `alias`. -/
 theorem R10_alias_replaces_prefix (h : HttpConf) (sv : Server) (req : Request) (v : Vars)
     (raw : Bytes) (np : NPath) (hn : normalizePath raw = some np) (o : Bytes → Option Kind)
@@ -835,17 +838,20 @@ theorem R14_file_authorized (h : HttpConf) (sv : Server) (req : Request) (v : Va
 /-- **R15. No content without access, and no regex location silently takes a protected prefix's
 URIs.** (a) If the answer hands out content (a file, a directory listing or a proxied response),
 the `auth_basic` check of the location that handled the request (the chosen one, R4) passed. A
-`return` may answer without credentials, as in nginx, but never with content. (b) nginx lets the
+`return` answers before that check, as in nginx; its answer is its configured text or redirect,
+which is not content in this sense. (b) nginx lets the
 first matching regex location win over a plain (not `^~`) prefix location, so with
 `location /vault/ { auth_basic …; }` and `location ~ \.png$ { }` the URI `/vault/x.png` is
 answered without the password (in nginx too). `nginx -t` prints a warning for every pair of a
 plain prefix location and a regex location that can match a URI under it (checked on the regex's
-derivative by the prefix) without refusing everything the prefix location refuses
-(`shadowWarnings`). When it prints none, then for every server, every plain prefix location `p`
-and every URI under `p`'s path, the chosen location is either not a regex location, and then its
-path is `p`'s or a longer one under it (a location the operator wrote for that path, which
-decides as written), or a regex location that refuses every request `p`'s `auth_basic` refuses
-and every client `p`'s `allow`/`deny` refuses. A `^~` prefix location is not checked: regexes are
+derivative by the prefix) without refusing everything the prefix location refuses, or with a
+`return` while the prefix location refuses anyone (the `return` answers before any password or
+`allow`/`deny` check, as in nginx) (`shadowWarnings`). When it prints none, then for every server,
+every plain prefix location `p` and every URI under `p`'s path, the chosen location is either not
+a regex location, and then its path is `p`'s or a longer one under it (a location the operator
+wrote for that path, which decides as written), or a regex location that refuses every request
+`p`'s `auth_basic` refuses and every client `p`'s `allow`/`deny` refuses, and has no `return` when
+`p` refuses anyone. A `^~` prefix location is not checked: regexes are
 never tried when it is the longest prefix, and a regex can only answer under it through a longer
 plain prefix location written under it, which is itself checked. The warning does not stop the
 server (nginx accepts such a configuration).
@@ -866,7 +872,9 @@ theorem R15_content_authorized :
             (∀ users authz, authDenied (effective cfg.http sv p) users authz = true →
               authDenied (effective cfg.http sv l) users authz = true) ∧
             (∀ c, accessDenied (effective cfg.http sv p) c = true →
-              accessDenied (effective cfg.http sv l) c = true)))) :=
+              accessDenied (effective cfg.http sv l) c = true) ∧
+            ((∃ users authz, authDenied (effective cfg.http sv p) users authz = true) ∨
+              (∃ c, accessDenied (effective cfg.http sv p) c = true) → l.ret = none)))) :=
   ⟨fun h sv req v np users authz o hc => Spec.routeAuth_content_authorized h sv req v np users authz o hc,
    fun ds cfg w h => Spec.elabConfig_no_shadow ds cfg w h⟩
 
@@ -1462,7 +1470,10 @@ this server unless the configuration says otherwise.** Routing answers with a re
 its text, or for a directory requested without its trailing slash, redirected to the same path
 plus `/` (percent-encoded) with the request's own query (`dirRedirect`, which for every path
 `normalizePath` gives except `/` and a query of URL bytes is exactly that). Every such `Location`
-keeps only printable bytes (no space or control byte) and is a path with exactly one leading `/`
+has only printable bytes (a space, control byte or DEL is percent-encoded, never dropped; in the
+decoded `$uri`, `$document_uri` and regex captures `%`, `?`, `#` and `\` are percent-encoded as
+well, `redirectVars`, so the `Location` names the path they hold) and is a path with exactly one
+leading `/`
 (never `//` or `/\`, which a browser reads as another host), or `scheme://` followed by a
 non-empty host (its first byte not `:`), or a relative path without a scheme; it is absolute only
 when the configured text writes `scheme://` (or `$scheme://`). An absolute `Location` never
@@ -1505,12 +1516,13 @@ theorem R33_redirects :
        (splitScheme (redirectLocation abs e) = none ∧
           ∀ c, (redirectLocation abs e).head? = some c → isSlashB c = false)) ∧
       (∀ s r, splitScheme (redirectLocation abs e) = some (s, r) →
-        abs = true ∧ redirectLocation abs e = e.filter locByteOk)) ∧
+        abs = true ∧ redirectLocation abs e = locEncode e)) ∧
     (∀ (v : Vars) (t : Bytes), schemePrefix t = none →
-      redirectTarget v t = redirectLocation false (expand v t)) ∧
+      redirectTarget v t = redirectLocation false (expand (redirectVars v) t)) ∧
     (∀ (v : Vars) (t : Bytes) (sch : Option Bytes) (rest : Bytes), schemePrefix t = some (sch, rest) →
       redirectTarget v t = redirectLocation true (sch.getD (schemeOf v) ++ b!"://" ++
-        authEncode (expand v (authText rest).1) ++ pathStart (expand v (authText rest).2))) ∧
+        authEncode (expand (redirectVars v) (authText rest).1) ++
+        pathStart (expand (redirectVars v) (authText rest).2))) ∧
     (∀ (v : Vars) (t s r : Bytes), splitScheme (redirectTarget v t) = some (s, r) →
       ∃ a rest, r = 47 :: 47 :: (a ++ rest) ∧ a ≠ [] ∧ a.head? ≠ some 58 ∧
         (∀ x ∈ a, authBad x = false) ∧ (∀ x, rest.head? = some x → authEndB x = true)) ∧

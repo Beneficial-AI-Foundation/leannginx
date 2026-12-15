@@ -306,8 +306,9 @@ theorem elabConfig_warns_ignored (ds : List Directive) (cfg : Config) (w : List 
         ∀ ld ∈ sb, ld.name = b!"location" → ∀ lb, ld.block = some lb →
           ∀ c ∈ lb, c.name ∈ ignoredDirectives → ignoredWarning c.name ∈ w) := by
   rw [elabConfig_warnings ds cfg w h]
-  have up : ∀ x, x ∈ configWarnings ds → x ∈ configWarnings ds ++ shadowWarnings cfg.http :=
-    fun x hx => List.mem_append_left _ hx
+  have up : ∀ x, x ∈ configWarnings ds →
+      x ∈ configWarnings ds ++ shadowWarnings cfg.http ++ aliasWarnings cfg.http :=
+    fun x hx => List.mem_append_left _ (List.mem_append_left _ hx)
   refine ⟨fun d hd hn => up _ (configWarnings_top ds d hd hn), ?_⟩
   intro hd hhd hn hb hhb
   have lh := configWarnings_block ds hd hb hhd hhb (Or.inl hn)

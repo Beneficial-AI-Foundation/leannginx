@@ -125,6 +125,33 @@ def parseDirectives (b : Bytes) : Except String (List Directive) := do
   let (ds, _) ← parseBlock (toks.length + 1) true toks
   pure ds
 
+/-! ## `include` file patterns
+
+`include` is expanded by the IO layer (`Main.expandIncludes`) with these pure functions. nginx
+expands a pattern with glob(3); leannginx expands `*` in the file name exactly as glob does
+(`globMatch_iff` in `SpecConfig.lean`) and refuses every pattern it would not expand exactly
+(`includePatternOk`), and an `include` with a block, instead of reading fewer files or dropping
+the block. -/
+
+/-- glob(3)'s match of one file name: `*` matches any run of bytes (including none), every other
+byte matches itself. -/
+def globMatch : Bytes → Bytes → Bool
+  | [], n => n.isEmpty
+  | 42 :: p, n => (List.range (n.length + 1)).any fun i => globMatch p (n.drop i)
+  | c :: p, d :: n => c == d && globMatch p n
+  | _ :: _, [] => false
+
+/-- The file names the last component `pat` of an `include` pattern names: `globMatch`, and as in
+glob(3) without `GLOB_PERIOD`, a name starting with `.` only for a pattern starting with `.`. -/
+def includeMatch (pat name : Bytes) : Bool :=
+  (name.head? != some 46 || pat.head? == some 46) && globMatch pat name
+
+/-- An `include` pattern leannginx expands exactly as nginx does: none of glob's other special
+bytes (`?`, `[`, `\`), and `*` only in the last path component (the file name). -/
+def includePatternOk (pat : Bytes) : Bool :=
+  !pat.any (fun c => c == 63 || c == 91 || c == 92) &&
+  !(pat.reverse.dropWhile (· != 47)).contains 42
+
 /-! ## Typed configuration -/
 
 inductive LocKind where
@@ -548,7 +575,8 @@ what follows, so a variable after it (`https://example.com$args`) can never chan
 `nginx -t` refuses texts whose host would come from the request or be empty
 (`redirectTextError`). -/
 
-/-- Bytes a `Location` keeps: printable ASCII except space, and bytes from 128 up. -/
+/-- Bytes a `Location` carries as they are: printable ASCII except space, and bytes from 128 up
+(every other byte is percent-encoded, `Route.locEncode`). -/
 def locByteOk (c : UInt8) : Bool := 32 < c && c != 127
 
 /-- A byte that ends a URL's authority for a browser: `/`, `\`, `?`, `#`. -/
@@ -1503,23 +1531,50 @@ def guardCovers (s p : Settings) : Bool :=
 derivative by `pfx` has an empty language). -/
 def regexMayMatchUnder (re : Re) (pfx : Bytes) : Bool := (re.derivs pfx).maybeNonEmpty
 
+/-- `s` refuses someone: `auth_basic` is on, or its `allow`/`deny` list has a `deny`. -/
+def Settings.guards (s : Settings) : Bool := s.authOn || !(s.access.getD []).all (·.allow)
+
 /-- The pairs (plain prefix location `p`, regex location `r`) of a server where `r` can match a
-URI under `p` and does not refuse everything `p` refuses. -/
+URI under `p` and does not refuse everything `p` refuses, or where `p` refuses someone and `r` has
+a `return` (which answers before any password or `allow`/`deny` check, as in nginx, so even a
+regex location with `p`'s own protection would answer everyone with it). -/
 def regexShadows (h : HttpConf) (sv : Server) : List (Location × Location) :=
   sv.locations.flatMap fun p =>
     if p.kind == .pre then
       sv.locations.filterMap fun r =>
         match r.kind with
         | .regex re =>
-          if regexMayMatchUnder re p.uri && !guardCovers (mergedSettings h sv r) (mergedSettings h sv p)
+          if regexMayMatchUnder re p.uri &&
+              (!guardCovers (mergedSettings h sv r) (mergedSettings h sv p) ||
+                (r.ret.isSome && (mergedSettings h sv p).guards))
           then some (p, r) else none
         | _ => none
     else []
 
+/-- The `nginx -t` warning for one pair of `regexShadows`. -/
+def shadowWarning (h : HttpConf) (sv : Server) (p r : Location) : String :=
+  if guardCovers (mergedSettings h sv r) (mergedSettings h sv p) then
+    s!"regex location \"{toStr r.uri}\" can match URIs under location \"{toStr p.uri}\" and then answers them instead (a regex wins over a plain prefix, as in nginx), and its \"return\" answers before any auth_basic or allow/deny check, so those URIs get that answer without the protection of \"{toStr p.uri}\"; write \"location ^~ {toStr p.uri}\" or remove the return"
+  else
+    s!"regex location \"{toStr r.uri}\" can match URIs under location \"{toStr p.uri}\" and then answers them instead (a regex wins over a plain prefix, as in nginx), but it does not require the same auth_basic and allow/deny, so those URIs are served without that protection; write \"location ^~ {toStr p.uri}\" or give the regex location the same protection"
+
 /-- The `nginx -t` warnings for `regexShadows`, server by server. -/
 def shadowWarnings (h : HttpConf) : List String :=
-  h.servers.flatMap fun sv => (regexShadows h sv).map fun (p, r) =>
-    s!"regex location \"{toStr r.uri}\" can match URIs under location \"{toStr p.uri}\" and then answers them instead (a regex wins over a plain prefix, as in nginx), but it does not require the same auth_basic and allow/deny, so those URIs are served without that protection; write \"location ^~ {toStr p.uri}\" or give the regex location the same protection"
+  h.servers.flatMap fun sv => (regexShadows h sv).map fun (p, r) => shadowWarning h sv p r
+
+/-- The prefix locations with an `alias` that has no trailing `/`. nginx appends the rest of the
+URI to such an alias as written, so a rest that does not start with `/` names a path beside the
+alias's folder (`location /img { alias /srv/img; }`: `/img.bak/secret` → `/srv/img.bak/secret`;
+`location /img/ { alias /srv/img; }`: `/img/a` → `/srv/imga`). leannginx answers those requests
+404 (`Route.aliasLeaves`), so its answers differ from nginx's there, and `nginx -t` says so. -/
+def aliasWarnings (h : HttpConf) : List String :=
+  h.servers.flatMap fun sv => sv.locations.filterMap fun l =>
+    match l.alias with
+    | some a =>
+      if (l.kind == .pre || l.kind == .noRegex) && a.getLast? != some 47 then
+        some s!"alias \"{toStr a}\" in location \"{toStr l.uri}\" has no trailing \"/\": nginx appends the rest of the URI to it as written, so \"{toStr l.uri}x\" would be served from \"{toStr a}x\", beside the alias's folder; leannginx answers such requests 404. End the location's path and the alias with \"/\" to serve only the alias's folder"
+      else none
+    | none => none
 
 /-- A `listen` whose address and port another `listen` also names, one with `ssl` and the other
 without. The server opens one socket per address and port, so such a pair would put the plain
@@ -1544,6 +1599,6 @@ def elabConfig (ds : List Directive) : Except String (Config × List String) := 
     throw s!"\"listen {l.addr.getD "*"}:{l.port}\" is used with \"ssl\" in one server and without it in another: leannginx opens one socket per address and port, so use \"ssl\" on all of them or on none"
   | none => do
     limitWorkers st.cfg
-    pure (st.cfg, configWarnings ds ++ shadowWarnings st.cfg.http)
+    pure (st.cfg, configWarnings ds ++ shadowWarnings st.cfg.http ++ aliasWarnings st.cfg.http)
 
 end LeanNginx

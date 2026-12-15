@@ -24,16 +24,10 @@ def Step.Confined (P : Bytes → Prop) : Step → Prop
 /-- `p` is `base/seg₁/…/segₙ` with every segment safe. -/
 def Under (base p : Bytes) : Prop := ∃ segs, (∀ s ∈ segs, Safe s) ∧ p = base ++ joinSegs segs
 
-/-- The directory a location serves from: its `alias`, else the effective `root`. For an alias
-that the rest of the URI may continue (`aliasSplit`: no trailing `/`, prefix location), the
-alias's own directory: nginx serves `/imgx/a` under `location /img { alias /srv/img; }` from
-`/srv/imgx/a`, beside `/srv/img`. -/
+/-- The directory a location serves from: its `alias`, else the effective `root`. -/
 def baseOf (l : Location) (eff : Settings) : Bytes :=
   match l.alias with
-  | some a =>
-    match aliasSplit l a with
-    | some (parent, _) => parent
-    | none => dropTrailingSlash a
+  | some a => dropTrailingSlash a
   | none => dropTrailingSlash (eff.root.getD defaultRoot)
 
 /-- What a finished action touches on disk. -/

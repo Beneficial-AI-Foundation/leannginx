@@ -419,13 +419,15 @@ check "gzip 304 same ETag+Vary" "304 $GZET Accept-Encoding" "$(echo "$GZ304" | h
 check "return If-None-Match *"  "304 412 200" "$(code -H 'If-None-Match: *' $B/health) $(code -H 'If-Match: "x"' $B/health) $(code -H 'If-None-Match: "x"' $B/health)"
 FUT=$(curl -s -D - -o /dev/null $B/q/future.txt | tr -d '\r')
 check "future mtime: LM <= Date" ok "$(python3 -c "import email.utils,sys; lm,d=[email.utils.parsedate_to_datetime(x) for x in sys.argv[1:3]]; print('ok' if lm<=d else 'late')" "$(echo "$FUT" | awk -F': ' 'tolower($1)=="last-modified"{print $2}')" "$(echo "$FUT" | awk -F': ' 'tolower($1)=="date"{print $2}')")"
-check "205 no body, CL 0"      "205 0 200" "$(printf 'GET /reset HTTP/1.1\r\nHost: localhost\r\n\r\nGET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | tr -d '\r' | awk '/^HTTP\/1.1/{printf "%s ", $2} tolower($1)=="content-length:" && !done {printf "%s ", $2; done=1}' | sed 's/ $//')"
+# the 205's head is followed directly by the next answer's status line: no byte of a body between
+check "205 no body, CL 0, next answer right after the head" "205 0 HTTP/1.1 200" "$(printf 'GET /reset HTTP/1.1\r\nHost: localhost\r\n\r\nGET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' | nc -w 3 127.0.0.1 $PORT | python3 -c "import sys; h,_,r=sys.stdin.buffer.read().partition(b'\r\n\r\n'); ls=h.split(b'\r\n'); print(ls[0].split(b' ')[1].decode(), ' '.join(l.split(b':',1)[1].strip().decode() for l in ls if l.lower().startswith(b'content-length:')), r[:12].decode('latin-1'))")"
 check "HEAD + Range 206 (as GET)" 206 "$(curl -s -I -o /dev/null -w '%{http_code}' -r 0-3 $B/files/hello.txt)"
 check "long request line 414"  414 "$(python3 -c "print('GET /' + 'a'*40000 + ' HTTP/1.1\r\nHost: a\r\n\r\n', end='')" | nc -w 2 127.0.0.1 $PORT | head -1 | cut -d' ' -f2)"
 check "https absolute-form"    "hello from leannginx" "$(curl -s --cacert "$TMP/ec.crt" --request-target "https://localhost:$TLSPORT/files/hello.txt" $T/files/hello.txt)"
 check "https target on http 421" 421 "$(code --request-target "https://localhost/files/hello.txt" $B/files/hello.txt)"
 check "SNI/Host mismatch 421"  421 "$(code --cacert "$TMP/ec.crt" -H 'Host: rsa.test' $T/files/hello.txt)"
-check "no SNI: default cert's server" "200 421" "$(code -k https://127.0.0.1:$TLSPORT/files/hello.txt) $(code -k -H 'Host: rsa.test' https://127.0.0.1:$TLSPORT/)"
+# without SNI the port's default server (the first, localhost) gives its certificate and answers
+check "no SNI: default server's certificate and answer" "localhost|hello from leannginx|421" "$(echo | openssl s_client -connect 127.0.0.1:$TLSPORT -noservername 2>/dev/null | openssl x509 -noout -subject 2>/dev/null | sed 's/.*CN *= *//')|$(printf 'GET /files/hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' | openssl s_client -connect 127.0.0.1:$TLSPORT -noservername -quiet 2>/dev/null | tail -1)|$(printf 'GET / HTTP/1.1\r\nHost: rsa.test\r\nConnection: close\r\n\r\n' | openssl s_client -connect 127.0.0.1:$TLSPORT -noservername -quiet 2>/dev/null | head -1 | cut -d' ' -f2)"
 check "SNI/Host match 200"     "200 200" "$(code --cacert "$TMP/ec.crt" -H 'Host: LOCALHOST' $T/files/hello.txt) $(code --cacert "$TMP/rsa.crt" --resolve rsa.test:$TLSPORT:127.0.0.1 https://rsa.test:$TLSPORT/)"
 # regex captures $1 … $9 (R68): return, try_files, proxy_pass; PCRE's priorities
 check "captures: return"          "[42][ab][]" "$(curl -s $B/capr/ab/42)"
@@ -434,7 +436,7 @@ check "captures: try_files miss"  404 "$(code $B/capt/nothere.txt)"
 check "captures: proxy_pass"      "from upstream" "$(curl -s $B/capp/u.txt)"
 check "captures: proxy_pass confined" 400 "$(code --path-as-is "$B/capp/..;/x")"
 check "captures: PCRE order in a redirect" "/x/a-bcd--" "$(curl -s -D - -o /dev/null "$B/capl/abcd" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{sub(/^http:\/\/[^\/]*/, "", $2); print $2}')"
-check "captures: a decoded CR is dropped from Location (one CR per head line)" "/x/a-c-X:1- 1" "$(curl -s -D - -o /dev/null "$B/capl/ac%0DX:1" | awk -F': ' '{n+=gsub(/\r/,"")} tolower($1)=="location"{sub(/^http:\/\/[^\/]*/, "", $2); l=$2} END{print l, (n==NR)}')"
+check "captures: a decoded CR is percent-encoded in Location (one CR per head line)" "/x/a-c-%0DX:1- 1" "$(curl -s -D - -o /dev/null "$B/capl/ac%0DX:1" | awk -F': ' '{n+=gsub(/\r/,"")} tolower($1)=="location"{sub(/^http:\/\/[^\/]*/, "", $2); l=$2} END{print l, (n==NR)}')"
 check "-t: captures accepted in a regex location" 0 "$(rejconf 'location ~ ^/a/(.*)$ { return 200 "$1"; }')"
 check "-t: captures refused where unsupported" "1 1 1 1 1 1" "$(rejconf 'location ~ ^/a/(.*)$ { alias /srv/; }') $(rejconf 'return 200 "${1}";') $(rejconf 'location /a/ { proxy_pass http://127.0.0.1:1/x/$1; }') $(rejconf 'location ~ ^/a/(.*)$ { proxy_set_header X-A $1; proxy_pass http://127.0.0.1:1; }') $(rejconf 'location ~ ^/a/(b)++$ { return 200 "$1"; }') $(rejconf 'location ~ ^/(a)/ { proxy_pass http://h$1/x; }')"
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
@@ -467,7 +469,6 @@ printf 'http { access_log off; server { listen 127.0.0.1:%s; server_name pub; lo
 "$BIN" -c "$TMP/la.conf" 2>/dev/null & SRV=$!
 i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
 check "listen address: other vhost unreachable" "pub" "$(curl -s -H 'Host: admin.internal' $B/)"
-check "//evil.com redirect stays here" "/evil.com/" "$(curl -s --path-as-is -D - -o /dev/null "$B//evil.com/" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
 check "listen address: own vhost" "admin" "$(curl -s -H 'Host: pub' http://127.0.0.2:$PORT/)"
 # R76: the certificate comes from the servers of the connection's local address, whatever the SNI
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
@@ -503,6 +504,8 @@ http { access_log off;
     location /img { alias $TMP/rr/img; }
     location /al/ { alias $TMP/rr/img; }
     location /h/ { root $TMP/rr; }
+    location /evil.com/ { return 302 \$request_uri; }
+    location /enc/ { return 302 \$uri; }
   }
   server { listen 127.0.0.1:$PORT; server_name ""; return 200 "noname\n"; }
 }
@@ -510,6 +513,8 @@ EOF
 "$BIN" -c "$TMP/rr.conf" 2>/dev/null & SRV=$!
 i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
 check "written host, then \$request_uri" "https://example.com/r1?@evil.com/x" "$(curl -s -D - -o /dev/null "$B/r1?@evil.com/x" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
+check "redirect to \$uri names the same path (space, ?, %25, # encoded)" "/enc/my%20file /enc/a%3Fb /enc/a%2541 /enc/a%23b" "$(for u in my%20file a%3Fb a%2541 a%23b; do curl -s -D - -o /dev/null "$B/enc/$u" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{printf "%s ", $2}'; done | sed 's/ $//')"
+check "//evil.com redirect stays here" "/evil.com/" "$(curl -s --path-as-is -D - -o /dev/null "$B//evil.com/" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
 check "\$arg_ \$http_ \$cookie_" "[1][v][w]" "$(curl -s -H 'X-T: v' -b 'c=w' "$B/vars?a=1")"
 check "no Host: server_name \"\"" "noname 302" "$(curl -s -0 -H 'Host:' $B/ | tr -d '\n') $(code $B/r1)"
 check "absolute form, empty path" "root:q" "$(curl -s --request-target 'http://named.example?q' $B/)"
@@ -519,7 +524,27 @@ check "If-Range: old Last-Modified date" 206 "$(code -r 0-3 -H "If-Range: $LM" $
 touch -t 203001010000 "$TMP/rr/h/f.txt"
 LM=$(curl -s -I $B/h/f.txt | tr -d '\r' | awk -F': ' 'tolower($1)=="last-modified"{print $2}')
 check "If-Range: date in the current second is weak" 200 "$(code -r 0-3 -H "If-Range: $LM" $B/h/f.txt)"
-check "alias continued by the URI" "in img|in imgx|in imga" "$(curl -s $B/img/a.txt)|$(curl -s $B/imgx/a.txt)|$(curl -s $B/al/a)"
+check "alias without a trailing /: only its own folder (nginx would serve imgx/ and imga beside it)" "in img|404|404|404" "$(curl -s $B/img/a.txt)|$(code $B/imgx/a.txt)|$(code $B/img.x/a.txt)|$(code $B/al/a)"
+check "-t warns about an alias without a trailing /" "2" "$("$BIN" -t -c "$TMP/rr.conf" 2>&1 | grep -c 'has no trailing')"
+
+# include: every file a pattern with several '*' names is read; an include with a block, or with a
+# pattern leannginx would not expand as glob(3) does, is refused (nothing in it silently dropped)
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+mkdir -p "$TMP/inc/auth" "$TMP/inc/acl" "$TMP/inc/locs" "$TMP/inc/site/adm" "$TMP/inc/site/acl" "$TMP/inc/site/vault"
+for d in adm acl vault; do echo "$d secret" > "$TMP/inc/site/$d/s.txt"; done
+printf 'auth_basic "inc";\nauth_basic_user_file %s;\n' "$TMP/users" > "$TMP/inc/auth/basic-auth.conf"
+printf 'deny all;\n' > "$TMP/inc/acl/deny-all.conf"
+printf 'location /vault/ { auth_basic "v"; auth_basic_user_file %s; }\n' "$TMP/users" > "$TMP/inc/locs/a.vault.conf"
+printf 'location /vault/ { }\n' > "$TMP/inc/locs/.hidden.vault.conf"
+: > "$TMP/inc/empty.conf"
+printf 'http { access_log off; server { listen 127.0.0.1:%s; root %s/inc/site; location /adm/ { include %s/inc/auth/*-*.conf; } location /acl/ { include %s/inc/acl/*-*.conf; } include %s/inc/locs/*.*.conf; } }\n' $PORT "$TMP" "$TMP" "$TMP" "$TMP" > "$TMP/inc.conf"
+"$BIN" -c "$TMP/inc.conf" 2>/dev/null & SRV=$!
+i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
+check "include *-*.conf keeps auth_basic" "401 200" "$(code $B/adm/s.txt) $(code -u smoke:hunter2 $B/adm/s.txt)"
+check "include *-*.conf keeps deny all" 403 "$(code $B/acl/s.txt)"
+check "include *.*.conf keeps a protected location (and skips a dot file)" 401 "$(code $B/vault/s.txt)"
+check "-t: include with a block refused (auth_basic, deny all)" "1 1" "$(rejconf "location /x/ { include $TMP/inc/empty.conf { auth_basic \"a\"; auth_basic_user_file $TMP/users; } }") $(rejconf "location /x/ { include $TMP/inc/empty.conf { deny all; } }")"
+check "-t: include patterns not expanded as glob(3) refused" "1 1 1 0" "$(rejconf "include $TMP/inc/a?th/*.conf;") $(rejconf "include $TMP/inc/[a]uth/*.conf;") $(rejconf "include $TMP/inc/*/basic-auth.conf;") $(rejconf "include $TMP/inc/empty.conf;")"
 
 # limit_req / limit_conn, absolute index, $host:$server_port, refusals (R55-R59)
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null

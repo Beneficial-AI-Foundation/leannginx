@@ -336,18 +336,71 @@ theorem hasAuthority_iff (r : Bytes) (h : hasAuthority r = true) :
     obtain ⟨⟨⟨⟨rfl, rfl⟩, ha⟩, h58⟩, h64⟩ := h
     exact ⟨a, rest, rfl, ha, h58, h64⟩
 
+theorem locEncode_append (a b : Bytes) : locEncode (a ++ b) = locEncode a ++ locEncode b := by
+  simp [locEncode, List.flatMap_append]
+
+theorem locEncode_cons_ok (c : UInt8) (r : Bytes) (h : locByteOk c = true) :
+    locEncode (c :: r) = c :: locEncode r := by
+  simp [locEncode, List.flatMap_cons, h]
+
+theorem locEncode_id (a : Bytes) (h : ∀ x ∈ a, locByteOk x = true) : locEncode a = a := by
+  induction a with
+  | nil => rfl
+  | cons c a ih =>
+    rw [locEncode_cons_ok c a (h c List.mem_cons_self), ih (fun x hx => h x (List.mem_cons_of_mem _ hx))]
+
+theorem hexUpper_locOk (c : UInt8) :
+    locByteOk (hexUpper (c.toNat / 16)) = true ∧ locByteOk (hexUpper (c.toNat % 16)) = true ∧
+    authBad (hexUpper (c.toNat / 16)) = false ∧ authBad (hexUpper (c.toNat % 16)) = false :=
+  u8_forall_rfc (P := fun c => locByteOk (hexUpper (c.toNat / 16)) = true ∧
+    locByteOk (hexUpper (c.toNat % 16)) = true ∧ authBad (hexUpper (c.toNat / 16)) = false ∧
+    authBad (hexUpper (c.toNat % 16)) = false) (by decide +kernel) c
+
+/-- **`locEncode` gives only bytes a URL carries.** -/
+theorem locEncode_ok (a : Bytes) : ∀ x ∈ locEncode a, locByteOk x = true := by
+  intro x hx
+  unfold locEncode at hx
+  obtain ⟨c, _, hc⟩ := List.mem_flatMap.mp hx
+  have hh := hexUpper_locOk c
+  split at hc
+  · rename_i hb
+    simp only [List.mem_singleton] at hc
+    subst hc; exact hb
+  · simp only [List.mem_cons, List.not_mem_nil, or_false] at hc
+    rcases hc with rfl | rfl | rfl
+    · decide
+    · exact hh.1
+    · exact hh.2.1
+
+/-- `locEncode` adds no byte that would end an authority or start userinfo. -/
+theorem locEncode_authOk (a : Bytes) (h : ∀ x ∈ a, authBad x = false) :
+    ∀ x ∈ locEncode a, authBad x = false := by
+  intro x hx
+  unfold locEncode at hx
+  obtain ⟨c, hca, hc⟩ := List.mem_flatMap.mp hx
+  have hh := hexUpper_locOk c
+  split at hc
+  · simp only [List.mem_singleton] at hc
+    subst hc; exact h x hca
+  · simp only [List.mem_cons, List.not_mem_nil, or_false] at hc
+    rcases hc with rfl | rfl | rfl
+    · decide
+    · exact hh.2.2.1
+    · exact hh.2.2.2
+
 /-- **Every `Location` routing builds has a safe shape.** For every flag and every expanded text,
 `redirectLocation` keeps only bytes a URL keeps, and gives a path with exactly one leading `/`
 (not followed by `/` or `\`), or `scheme://` with a non-empty host, or a relative path without a
 scheme and without a leading `/` or `\`. A value with a scheme is only ever the input itself
-(controls dropped), and only when the configured text may be absolute (`abs`). -/
+(with bytes a URL cannot carry percent-encoded), and only when the configured text may be absolute
+(`abs`). -/
 theorem redirectLocation_shape (abs : Bool) (e : Bytes) :
     LocShape (redirectLocation abs e) ∧
     (∀ s r, splitScheme (redirectLocation abs e) = some (s, r) →
-      abs = true ∧ redirectLocation abs e = e.filter locByteOk) := by
-  have hok : ∀ x ∈ e.filter locByteOk, locByteOk x = true := fun x hx => (List.mem_filter.mp hx).2
+      abs = true ∧ redirectLocation abs e = locEncode e) := by
+  have hok : ∀ x ∈ locEncode e, locByteOk x = true := locEncode_ok e
   unfold redirectLocation
-  generalize e.filter locByteOk = f at hok ⊢
+  generalize locEncode e = f at hok ⊢
   have hslash : ∀ rest : Bytes, (∀ x ∈ rest, locByteOk x = true) →
       LocShape (47 :: rest.dropWhile isSlashB) ∧
       ∀ s r, splitScheme (47 :: rest.dropWhile isSlashB) ≠ some (s, r) := by
@@ -500,30 +553,31 @@ theorem authEncode_id (b : Bytes) (h : ∀ x ∈ b, authBad x = false) : authEnc
     simp only [authEncode, List.flatMap_cons, hc] at this ⊢
     simp [this]
 
-/-- What `pathStart` gives, with unusable bytes dropped, is empty or starts with `/ \ ? #`. -/
-theorem pathStart_filter_head (e : Bytes) :
-    ∀ x, ((pathStart e).filter locByteOk).head? = some x → authEndB x = true := by
+/-- What `pathStart` gives, with bytes a URL cannot carry percent-encoded, is empty or starts with
+`/ \ ? #`. -/
+theorem pathStart_enc_head (e : Bytes) :
+    ∀ x, (locEncode (pathStart e)).head? = some x → authEndB x = true := by
   intro x hx
   unfold pathStart at hx
   cases e with
-  | nil => simp at hx
+  | nil => simp [locEncode] at hx
   | cons c rest =>
     dsimp only at hx
     split at hx
     · rename_i hc
-      rw [List.filter_cons_of_pos (authEnd_lit c hc).1] at hx
+      rw [locEncode_cons_ok c _ (authEnd_lit c hc).1] at hx
       simp only [List.head?_cons, Option.some.injEq] at hx
       subst hx; exact hc
-    · rw [List.filter_cons_of_pos (by decide)] at hx
+    · rw [locEncode_cons_ok 47 _ (by decide)] at hx
       simp only [List.head?_cons, Option.some.injEq] at hx
       subst hx; decide
 
-/-- If `redirectLocation true e` has a scheme, it is `e` with unusable bytes dropped, and what
-follows the scheme passes `hasAuthority`. -/
+/-- If `redirectLocation true e` has a scheme, it is `e` with bytes a URL cannot carry
+percent-encoded, and what follows the scheme passes `hasAuthority`. -/
 theorem redirectLocation_scheme (e s r : Bytes) (h : splitScheme (redirectLocation true e) = some (s, r)) :
-    splitScheme (e.filter locByteOk) = some (s, r) ∧ hasAuthority r = true := by
+    splitScheme (locEncode e) = some (s, r) ∧ hasAuthority r = true := by
   unfold redirectLocation at h
-  generalize e.filter locByteOk = f at h ⊢
+  generalize locEncode e = f at h ⊢
   rcases f with _ | ⟨c, rest⟩
   · simp [splitScheme] at h
   · dsimp only at h
@@ -636,34 +690,31 @@ theorem redirectTarget_authority (v : Vars) (t s r : Bytes)
         exact ⟨c, s0, rfl, hc, hall⟩
     rw [hP] at hs
     have hPok : ∀ x ∈ c :: s0, locByteOk x = true := fun x hx => (schemeByte_ok x (hall x hx)).2.1
-    generalize hA : authEncode (expand v (authText rest0).1) = A at hs
-    generalize hR : pathStart (expand v (authText rest0).2) = R at hs
-    have hAok : ∀ x ∈ A.filter locByteOk, authBad x = false := by
-      intro x hx
-      have hm := (List.mem_filter.mp hx).1
-      rw [← hA] at hm
-      exact authEncode_ok _ x hm
-    have hRh : ∀ x, (R.filter locByteOk).head? = some x → authEndB x = true := by
-      rw [← hR]; exact pathStart_filter_head _
-    have h3 : (b!"://" : Bytes).filter locByteOk = b!"://" := by decide
-    have hf : (c :: s0 ++ b!"://" ++ A ++ R).filter locByteOk =
-        c :: s0 ++ 58 :: (b!"//" ++ A.filter locByteOk ++ R.filter locByteOk) := by
-      rw [List.filter_append, List.filter_append, List.filter_append, List.filter_eq_self.mpr hPok, h3]
+    generalize hA : authEncode (expand (redirectVars v) (authText rest0).1) = A at hs
+    generalize hR : pathStart (expand (redirectVars v) (authText rest0).2) = R at hs
+    have hAok : ∀ x ∈ locEncode A, authBad x = false := by
+      rw [← hA]; exact locEncode_authOk _ (authEncode_ok _)
+    have hRh : ∀ x, (locEncode R).head? = some x → authEndB x = true := by
+      rw [← hR]; exact pathStart_enc_head _
+    have h3 : locEncode (b!"://" : Bytes) = b!"://" := by decide
+    have hf : locEncode (c :: s0 ++ b!"://" ++ A ++ R) =
+        c :: s0 ++ 58 :: (b!"//" ++ locEncode A ++ locEncode R) := by
+      rw [locEncode_append, locEncode_append, locEncode_append, locEncode_id _ hPok, h3]
       simp
     rw [hf, splitScheme_lit c s0 _ hc hall] at hs
     simp only [Option.some.injEq, Prod.mk.injEq] at hs
     obtain ⟨rfl, rfl⟩ := hs
-    refine ⟨A.filter locByteOk, R.filter locByteOk, by simp, ?_, ?_, hAok, hRh⟩
+    refine ⟨locEncode A, locEncode R, by simp, ?_, ?_, hAok, hRh⟩
     · intro he
       rw [he] at ha
-      cases hr : R.filter locByteOk with
+      cases hr : locEncode R with
       | nil => rw [hr] at ha; simp [hasAuthority] at ha
       | cons y ys =>
         have := hRh y (by rw [hr]; rfl)
         rw [hr] at ha
         simp [hasAuthority, this] at ha
     · intro he
-      cases hA' : A.filter locByteOk with
+      cases hA' : locEncode A with
       | nil => rw [hA'] at he; cases he
       | cons y ys =>
         rw [hA'] at he ha
@@ -786,10 +837,10 @@ theorem redirectTarget_written_host (v : Vars) (c : UInt8) (s a r : Bytes)
   dsimp only
   rw [hat]
   dsimp only
-  rw [expand_plain v _ h36, authEncode_id _ (fun x hx => (hac x hx).1)]
-  generalize hR : pathStart (expand v r) = R
-  have hRh : ∀ x, (R.filter locByteOk).head? = some x → authEndB x = true := by
-    rw [← hR]; exact pathStart_filter_head _
+  rw [expand_plain (redirectVars v) _ h36, authEncode_id _ (fun x hx => (hac x hx).1)]
+  generalize hR : pathStart (expand (redirectVars v) r) = R
+  have hRh : ∀ x, (locEncode R).head? = some x → authEndB x = true := by
+    rw [← hR]; exact pathStart_enc_head _
   have hpok : ∀ x ∈ c :: s ++ b!"://" ++ (a0 :: a'), locByteOk x = true := by
     intro x hm
     simp only [List.mem_append] at hm
@@ -798,10 +849,10 @@ theorem redirectTarget_written_host (v : Vars) (c : UInt8) (s a r : Bytes)
     · simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
       rcases hm with rfl | rfl | rfl <;> rfl
     · exact (hac x hm).2.1
-  refine ⟨R.filter locByteOk, ?_, hRh⟩
-  have hfil : (c :: s ++ b!"://" ++ (a0 :: a') ++ R).filter locByteOk =
-      c :: (s ++ 58 :: (b!"//" ++ (a0 :: a') ++ R.filter locByteOk)) := by
-    rw [List.filter_append, List.filter_eq_self.mpr hpok]
+  refine ⟨locEncode R, ?_, hRh⟩
+  have hfil : locEncode (c :: s ++ b!"://" ++ (a0 :: a') ++ R) =
+      c :: (s ++ 58 :: (b!"//" ++ (a0 :: a') ++ locEncode R)) := by
+    rw [locEncode_append, locEncode_id _ hpok]
     simp
   have hO : (some (c :: s)).getD (schemeOf v) = c :: s := rfl
   rw [hO]
@@ -810,8 +861,8 @@ theorem redirectTarget_written_host (v : Vars) (c : UInt8) (s a r : Bytes)
   dsimp only
   have hcs : isSlashB c = false := (schemeByte_ok c (hs c List.mem_cons_self)).2.2.1
   rw [if_neg (by simp [hcs])]
-  rw [show c :: (s ++ 58 :: (b!"//" ++ (a0 :: a') ++ R.filter locByteOk)) =
-      c :: s ++ 58 :: (b!"//" ++ (a0 :: a') ++ R.filter locByteOk) by simp,
+  rw [show c :: (s ++ 58 :: (b!"//" ++ (a0 :: a') ++ locEncode R)) =
+      c :: s ++ 58 :: (b!"//" ++ (a0 :: a') ++ locEncode R) by simp,
     splitScheme_lit c s _ hc hs]
   dsimp only
   have ha0 := hac a0 List.mem_cons_self
@@ -819,7 +870,7 @@ theorem redirectTarget_written_host (v : Vars) (c : UInt8) (s a r : Bytes)
     have h1 := ha0.1; simp only [authBad, Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at h1
     exact ⟨h1.1, h1.2⟩
   have ha58' : a0 ≠ 58 := fun e => ha58 (by simp [e])
-  have hau : hasAuthority (b!"//" ++ (a0 :: a') ++ R.filter locByteOk) = true := by
+  have hau : hasAuthority (b!"//" ++ (a0 :: a') ++ locEncode R) = true := by
     simp [hasAuthority, ha0'.1, ha0'.2, ha58']
   rw [if_pos (by simp at hau ⊢; exact hau)]
   simp
@@ -894,7 +945,7 @@ theorem redirectLocation_path (y : UInt8) (W : Bytes) (hy : isSlashB y = false)
     (hok : ∀ c ∈ 47 :: y :: W, locByteOk c = true) :
     redirectLocation false (47 :: y :: W) = 47 :: y :: W := by
   unfold redirectLocation
-  rw [List.filter_eq_self.mpr hok]
+  rw [locEncode_id _ hok]
   dsimp only
   rw [if_pos (show isSlashB 47 = true by decide), List.dropWhile_cons, if_neg (by simp [hy])]
 
@@ -940,7 +991,8 @@ theorem dirRedirect_plain (np : NPath) (q : Option Bytes) (s : Bytes) (rest : Li
     · exact hq b rfl c h1
 
 /-- **The reviewer's open redirects (D2), closed.** `return 302 $request_uri;` for
-`GET //evil.com/`, `GET /\evil.com/` and `GET /<TAB>/evil.com/` sends a path on this server;
+`GET //evil.com/`, `GET /\evil.com/` and `GET /<TAB>/evil.com/` sends a path on this server
+(the tab percent-encoded);
 `return 301 https://$server_name$request_uri;` in a server without a name gives no host (and
 `nginx -t` refuses it: `elabConfig_redirect_host`); with a name it keeps that name as the host. A
 text that starts with a client's value (`$args`) never gives an absolute URL. The re-review's
@@ -953,7 +1005,7 @@ theorem vector_open_redirect :
     redirectTarget { (default : Vars) with requestUri := b!"/\\evil.com/" } b!"$request_uri" =
       b!"/evil.com/" ∧
     redirectTarget { (default : Vars) with requestUri := [47, 9, 47] ++ b!"evil.com/" } b!"$request_uri" =
-      b!"/evil.com/" ∧
+      b!"/%09/evil.com/" ∧
     redirectTarget { (default : Vars) with requestUri := b!"//evil.com/x" }
       b!"https://$server_name$request_uri" = b!"/evil.com/x" ∧
     redirectTarget { (default : Vars) with requestUri := b!"//evil.com/x", serverName := b!"www.example" }
@@ -970,6 +1022,27 @@ theorem vector_open_redirect :
     redirectTarget { (default : Vars) with host := b!"a@b" } b!"https://$host/x" = b!"https://a%40b/x" ∧
     redirectTarget default b!"https://u:p@h/" = b!"https://u:p%40h/" ∧
     redirectTarget default b!"http://:80/x" = b!"/:80/x" := by
+  decide +kernel
+
+/-- **A redirect names the resource its variables name (re-review, New issue 8).** Bytes a URL
+cannot carry are percent-encoded instead of dropped (`/my file` stays `/my%20file`, not
+`/myfile`), and in the decoded `$uri` (and the regex captures) `%`, `?`, `#` and `\` are
+percent-encoded too, so `GET /a%3Fb` with `return 302 $uri;` is sent to `/a%3Fb`, not to `/a` with
+the query `b`, and `GET /a%2541` to `/a%2541`, not `/a%41` (`/aA`). `$request_uri` is passed on
+as the client sent it. -/
+theorem vector_redirect_encoded :
+    redirectTarget { (default : Vars) with uri := b!"/my file" } b!"$uri" = b!"/my%20file" ∧
+    redirectTarget { (default : Vars) with uri := b!"/a?b" } b!"$uri" = b!"/a%3Fb" ∧
+    redirectTarget { (default : Vars) with uri := b!"/a%41" } b!"$uri" = b!"/a%2541" ∧
+    redirectTarget { (default : Vars) with uri := b!"/a#b" } b!"$uri" = b!"/a%23b" ∧
+    redirectTarget { (default : Vars) with uri := b!"/a\\b" } b!"$uri" = b!"/a%5Cb" ∧
+    redirectTarget { (default : Vars) with uri := [47, 97, 1, 98] } b!"$uri" = b!"/a%01b" ∧
+    redirectTarget { (default : Vars) with uri := b!"/a b" } b!"/login?next=$uri" =
+      b!"/login?next=/a%20b" ∧
+    redirectTarget { (default : Vars) with requestUri := b!"/a%20b?x" } b!"$request_uri" =
+      b!"/a%20b?x" ∧
+    redirectTarget { (default : Vars) with headers := [(b!"x-t", b!"a b")] } b!"/q?h=$http_x_t" =
+      b!"/q?h=a%20b" := by
   decide +kernel
 
 /-! ### Every `Location` the server sends -/

@@ -256,14 +256,20 @@ def hasAuthority : Bytes → Bool
   | x :: y :: a :: _ => x == 47 && y == 47 && !authEndB a && a != 58 && a != 64
   | _ => false
 
+/-- Bytes a URL cannot carry (`locByteOk`: a space, a control byte, DEL) percent-encoded, every
+other byte kept: `/my file` becomes `/my%20file`, which names the same resource (dropping the
+byte, `/myfile`, would name another). -/
+def locEncode (e : Bytes) : Bytes :=
+  e.flatMap fun c => if locByteOk c then [c] else [37, hexUpper (c.toNat / 16), hexUpper (c.toNat % 16)]
+
 /-- The `Location` for the expanded text `e` (`abs`: the text wrote `scheme://`). Bytes a URL
-cannot carry are dropped (`locByteOk`). A value starting with `/` or `\` gets exactly one `/`
-(`//evil.com/x` becomes `/evil.com/x`: a path on this server). A value with a scheme is kept only
-when `abs` holds and a non-empty host follows `scheme://` (`hasAuthority`); otherwise it becomes
-the path after its slashes (`https:////evil.com/x` → `/evil.com/x`). Any other value (a relative
-path such as `next`) is kept. -/
+cannot carry are percent-encoded (`locEncode`). A value starting with `/` or `\` gets exactly one
+`/` (`//evil.com/x` becomes `/evil.com/x`: a path on this server). A value with a scheme is kept
+only when `abs` holds and a non-empty host follows `scheme://` (`hasAuthority`); otherwise it
+becomes the path after its slashes (`https:////evil.com/x` → `/evil.com/x`). Any other value (a
+relative path such as `next`) is kept. -/
 def redirectLocation (abs : Bool) (e : Bytes) : Bytes :=
-  match e.filter locByteOk with
+  match locEncode e with
   | [] => []
   | c :: rest =>
     if isSlashB c then 47 :: rest.dropWhile isSlashB
@@ -290,17 +296,32 @@ def pathStart (e : Bytes) : Bytes :=
 /-- The scheme `$scheme` stands for in a redirect: `https` on TLS, else `http`. -/
 def schemeOf (v : Vars) : Bytes := if v.scheme == b!"https" then b!"https" else b!"http"
 
+/-- A decoded path put into a URL: `%`, `?`, `#` and `\` percent-encoded, so that the URL names
+the path it came from (`/a%3Fb` is decoded to `/a?b`, which a URL would read as `/a` with a query;
+`/a%2541` to `/a%41`, which a URL would read as `/aA`; a browser reads `\` as `/`). -/
+def uriEsc (b : Bytes) : Bytes :=
+  b.flatMap fun c =>
+    if c == 37 || c == 63 || c == 35 || c == 92 then [37, hexUpper (c.toNat / 16), hexUpper (c.toNat % 16)]
+    else [c]
+
+/-- The variables a redirect text is expanded with: the decoded ones (`$uri`, `$document_uri`,
+the regex captures `$1` … `$9`) escaped by `uriEsc`; every other variable as it is (`$request_uri`
+and `$args` are already as the client sent them). -/
+def redirectVars (v : Vars) : Vars := { v with uri := uriEsc v.uri, caps := v.caps.map uriEsc }
+
 /-- The `Location` of `return code text` (a redirect code). A text that writes `scheme://`
 (`schemePrefix`) is put together from its parts: the scheme, the authority text (`authText`)
 expanded and `authEncode`d, and the rest expanded and made to start a path (`pathStart`); so the
 host is the one the text writes (or `$host`'s value) whatever the request. Any other text is
-expanded and can only be a path or a relative reference. Both go through `redirectLocation`. -/
+expanded and can only be a path or a relative reference. Both are expanded with `redirectVars`
+and go through `redirectLocation`. -/
 def redirectTarget (v : Vars) (t : Bytes) : Bytes :=
   match schemePrefix t with
   | some (sch, rest) =>
-    redirectLocation true (sch.getD (schemeOf v) ++ b!"://" ++ authEncode (expand v (authText rest).1) ++
-      pathStart (expand v (authText rest).2))
-  | none => redirectLocation false (expand v t)
+    redirectLocation true (sch.getD (schemeOf v) ++ b!"://" ++
+      authEncode (expand (redirectVars v) (authText rest).1) ++
+      pathStart (expand (redirectVars v) (authText rest).2))
+  | none => redirectLocation false (expand (redirectVars v) t)
 
 /-! ## Actions and stat programs -/
 
@@ -349,37 +370,26 @@ def dropTrailingSlash (b : Bytes) : Bytes :=
 
 def defaultRoot : Bytes := b!"html"
 
-/-- An `alias` without a trailing `/` in a prefix location, split into its directory and its last
-name (`/srv/img` → `/srv`, `img`), when it has a `/` and its last name is a safe segment. nginx
-serves such an alias followed by the rest of the URI as written, so the rest may continue the last
-name: `location /img { alias /srv/img; }` serves `/imgx/a` from `/srv/imgx/a`, and
-`location /img/ { alias /srv/img; }` serves `/img/a` from `/srv/imga`. -/
-def aliasSplit (l : Location) (a : Bytes) : Option (Bytes × Bytes) :=
-  if isPrefixLoc l && a.getLast? != some 47 then
-    let tw := a.reverse.takeWhile (· != 47)
-    match a.reverse.dropWhile (· != 47) with
-    | 47 :: t => if segOk tw.reverse then some (t.reverse, tw.reverse) else none
-    | _ => none
-  else none
+/-- nginx serves an `alias` followed by the rest of the URI as written. When the alias has no
+trailing `/` and the rest is not empty and does not start with `/`, that path continues the
+alias's last name and leaves its folder: `location /img { alias /srv/img; }` would serve
+`/img.bak/secret` from `/srv/img.bak/secret` and `/imgx/a` from `/srv/imgx/a`, and
+`location /img/ { alias /srv/img; }` would serve `/img/a` from `/srv/imga`. leannginx answers 404
+for these URIs instead (`fsTarget`), so every file it serves under an alias is inside the alias's
+folder, and `nginx -t` warns about such an alias (`aliasWarnings`). -/
+def aliasLeaves (a rem : Bytes) : Bool :=
+  a.getLast? != some 47 && !rem.isEmpty && rem.head? != some 47
 
 /-- Directory a location serves from and the safe segments below it. With `alias`, the path is the
-alias followed by the rest of the URI after the location's prefix, as in nginx: when the alias
-does not end with `/` (`aliasSplit`), the first piece of the rest continues the alias's last name
-(the pair is then the alias's directory and that combined name, which must be a safe segment). -/
+alias followed by the rest of the URI after the location's prefix, as in nginx, except that a rest
+which would continue the alias's last name (`aliasLeaves`) has no file: every path stays in the
+alias's folder. -/
 def fsTarget (l : Location) (eff : Settings) (np : NPath) : Option (Bytes × List Bytes) :=
   match l.alias with
   | some a =>
     let rem := np.uri.drop l.uri.length
-    match aliasSplit l a with
-    | some (parent, last) =>
-      match splitOnByte 47 rem with
-      | piece :: more =>
-        match normSegs more [] with
-        | some segs =>
-          if segOk (last ++ piece) then some (parent, (last ++ piece) :: segs) else none
-        | none => none
-      | [] => none
-    | none => do
+    if aliasLeaves a rem then none
+    else do
       let segs ← normSegs (splitOnByte 47 rem) []
       pure (dropTrailingSlash a, segs)
   | none => some (dropTrailingSlash (eff.root.getD defaultRoot), np.segs)

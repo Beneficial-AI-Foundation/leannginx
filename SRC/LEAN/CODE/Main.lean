@@ -43,13 +43,8 @@ def addrString : SocketAddress → String
 
 /-! ## Configuration loading -/
 
-/-- `*` in the last path component (`conf.d/*.conf`). -/
-def globMatch (pat name : String) : Bool :=
-  match pat.splitOn "*" with
-  | [p] => p == name
-  | [a, b] => name.startsWith a && name.endsWith b && name.length ≥ a.length + b.length
-  | _ => false
-
+/-- The files an `include` pattern names: with `*` in the file name, the directory's entries that
+`includeMatch` accepts, sorted (as glob(3) sorts them in the C locale); otherwise the path itself. -/
 def globFiles (path : String) : IO (List String) := do
   let fp : System.FilePath := path
   match fp.fileName with
@@ -57,18 +52,25 @@ def globFiles (path : String) : IO (List String) := do
     if fn.contains '*' then
       let dir := fp.parent.getD "."
       let entries ← dir.readDir
-      let names := entries.toList.map (·.fileName) |>.filter (globMatch fn) |>.mergeSort (· ≤ ·)
+      let names := entries.toList.map (·.fileName) |>.filter (fun n => includeMatch (ofStr fn) (ofStr n))
+        |>.mergeSort (· ≤ ·)
       return names.map fun (n : String) => (dir / n).toString
     else return [path]
   | none => return [path]
 
+/-- Replace each `include` by the directives of the files it names. An `include` with a block, or
+with a pattern leannginx would not expand exactly as nginx (`includePatternOk`), is refused:
+nothing in it is silently dropped. -/
 partial def expandIncludes (confDir : Bytes) (depth : Nat) : List Directive → IO (List Directive)
   | [] => pure []
   | d :: ds => do
     let rest ← expandIncludes confDir depth ds
     if d.name == b!"include" then
       if depth > 10 then throw (IO.userError "include nesting too deep")
+      if d.block.isSome then throw (IO.userError "directive \"include\" is not terminated by \";\"")
       let [pat] := d.args | throw (IO.userError "invalid number of arguments in \"include\" directive")
+      unless includePatternOk pat do
+        throw (IO.userError s!"\"include\" pattern \"{toStr pat}\" is not supported by leannginx: only \"*\" in the file name is expanded (not \"?\", \"[\" or \"\\\", and not \"*\" in a directory name)")
       let files ← globFiles (toStr (resolveIn confDir pat))
       let mut out := []
       for f in files do
@@ -605,9 +607,8 @@ def main (args : List String) : IO UInt32 := do
   let users := userTable userFiles
   -- directories that `root`/`alias` serve from and that sit on a case-insensitive file system
   let dirs := (cfg.http.s.root.toList ++ cfg.http.servers.flatMap fun sv =>
-    sv.s.root.toList ++ sv.locations.flatMap fun l => l.s.root.toList ++ l.alias.toList ++
-      -- an alias the URI may continue (`aliasSplit`) serves from its own directory too
-      (l.alias.bind fun a => (aliasSplit l a).map (·.1)).toList).map dropTrailingSlash
+    sv.s.root.toList ++ sv.locations.flatMap fun l => l.s.root.toList ++ l.alias.toList).map
+      dropTrailingSlash
   let mut caseless := []
   for d in dirs.eraseDups do
     if ← caselessDir d then caseless := d :: caseless

@@ -50,7 +50,10 @@ this server unless the configuration says otherwise.** Routing answers with a re
 its text, or for a directory requested without its trailing slash, redirected to the same path
 plus `/` (percent-encoded) with the request's own query (`dirRedirect`, which for every path
 `normalizePath` gives except `/` and a query of URL bytes is exactly that). Every such `Location`
-keeps only printable bytes (no space or control byte) and is a path with exactly one leading `/`
+has only printable bytes (a space, control byte or DEL is percent-encoded, never dropped; in the
+decoded `$uri`, `$document_uri` and regex captures `%`, `?`, `#` and `\` are percent-encoded as
+well, `redirectVars`, so the `Location` names the path they hold) and is a path with exactly one
+leading `/`
 (never `//` or `/\`, which a browser reads as another host), or `scheme://` followed by a
 non-empty host (its first byte not `:`), or a relative path without a scheme; it is absolute only
 when the configured text writes `scheme://` (or `$scheme://`). An absolute `Location` never
@@ -94,12 +97,13 @@ def R33_redirects : Prop :=
        (splitScheme (redirectLocation abs e) = none ∧
           ∀ c, (redirectLocation abs e).head? = some c → isSlashB c = false)) ∧
       (∀ s r, splitScheme (redirectLocation abs e) = some (s, r) →
-        abs = true ∧ redirectLocation abs e = e.filter locByteOk)) ∧
+        abs = true ∧ redirectLocation abs e = locEncode e)) ∧
     (∀ (v : Vars) (t : Bytes), schemePrefix t = none →
-      redirectTarget v t = redirectLocation false (expand v t)) ∧
+      redirectTarget v t = redirectLocation false (expand (redirectVars v) t)) ∧
     (∀ (v : Vars) (t : Bytes) (sch : Option Bytes) (rest : Bytes), schemePrefix t = some (sch, rest) →
       redirectTarget v t = redirectLocation true (sch.getD (schemeOf v) ++ b!"://" ++
-        authEncode (expand v (authText rest).1) ++ pathStart (expand v (authText rest).2))) ∧
+        authEncode (expand (redirectVars v) (authText rest).1) ++
+        pathStart (expand (redirectVars v) (authText rest).2))) ∧
     (∀ (v : Vars) (t s r : Bytes), splitScheme (redirectTarget v t) = some (s, r) →
       ∃ a rest, r = 47 :: 47 :: (a ++ rest) ∧ a ≠ [] ∧ a.head? ≠ some 58 ∧
         (∀ x ∈ a, authBad x = false) ∧ (∀ x, rest.head? = some x → authEndB x = true)) ∧

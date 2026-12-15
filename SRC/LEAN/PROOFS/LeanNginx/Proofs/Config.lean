@@ -683,7 +683,8 @@ theorem mainFold_http : ∀ (ds : List Directive) (st st' : MainSt),
 theorem elabConfig_ok (ds : List Directive) (cfg : Config) (w : List String)
     (h : elabConfig ds = .ok (cfg, w)) :
     ∃ st, foldBody mainStep {} ds = .ok st ∧ st.http = true ∧ cfg = st.cfg ∧
-      w = configWarnings ds ++ shadowWarnings st.cfg.http ∧ sslConflict st.cfg.http.servers = none := by
+      w = configWarnings ds ++ shadowWarnings st.cfg.http ++ aliasWarnings st.cfg.http ∧
+      sslConflict st.cfg.http.servers = none := by
   unfold elabConfig at h
   rw [ebind_ok] at h
   obtain ⟨st, hst, h⟩ := h
