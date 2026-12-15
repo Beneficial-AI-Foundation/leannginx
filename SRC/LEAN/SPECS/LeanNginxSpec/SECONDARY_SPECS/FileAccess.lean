@@ -49,10 +49,10 @@ def R3_path_normalisation : Prop :=
 the server serves or lists is the chosen location's directory (`alias`, else `root`) followed by
 safe segments. This includes nginx's own `alias` off-by-slash traversal
 (`location /img { alias /data/img/; }` with `GET /img../secret`). For an alias without a trailing
-`/` in a prefix location, nginx lets the rest of the URI continue the alias's last name
-(`/imgx/a` → `/data/imgx/a`); there the directory is the alias's own directory (`baseOf`), and the
-first segment, which starts with the alias's name, is safe too (`/img..` gives the name `img..`,
-never `..`).
+`/`, nginx lets the rest of the URI continue the alias's last name (`location /img { alias
+/data/img; }` serves `/img.bak/secret` from `/data/img.bak/secret`, beside the alias's folder);
+leannginx answers such a request 404 (`Spec.route_alias_leaves`), so the directory is the alias
+itself in every case (`baseOf`).
 Source: CWE-22; nginx `root`, `alias`.
 -/
 def R7_no_traversal : Prop :=

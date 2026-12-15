@@ -507,4 +507,99 @@ elaboration theorems above, what `nginx -t` accepts is what the text says. -/
 theorem parseDirectives_roundtrip (ds : List Directive) : parseDirectives (renderConf ds) = .ok ds :=
   parseDirectives_render ds
 
+/-! ## `include` patterns: `*` as glob(3) -/
+
+/-- glob(3)'s meaning of a file-name pattern: `*` stands for any run of bytes (also none), every
+other byte for itself. -/
+inductive GlobM : Bytes → Bytes → Prop
+  | nil : GlobM [] []
+  | star (p a b : Bytes) : GlobM p b → GlobM (42 :: p) (a ++ b)
+  | lit (c : UInt8) (p n : Bytes) : c ≠ 42 → GlobM p n → GlobM (c :: p) (c :: n)
+
+theorem GlobM.inv_lit {c : UInt8} {p n : Bytes} (hc : c ≠ 42) (h : GlobM (c :: p) n) :
+    ∃ n', n = c :: n' ∧ GlobM p n' := by
+  generalize hq : c :: p = q at h
+  cases h with
+  | nil => cases hq
+  | star p' a b _ =>
+    cases hq
+    exact absurd rfl hc
+  | lit c' p' n' _ hm =>
+    cases hq
+    exact ⟨n', rfl, hm⟩
+
+/-- **`include` expands `*` exactly as glob(3).** `globMatch` accepts a file name exactly when the
+pattern means it, for any number of `*` (`include auth/*-*.conf` reads every file it names, so an
+`auth_basic` or `deny` in one of them is never dropped). -/
+theorem globMatch_iff : ∀ (p n : Bytes), globMatch p n = true ↔ GlobM p n
+  | [], n => by
+    constructor
+    · intro h
+      simp only [globMatch, List.isEmpty_iff] at h
+      subst h; exact .nil
+    · intro h
+      cases h
+      rfl
+  | c :: p, n => by
+    have ih := globMatch_iff p
+    by_cases hc : c = 42
+    · subst hc
+      simp only [globMatch, List.any_eq_true, List.mem_range]
+      constructor
+      · rintro ⟨i, _, hi⟩
+        have := GlobM.star p (n.take i) (n.drop i) ((ih _).mp hi)
+        rwa [List.take_append_drop] at this
+      · intro h
+        cases h with
+        | star _ a b hb =>
+          refine ⟨a.length, by simp; omega, ?_⟩
+          rw [List.drop_left]
+          exact (ih b).mpr hb
+        | lit _ _ _ hne _ => exact absurd rfl hne
+    · cases n with
+      | nil =>
+        simp only [globMatch, Bool.false_eq_true, false_iff]
+        intro h
+        obtain ⟨n', hn', _⟩ := GlobM.inv_lit hc h
+        cases hn'
+      | cons d n =>
+        rw [globMatch.eq_def]
+        simp only [hc, Bool.and_eq_true, beq_iff_eq]
+        constructor
+        · rintro ⟨rfl, h⟩
+          exact .lit c p n hc ((ih n).mp h)
+        · intro h
+          obtain ⟨n', hn', hm⟩ := GlobM.inv_lit hc h
+          simp only [List.cons.injEq] at hn'
+          obtain ⟨rfl, rfl⟩ := hn'
+          exact ⟨rfl, (ih _).mpr hm⟩
+
+/-- **The files an `include` reads.** A name is read exactly when the pattern means it (glob(3)),
+except that, as in glob(3) without `GLOB_PERIOD`, a name starting with `.` needs a pattern that
+starts with `.`. -/
+theorem includeMatch_iff (pat name : Bytes) :
+    includeMatch pat name = true ↔
+      (name.head? ≠ some 46 ∨ pat.head? = some 46) ∧ GlobM pat name := by
+  unfold includeMatch
+  rw [Bool.and_eq_true, globMatch_iff]
+  simp [bne_iff_ne]
+
+/-- Vectors: two `*` (the re-review's `auth/*-*.conf` and `inc/*.*.conf`), names that do not
+match, the leading-dot rule, and patterns `nginx -t` refuses because leannginx would not expand
+them as glob(3) does (`?`, `[`, `\`, `*` in a directory name). -/
+theorem vector_include_glob :
+    includeMatch b!"*-*.conf" b!"basic-auth.conf" = true ∧
+    includeMatch b!"*-*.conf" b!"basic.conf" = false ∧
+    includeMatch b!"*.*.conf" b!"a.vault.conf" = true ∧
+    includeMatch b!"*.conf" b!"x.conf.bak" = false ∧
+    includeMatch b!"*" b!"" = true ∧
+    includeMatch b!"*.conf" b!".hidden.conf" = false ∧
+    includeMatch b!".*.conf" b!".hidden.conf" = true ∧
+    includePatternOk b!"/etc/nginx/auth/*-*.conf" = true ∧
+    includePatternOk b!"conf.d/*/x.conf" = false ∧
+    includePatternOk b!"a?.conf" = false ∧
+    includePatternOk b!"[ab].conf" = false ∧
+    includePatternOk b!"a\\*.conf" = false := by
+  decide +kernel
+
 end LeanNginx.Spec

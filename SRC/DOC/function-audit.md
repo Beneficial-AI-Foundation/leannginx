@@ -128,7 +128,9 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `serverNameOk` | HAS | `vector_server_select` (vector: trailing wildcards refused) |
 | `parseListen`, `parseSize`, `parseTime` | HAS | `vector_listen`, `vector_listen_parse` (a host name is refused, R28), `vector_sizes` (vectors) |
 | `serverNameRedirect`, `checkRedirectHost` | HAS | `elabServer_redirect_host`, `elabConfig_redirect_host` (R33) |
-| `regexShadows`, `shadowWarnings`, `guardCovers`, `regexMayMatchUnder`, `mergedSettings`, `Settings.authOn` | HAS | `regexShadows_sound`, `elabConfig_no_shadow`, `elabConfig_warnings`, `shadowWarnings_nil`, `vector_regex_shadow_*` (R15) |
+| `regexShadows`, `shadowWarnings`, `shadowWarning`, `guardCovers`, `regexMayMatchUnder`, `mergedSettings`, `Settings.authOn`, `Settings.guards` | HAS | `regexShadows_sound`, `elabConfig_no_shadow`, `elabConfig_warnings`, `shadowWarnings_nil`, `vector_regex_shadow_*`, `vector_regex_shadow_return` (R15) |
+| `aliasWarnings` | HAS | `elabConfig_ok` (warnings only, no effect on the configuration); `vector_alias_confined` for the 404 it warns about |
+| `globMatch`, `includeMatch`, `includePatternOk` | HAS | `globMatch_iff`, `includeMatch_iff` (glob(3)'s `*` and leading-dot rule), `vector_include_glob` |
 | `typesEntries` | HAS | `vector_types_last_wins` (vector) |
 | `parseUpstream` | WORTH | the `proxy_pass` URL parser has no full theorem; `parseUpstream_uri_rooted` (R40d) states that its URI part starts with `/`; otherwise its result is used as given by `route_proxy_target` (R17) |
 | `needArgs`, `noBlock`, `oneArg`, `pathArg`, `sizeArg`, `levelArg`, `flagArg`, `onOff`, `notAllowed`, `misplaced`, `blockBody`, `foldBody`, `*Own` | TRANSITIVE | the `elab*` theorems (argument checks: a wrong argument only refuses the configuration) |
@@ -144,10 +146,10 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `selectServer`, `serversOn`, `bestWildcard`, `wildScore`, `nameMatches`, `isSuffixB` | HAS | `selectServer_port`, `_exact`, `_wildcard`, `_fallback`, `bestWildcard_longest`, `nameMatches_*`, `selectServer_exact_first`, `selectServer_wildcard_first`, `bestWildcard_first`, `vector_server_wildcard_step`, `selectServer_no_host`, `vector_empty_server_name` (R24) |
 | `localServers`, `Server.keepListens`, `Listen.onAddr`, `Listen.onAny`, `listenAddr`, `ClientAddr.unmapped`, `HttpConf.atLocal`, `Config.atLocal` | HAS | `selectServer_local`, `localServers_mem`, `onAddr_iff`, `onAny_iff`, `atLocal_servers`, `vector_listen_address` (R24) |
 | `route`, `serveStatic`, `serveDir` | HAS | `route_confined`, `route_serves_under`, `route_serves_root_file`, `route_serves_alias_file`, `route_outside_irrelevant`, `route_lists_only_if_enabled`, `route_error_code`, `route_redirect_origin`, `serveDir_rule` (R7–R11, R19, R33), `route_proxy_origin` (R40d) |
-| `tryFiles`, `fsTarget`, `aliasSplit`, `tryFilesCode` | HAS | `tryFiles_uri_serves_request_file` (R12), `tryFiles_crossLoc_noLeak`, `tryFilesCode_error`, `fsTarget_ok`, `aliasSplit_spec` (R7), `route_serves_alias_file` (R10), `fsTarget_alias_glued`, `vector_alias_glue` |
+| `tryFiles`, `fsTarget`, `aliasLeaves`, `tryFilesCode` | HAS | `tryFiles_uri_serves_request_file` (R12), `tryFiles_crossLoc_noLeak`, `tryFilesCode_error`, `fsTarget_ok` (R7), `route_serves_alias_file` (R10), `route_alias_leaves`, `vector_alias_confined` |
 | `internalTarget` | HAS | `internalTarget_segments_safe`, `internalTarget_query_ok` (R13) |
 | `retAction`, `redirectCodes` | HAS | `retAction_spec`, `route_redirect_origin` (R33) |
-| `redirectLocation`, `redirectTarget`, `splitScheme`, `hasAuthority`, `authEncode`, `pathStart`, `locByteOk`, `isSlashB`, `authEndB`, `schemeByte` | HAS | `redirectLocation_shape`, `redirectTarget_shape`, `redirectTarget_form`, `redirectTarget_authority`, `redirectTarget_written_host`, `redirectTarget_accepted_host`, `vector_open_redirect` (R33) |
+| `redirectLocation`, `redirectTarget`, `locEncode`, `uriEsc`, `redirectVars`, `splitScheme`, `hasAuthority`, `authEncode`, `pathStart`, `locByteOk`, `isSlashB`, `authEndB`, `schemeByte` | HAS | `vector_redirect_encoded`, `locEncode_ok`, `redirectLocation_shape`, `redirectTarget_shape`, `redirectTarget_form`, `redirectTarget_authority`, `redirectTarget_written_host`, `redirectTarget_accepted_host`, `vector_open_redirect` (R33) |
 | `dirRedirect` | HAS | `dirRedirect_plain` (R33) |
 | `expand`, `expandAux`, `takeVarName`, `isVarChar` | HAS | `expand_plain`, `expand_from`, `vector_expand` |
 | `Vars.lookup` | HAS | `lookup_server_name` (R25); `request_uri` by unfolding in R25 |
@@ -306,7 +308,7 @@ decision lives.
 | `sendSimple`, `sendFinalSimple`, `sendErrorPage` | EXTRACT | `simpleWire` (R19), `errorFinal` |
 | `accessLog`, `logTime` | EXTRACT | `accessLine`, `logEscape` (R32); `logTime` only formats the clock |
 | `pickIdentity` | EXTRACT | `pickIdentityAt` over the whole configuration and the connection's local address (`localServers`), certificate choice through `certServer` (R76, R42d, R38) |
-| `expandIncludes`, `globFiles`, `globMatch`, `loadConfig` | OK-IO | file reading before `elabConfig` (R27/R28 are about the expanded tree); the prefix resolution moved to `Prefix.lean` (R46) |
+| `expandIncludes`, `globFiles`, `loadConfig` | OK-IO | file reading before `elabConfig` (R27/R28 are about the expanded tree); which names a pattern matches is the pure `includeMatch` in `Config.lean`; an `include` with a block or a pattern `includePatternOk` refuses is an error; the prefix resolution moved to `Prefix.lean` (R46) |
 | `statPath`, `exactNames`, `caselessDir`, `runStep`, `runServe`, `listDir` | OK-IO | answer `stat` questions; exact names on case-insensitive file systems (Requirements, outside item 2) |
 | `serveConn` | EXTRACT | `Config.atLocal` of the local address (`getSockName`, R24) and `clientOf` of the peer (`getPeerName`, R42d); reading the socket addresses is trusted |
 | `recvW`, `sendW`, `sweeper`, `withWatch`, `connectUpstream`, `bindListen`, `acceptLoop`, `tcpLink`, `sendB`, `closeConn` | OK-IO | sockets, enforcing timeouts, TLS handshake, workers |

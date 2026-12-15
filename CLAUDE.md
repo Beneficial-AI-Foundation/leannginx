@@ -135,8 +135,8 @@
   the new binary (exit 137, stale code signature).
 
 ## Specs, not tests
-- `LeanNginx/Requirements.lean` (`SRC/LEAN/PROOFS/`) is the contract: 74 requirements (R1–R64 and R67–R76, R40 as R40a–R40d and
-  R42 as R42a–R42d: 80 theorems; keep the numbers
+- `LeanNginx/Requirements.lean` (`SRC/LEAN/PROOFS/`) is the contract: 75 requirements (R1–R64 and R67–R77, R40 as R40a–R40d and
+  R42 as R42a–R42d: 81 theorems; keep the numbers
   stable, strengthen in place, add new ones at the end), each a plain sentence with its source
   (RFC section, nginx docs, CWE) and a Lean statement written out in full (no `Spec.` names in it;
   terms go in the module doc's vocabulary), proved by citing theorems of the `Spec*.lean` files.
@@ -176,7 +176,7 @@
 - The audit allows lean-zip's `bv_decide` axioms only for `gzip_roundtrip` (`BV_DECIDE_OK` in
   `scripts/gen_audit.py`).
 - `Except` gets `DecidableEq` via `deriving instance` at the top of `Spec.lean`.
-- `scripts/smoke.sh` has 284 checks; behaviour fixes get a live check or a `-t` refusal check.
+- `scripts/smoke.sh` has 291 checks; behaviour fixes get a live check or a `-t` refusal check.
 
 ## VeriApps specs (specs.csv)
 - Primary specs: `SRC/LEAN/SPECS/LeanNginxSpec/SPECS_FOR_HUMANS/<Category>/<Topic>.lean`, categories

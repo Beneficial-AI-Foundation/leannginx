@@ -81,8 +81,8 @@ bare product name. The `Basic` challenge is `Basic realm="…"`: one parameter, 
 (quotes and control bytes removed); a backslash is sent as a quoted-pair (it used to escape the
 closing quote).
 Not covered: `add_header` (operator text, which may repeat a generated field, as in nginx), the
-field set of in-memory answers beyond R18/R19, and a configured `return 401` (no challenge, as in
-nginx).
+field set of in-memory answers beyond R18/R19 (a configured `return 401`, which would have no
+challenge, is refused by `nginx -t`, R72).
 Source: RFC 9110 §5.3, §5.6.1.1, §5.6.3, §6.2, §8.6, §10.1.5, §11.2, §11.5; RFC 9112 §2.2, §4.
 -/
 def R40c_generated_heads : Prop :=
@@ -149,7 +149,9 @@ def R51_nginx_compat : Prop :=
 server generating a 401 must send `WWW-Authenticate` with at least one challenge. The 401s
 `auth_basic` makes carry `Basic realm=…` (R26, R32). No other source of the server's own answers
 can be 401: `nginx -t` refuses `return 401` and `limit_req_status`/`limit_conn_status 401` (nginx
-accepts them and sends a 401 without a challenge), and `try_files … =401` answers 500. (A 401
+accepts them and sends a 401 without a challenge) and a literal `try_files … =401`; a `=` code
+taken from a variable that comes to 401 (`try_files /nope $args;` with `GET /tf/?=401`) answers
+500. (A 401
 relayed from an upstream is the upstream's, with its own fields, R31.)
 Over the whole serving loop: for every configuration whose `return`s are not 401 (`RetFree`:
 every accepted configuration, and every server a connection sees), every request, file system and

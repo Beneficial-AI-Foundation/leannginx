@@ -48,9 +48,10 @@ def R9_root_serves_named_file : Prop :=
 **R10. With `alias`, the location prefix is replaced, and nothing else.** For
 `location /p/ { alias /dir/; }`, `location /p { alias /dir/; }` or `location /p { alias /dir; }`,
 a GET or HEAD for `/p/x/y` looks at exactly `/dir/x/y`. As in nginx, the path is the alias
-followed by the rest of the URI as written: with `location /p/ { alias /dir; }` the rest `x/y`
-continues the alias's last name (`/dirx/y`), stated in `Spec.fsTarget_alias_glued`; that file
-stays in the alias's directory (R7).
+followed by the rest of the URI; where nginx would let that rest continue the alias's last name
+(`location /p/ { alias /dir; }` with `/p/x/y` → `/dirx/y`, or `location /p { alias /dir; }` with
+`/px/y` → `/dirx/y`, beside the alias's folder), leannginx looks at no file and answers 404
+(`Spec.route_alias_leaves`), and `nginx -t` warns about such an alias (`aliasWarnings`).
 Source: nginx documentation, `alias`.
 -/
 def R10_alias_replaces_prefix : Prop :=

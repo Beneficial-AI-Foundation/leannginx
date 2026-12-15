@@ -18,4 +18,7 @@ theorem R43_whole_connection : LeanNginxSpec.R43_whole_connection :=
 theorem R63_continue_first : LeanNginxSpec.R63_continue_first :=
   LeanNginx.Requirements.R63_continue_first
 
+theorem R77_dispatch : LeanNginxSpec.R77_dispatch :=
+  LeanNginx.Requirements.R77_dispatch
+
 end LeanNginxProofs

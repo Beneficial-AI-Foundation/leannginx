@@ -26,7 +26,7 @@ works). Each library lists its modules by name, so no module belongs to two libr
   `lnginx` executable (`Main`). Imports neither SPECS nor PROOFS.
 * `LeanNginxSpec` (`SRC/LEAN/SPECS`): what is promised. `LeanNginxSpec/SPECS_FOR_HUMANS` holds the
   primary specs (one folder per category, listed in `specs.csv`), `LeanNginxSpec/SECONDARY_SPECS`
-  the requirements R1–R76 they are made of, and `LeanNginx/Vocab/*` and `LeanNginx/ShellModel`
+  the requirements R1–R77 they are made of, and `LeanNginx/Vocab/*` and `LeanNginx/ShellModel`
   the definitions they are stated in. Imports CODE only.
 * `LeanNginxProofs` (`SRC/LEAN/PROOFS`): the proofs. `LeanNginxProofs/*` proves each spec under its
   own name; `LeanNginx/Requirements.lean`, the specification suites `LeanNginx/Spec*.lean` and the

@@ -4,7 +4,7 @@ Generated from the elaborated proofs by `SRC/TOOLS/SpecGraph.lean` (see `depende
 A spec is PRIMARY when `specs.csv` lists it, SECONDARY otherwise. "Uses" lists the specs whose
 proofs its proof uses.
 
-116 specs: 35 PRIMARY, 81 SECONDARY.
+117 specs: 35 PRIMARY, 82 SECONDARY.
 
 SECONDARY specs no PRIMARY spec uses: `R22_gzip`.
 
@@ -14,7 +14,7 @@ SECONDARY specs no PRIMARY spec uses: `R22_gzip`.
 | `allow_and_deny_check_the_connection_address` | PRIMARY | `R39_access`, `R42d_shell_inputs` | – |
 | `certificates_come_only_from_the_connections_address` | PRIMARY | `R76_cert_local_address` | – |
 | `conditional_requests_follow_rfc_9110` | PRIMARY | `R21_not_modified`, `R37_preconditions`, `R47_rfc_musts`, `R49_dates_and_tags`, `R71_rfc_round3` | – |
-| `connections_follow_the_proved_decisions` | PRIMARY | `R43_whole_connection`, `R63_continue_first` | – |
+| `connections_follow_the_proved_decisions` | PRIMARY | `R43_whole_connection`, `R44_file_bytes`, `R45_proxy_exchange`, `R63_continue_first`, `R77_dispatch` | – |
 | `each_connection_uses_bounded_memory_and_time` | PRIMARY | `R42b_resource_bounds` | – |
 | `each_request_ends_exactly_where_its_framing_says` | PRIMARY | `R1_request_head`, `R30_framing`, `R34_chunked_requests`, `R42a_connection_loop` | – |
 | `error_pages_keep_their_headers_and_log_lines_cannot_be_forged` | PRIMARY | `R32_errors_and_logs` | – |
@@ -95,8 +95,8 @@ SECONDARY specs no PRIMARY spec uses: `R22_gzip`.
 | `R42c_proxy_relay` | SECONDARY | – | `a_relayed_answer_cannot_confuse_the_client_connection` |
 | `R42d_shell_inputs` | SECONDARY | – | `allow_and_deny_check_the_connection_address` |
 | `R43_whole_connection` | SECONDARY | – | `connections_follow_the_proved_decisions` |
-| `R44_file_bytes` | SECONDARY | – | `ranges_send_exactly_the_requested_bytes` |
-| `R45_proxy_exchange` | SECONDARY | – | `a_relayed_answer_cannot_confuse_the_client_connection` |
+| `R44_file_bytes` | SECONDARY | – | `connections_follow_the_proved_decisions`, `ranges_send_exactly_the_requested_bytes` |
+| `R45_proxy_exchange` | SECONDARY | – | `a_relayed_answer_cannot_confuse_the_client_connection`, `connections_follow_the_proved_decisions` |
 | `R46_config_paths` | SECONDARY | – | `the_configuration_means_what_its_text_says` |
 | `R47_rfc_musts` | SECONDARY | – | `conditional_requests_follow_rfc_9110` |
 | `R48_proxy_http11` | SECONDARY | – | `a_relayed_answer_cannot_confuse_the_client_connection` |
@@ -126,3 +126,4 @@ SECONDARY specs no PRIMARY spec uses: `R22_gzip`.
 | `R74_proxy_target_len` | SECONDARY | – | `forwarded_paths_cannot_be_bent` |
 | `R75_upstream_host` | SECONDARY | – | `forwarded_headers_are_unambiguous` |
 | `R76_cert_local_address` | SECONDARY | – | `certificates_come_only_from_the_connections_address` |
+| `R77_dispatch` | SECONDARY | – | `connections_follow_the_proved_decisions` |

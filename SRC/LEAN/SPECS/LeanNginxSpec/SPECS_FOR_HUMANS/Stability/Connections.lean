@@ -1,5 +1,6 @@
 import LeanNginxSpec.SECONDARY_SPECS.Connections
 import LeanNginxSpec.SECONDARY_SPECS.ReverseProxy
+import LeanNginxSpec.SECONDARY_SPECS.ServingFiles
 /-!
 # Stability: Connections
 
@@ -23,13 +24,17 @@ namespace LeanNginxSpec
 The server's connection code, run over a model in which the network, the disk and the clock may
 do anything (data in any pieces, timeouts, failures, files that change), answers the requests of
 a connection one at a time and in order, exactly as the proved functions decide, and closes the
-connection exactly once, at the end. A '100 Continue' is sent before the server waits for the
-request body. That the operating system's network, file and clock calls behave like the model is
-assumed.
+connection exactly once, at the end: a file answer sends the decided file's bytes, a listing
+lists the decided folder and a proxied request goes to the decided upstream and target. A
+'100 Continue' is sent before the server waits for the request body. That the operating system's
+network, file and clock calls behave like the model is assumed.
 -/
 def connections_follow_the_proved_decisions : Prop :=
   R43_whole_connection ∧
-  R63_continue_first
+  R63_continue_first ∧
+  R77_dispatch ∧
+  R44_file_bytes ∧
+  R45_proxy_exchange
 
 /--PRIMARY SPEC
 An answer relayed from another server is passed on as the proved relay decides: a body cut short

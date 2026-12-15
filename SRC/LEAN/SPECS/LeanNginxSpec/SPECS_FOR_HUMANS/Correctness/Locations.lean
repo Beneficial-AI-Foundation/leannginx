@@ -19,9 +19,11 @@ a spec rests on more than this, its text says so.
 namespace LeanNginxSpec
 
 /--PRIMARY SPEC
-The location that handles a request is chosen exactly by nginx's documented rules: an exact '='
-match first; otherwise the longest matching prefix, used at once if it is '^~'; otherwise the
-first matching regex location in the order written; otherwise that longest prefix.
+The location that handles a request is chosen by nginx's documented rules: an exact '=' match
+first; otherwise the longest matching prefix, used at once if it is '^~'; otherwise the first
+matching regex location in the order written; otherwise that longest prefix. Paths are compared
+byte for byte, also on case-insensitive file systems, where nginx ignores case in prefix
+matching. When no location matches, the server's own settings apply.
 -/
 def the_location_is_chosen_as_nginx_documents : Prop :=
   R4_location_order ∧

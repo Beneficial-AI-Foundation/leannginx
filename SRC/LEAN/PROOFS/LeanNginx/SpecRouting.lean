@@ -235,7 +235,8 @@ for server `sv` (`regexShadows h sv = []`), then for every URI under a plain pre
 of `sv`, the location chosen exists and either is not a regex location, and then its path is
 `p`'s or a longer one below it (a location written for that path), or it is a regex location and
 refuses whatever `p` refuses: every request `p`'s `auth_basic` would refuse (401) and every client
-`p`'s `allow`/`deny` would refuse (403). -/
+`p`'s `allow`/`deny` would refuse (403); and when `p` refuses anyone, it has no `return` (which
+would answer before those checks). -/
 theorem regexShadows_sound (h : HttpConf) (sv : Server) (hno : regexShadows h sv = [])
     (p : Location) (hp : p ∈ sv.locations) (hk : p.kind = .pre) (uri : Bytes)
     (hu : isPrefixB p.uri uri = true) :
@@ -244,7 +245,9 @@ theorem regexShadows_sound (h : HttpConf) (sv : Server) (hno : regexShadows h sv
       (∀ re, l.kind = .regex re →
         (∀ users authz, authDenied (effective h sv p) users authz = true →
           authDenied (effective h sv l) users authz = true) ∧
-        (∀ c, accessDenied (effective h sv p) c = true → accessDenied (effective h sv l) c = true)) := by
+        (∀ c, accessDenied (effective h sv p) c = true → accessDenied (effective h sv l) c = true) ∧
+        ((∃ users authz, authDenied (effective h sv p) users authz = true) ∨
+          (∃ c, accessDenied (effective h sv p) c = true) → l.ret = none)) := by
   have hpm : matchesLoc p uri = true := by simp [matchesLoc, hk, hu]
   obtain ⟨l, hs⟩ := selectLocation_total sv.locations uri p hp hpm
   obtain ⟨hl, hm⟩ := selectLocation_sound sv.locations uri l hs
@@ -272,25 +275,50 @@ theorem regexShadows_sound (h : HttpConf) (sv : Server) (hno : regexShadows h sv
       exact ⟨w, hw.symm⟩
     rw [hw] at hhit
     have hmay := maybeNonEmpty_derivs_of_match re p.uri w hhit
+    have hmem_of : (!guardCovers (mergedSettings h sv l) (mergedSettings h sv p) ||
+        (l.ret.isSome && (mergedSettings h sv p).guards)) = true → False := by
+      intro hc
+      have hmem : (p, l) ∈ regexShadows h sv := by
+        unfold regexShadows
+        rw [List.mem_flatMap]
+        refine ⟨p, hp, ?_⟩
+        simp only [hk, beq_self_eq_true, ↓reduceIte]
+        rw [List.mem_filterMap]
+        refine ⟨l, hl, ?_⟩
+        simp only [hre]
+        rw [if_pos (by simp only [regexMayMatchUnder, hmay, Bool.true_and]; exact hc)]
+      rw [hno] at hmem
+      simp at hmem
     have hcov : guardCovers (mergedSettings h sv l) (mergedSettings h sv p) = true := by
       cases hc : guardCovers (mergedSettings h sv l) (mergedSettings h sv p) with
       | true => rfl
-      | false =>
-        have hmem : (p, l) ∈ regexShadows h sv := by
-          unfold regexShadows
-          rw [List.mem_flatMap]
-          refine ⟨p, hp, ?_⟩
-          simp only [hk, beq_self_eq_true, ↓reduceIte]
-          rw [List.mem_filterMap]
-          refine ⟨l, hl, ?_⟩
-          simp [hre, regexMayMatchUnder, hmay, hc]
-        rw [hno] at hmem
-        simp at hmem
+      | false => exact (hmem_of (by simp [hc])).elim
+    have hret : ((∃ users authz, authDenied (effective h sv p) users authz = true) ∨
+        (∃ c, accessDenied (effective h sv p) c = true)) → l.ret = none := by
+      intro hex
+      cases hr : l.ret with
+      | none => rfl
+      | some x =>
+        exfalso
+        have hg : (mergedSettings h sv p).guards = true := by
+          rw [mergedSettings_eq]
+          rcases hex with ⟨users, authz, hd⟩ | ⟨c, hd⟩
+          · rw [authDenied_eq] at hd
+            simp only [Bool.and_eq_true] at hd
+            simp [Settings.guards, hd.1]
+          · unfold Settings.guards
+            cases hall : ((effective h sv p).access.getD []).all (·.allow) with
+            | false => simp
+            | true =>
+              unfold accessDenied at hd
+              rw [accessAllowed_of_all_allow _ c hall] at hd
+              cases hd
+        exact hmem_of (by simp [hr, hg])
     rw [mergedSettings_eq, mergedSettings_eq] at hcov
     simp only [guardCovers, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
       decide_eq_true_eq] at hcov
     obtain ⟨hauth, hacc⟩ := hcov
-    refine ⟨?_, ?_⟩
+    refine ⟨?_, ?_, hret⟩
     · intro users authz hd
       rw [authDenied_eq] at hd ⊢
       simp only [Bool.and_eq_true, Bool.not_eq_true'] at hd ⊢
@@ -305,7 +333,8 @@ theorem regexShadows_sound (h : HttpConf) (sv : Server) (hno : regexShadows h sv
 
 /-- `nginx -t` prints every warning of `shadowWarnings` (after the directive warnings). -/
 theorem elabConfig_warnings (ds : List Directive) (cfg : Config) (w : List String)
-    (h : elabConfig ds = .ok (cfg, w)) : w = configWarnings ds ++ shadowWarnings cfg.http := by
+    (h : elabConfig ds = .ok (cfg, w)) :
+    w = configWarnings ds ++ shadowWarnings cfg.http ++ aliasWarnings cfg.http := by
   obtain ⟨st, _, _, rfl, hw, _⟩ := elabConfig_ok ds cfg w h
   exact hw
 
@@ -332,8 +361,11 @@ theorem elabConfig_no_shadow (ds : List Directive) (cfg : Config) (w : List Stri
           (∀ users authz, authDenied (effective cfg.http sv p) users authz = true →
             authDenied (effective cfg.http sv l) users authz = true) ∧
           (∀ c, accessDenied (effective cfg.http sv p) c = true →
-            accessDenied (effective cfg.http sv l) c = true))) := by
-  refine ⟨fun m hm => by rw [elabConfig_warnings ds cfg w h]; exact List.mem_append_right _ hm, ?_⟩
+            accessDenied (effective cfg.http sv l) c = true) ∧
+          ((∃ users authz, authDenied (effective cfg.http sv p) users authz = true) ∨
+            (∃ c, accessDenied (effective cfg.http sv p) c = true) → l.ret = none))) := by
+  refine ⟨fun m hm => by
+    rw [elabConfig_warnings ds cfg w h]; exact List.mem_append_left _ (List.mem_append_right _ hm), ?_⟩
   intro hw sv hs p hp hk uri hu
   exact regexShadows_sound cfg.http sv (shadowWarnings_nil _ hw sv hs) p hp hk uri hu
 
@@ -368,6 +400,16 @@ theorem vector_regex_shadow_disjoint :
 theorem vector_regex_shadow_deny :
     shadowsOf b!"http { server { location /vault/ { deny all; } location ~* \\.(png|ico)$ { } } }" =
       some [(b!"/vault/", b!"\\.(png|ico)$")] := by
+  decide +kernel
+
+/-- A regex location with the prefix location's own password but a `return` is reported: the
+`return` answers before the password is checked (the re-review's case). Under a prefix location
+that refuses nobody, a `return` in a regex location is not reported. -/
+theorem vector_regex_shadow_return :
+    shadowsOf b!"http { server { location /vault/ { auth_basic \"v\"; auth_basic_user_file f; } location ~ \\.png$ { auth_basic \"v\"; auth_basic_user_file f; return 200 \"hello\"; } } }" =
+      some [(b!"/vault/", b!"\\.png$")] ∧
+    shadowsOf b!"http { server { location /pub/ { } location ~ \\.png$ { return 200 \"hello\"; } } }" =
+      some [] := by
   decide +kernel
 
 theorem vector_regex_shadow_hackme :

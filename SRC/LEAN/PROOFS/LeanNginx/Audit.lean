@@ -282,6 +282,9 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Requirements.R76_cert_local_address' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R76_cert_local_address
 
+/-- info: 'LeanNginx.Requirements.R77_dispatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Requirements.R77_dispatch
+
 /-- info: 'LeanNginx.Spec.parseRequest_method_token' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseRequest_method_token
 
@@ -447,11 +450,11 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.route_serves_alias_file' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.route_serves_alias_file
 
-/-- info: 'LeanNginx.Spec.fsTarget_alias_glued' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.fsTarget_alias_glued
+/-- info: 'LeanNginx.Spec.route_alias_leaves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.route_alias_leaves
 
-/-- info: 'LeanNginx.Spec.vector_alias_glue' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_alias_glue
+/-- info: 'LeanNginx.Spec.vector_alias_confined' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_alias_confined
 
 /-- info: 'LeanNginx.Spec.route_lists_only_if_enabled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.route_lists_only_if_enabled
@@ -803,6 +806,18 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Spec.parseDirectives_roundtrip' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseDirectives_roundtrip
+
+/-- info: 'LeanNginx.Spec.GlobM.inv_lit' does not depend on any axioms -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.GlobM.inv_lit
+
+/-- info: 'LeanNginx.Spec.globMatch_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.globMatch_iff
+
+/-- info: 'LeanNginx.Spec.includeMatch_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.includeMatch_iff
+
+/-- info: 'LeanNginx.Spec.vector_include_glob' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_include_glob
 
 /-- info: 'LeanNginx.Spec.parseRequest_head_lines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.parseRequest_head_lines
@@ -2163,6 +2178,24 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.hasAuthority_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.hasAuthority_iff
 
+/-- info: 'LeanNginx.Spec.locEncode_append' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.locEncode_append
+
+/-- info: 'LeanNginx.Spec.locEncode_cons_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.locEncode_cons_ok
+
+/-- info: 'LeanNginx.Spec.locEncode_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.locEncode_id
+
+/-- info: 'LeanNginx.Spec.hexUpper_locOk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.hexUpper_locOk
+
+/-- info: 'LeanNginx.Spec.locEncode_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.locEncode_ok
+
+/-- info: 'LeanNginx.Spec.locEncode_authOk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.locEncode_authOk
+
 /-- info: 'LeanNginx.Spec.redirectLocation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.redirectLocation_shape
 
@@ -2202,8 +2235,8 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.authEncode_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.authEncode_id
 
-/-- info: 'LeanNginx.Spec.pathStart_filter_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.pathStart_filter_head
+/-- info: 'LeanNginx.Spec.pathStart_enc_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.pathStart_enc_head
 
 /-- info: 'LeanNginx.Spec.redirectLocation_scheme' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.redirectLocation_scheme
@@ -2261,6 +2294,9 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Spec.vector_open_redirect' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_open_redirect
+
+/-- info: 'LeanNginx.Spec.vector_redirect_encoded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_redirect_encoded
 
 /-- info: 'LeanNginx.Spec.errorExtra_names' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.errorExtra_names
@@ -2405,6 +2441,9 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Spec.vector_regex_shadow_deny' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_regex_shadow_deny
+
+/-- info: 'LeanNginx.Spec.vector_regex_shadow_return' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_regex_shadow_return
 
 /-- info: 'LeanNginx.Spec.vector_regex_shadow_hackme' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_regex_shadow_hackme

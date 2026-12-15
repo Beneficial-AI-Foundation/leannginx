@@ -69,7 +69,10 @@ closes the connection: a head too large (`tooLarge`, which the shell answers wit
 414 when the request line itself is longer than `maxTarget`, else 431; R38), 413 (body over the
 limit), or the head's own parse error. The connection stays open exactly when `keepalive_timeout` is not 0, the client asked for
 keep-alive, the status leaves the stream in order and the response was completely framed; the
-`Connection` header says what the server does (`keepalive_timeout 0` always says `close`).
+`Connection` header says what the server decided when it wrote the head (`keepalive_timeout 0`
+always says `close`); a relayed body that ends early (the other server closes before the length
+its head gave) closes the connection, whatever the head said (R42c), since a streaming proxy has
+written the head before it can know.
 The shell's loop asks `frame` only through `connStep`, which cuts the buffer at these positions;
 that the requests it answers on a connection are consecutive wires of the stream is R42a.
 Source: RFC 9112 §2.2, §6.3, §9.3, §9.6; CWE-444 (request smuggling).
