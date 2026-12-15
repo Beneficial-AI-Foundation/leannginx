@@ -67,7 +67,7 @@ import LeanNginxSpec.Vocabulary
 * `LeanNginxSpec/SPECS_FOR_HUMANS/<category>/<topic>.lean` – the primary specs, each a `def … : Prop`
   after a PRIMARY SPEC docstring in plain English; `specs.csv` at the repository root is
   generated from them (`python3 SRC/TOOLS/specs_csv.py --output specs.csv`).
-* `LeanNginxSpec/SECONDARY_SPECS/<topic>.lean` – the requirements R1–R75, each stated in full as a
+* `LeanNginxSpec/SECONDARY_SPECS/<topic>.lean` – the requirements R1–R76, each stated in full as a
   `def … : Prop` after a SECONDARY SPEC docstring; every primary spec is the conjunction of
   some of them.
 * `LeanNginx/Vocab/*`, `LeanNginx/ShellModel` – the definitions they are stated in.

@@ -16,7 +16,7 @@ ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 # Only these may use such axioms; anywhere else they fail the audit.
 BV_DECIDE_OK = {"LeanNginx.Spec.gzip_roundtrip", "LeanNginx.Requirements.R22_gzip"}
 # Spec files beside Spec.lean (namespace LeanNginx.Spec). Add new ones here and in audit.sh.
-SPEC_MODULES = ["SpecConfig", "SpecCore", "SpecServe", "SpecAuthRegex", "SpecAccess", "SpecProxy2", "SpecRfc", "SpecChunked", "SpecCond", "SpecReqLine", "SpecConn", "SpecVhost", "SpecRouting", "SpecShell", "SpecShellProxy", "SpecShellConn", "SpecConfigText", "SpecAccessExact", "SpecRfc2", "SpecFeat", "SpecRfc3", "SpecFeat2", "SpecShellLimit", "SpecGrammar", "SpecRfc4", "SpecCapture", "SpecTls", "SpecChallenge", "SpecRfc5"]
+SPEC_MODULES = ["SpecConfig", "SpecCore", "SpecServe", "SpecAuthRegex", "SpecAccess", "SpecProxy2", "SpecRfc", "SpecChunked", "SpecCond", "SpecReqLine", "SpecConn", "SpecVhost", "SpecRouting", "SpecShell", "SpecShellProxy", "SpecShellConn", "SpecConfigText", "SpecAccessExact", "SpecRfc2", "SpecFeat", "SpecRfc3", "SpecFeat2", "SpecShellLimit", "SpecGrammar", "SpecRfc4", "SpecCapture", "SpecTls", "SpecChallenge", "SpecRfc5", "SpecCertAddr"]
 FILES = ([("SRC/LEAN/PROOFS/LeanNginx/Requirements.lean", "LeanNginx.Requirements"),
           ("SRC/LEAN/PROOFS/LeanNginx/Spec.lean", "LeanNginx.Spec")] +
          [(f"SRC/LEAN/PROOFS/LeanNginx/{m}.lean", "LeanNginx.Spec") for m in SPEC_MODULES])

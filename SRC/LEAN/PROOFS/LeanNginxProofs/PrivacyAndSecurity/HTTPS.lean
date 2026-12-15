@@ -13,4 +13,9 @@ theorem https_carries_only_encrypted_http_and_ends_cleanly : LeanNginxSpec.https
   exact ⟨R64_tls_records,
     R73_tls_wire⟩
 
+theorem certificates_come_only_from_the_connections_address :
+    LeanNginxSpec.certificates_come_only_from_the_connections_address := by
+  unfold LeanNginxSpec.certificates_come_only_from_the_connections_address
+  exact R76_cert_local_address
+
 end LeanNginxProofs

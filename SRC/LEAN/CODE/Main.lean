@@ -401,10 +401,12 @@ def ioOps (env : Env) : Shell.Ops Async where
   limit call := (env.limiter.atomically (modifyGet (limTrans env.cfg.http.reqZones env.cfg.http.connZones call)) : BaseIO _)
   sleep ms := Std.Async.sleep (.ofNat ms)
 
-/-- The TLS identity for an SNI name on `port` (`pickIdentityBy`): `certServer`'s, else the first
-on the port that has one. -/
-def pickIdentity (env : Env) (port : Nat) (sni : Option String) : Option LeanTLS.Server.Identity :=
-  pickIdentityBy (fun sv => (env.idents[sv.idx]?).join) env.http.servers port (sni.map ofStr)
+/-- The TLS identity for an SNI name on a connection to local address `la` and `port`
+(`pickIdentityAt`, R76): among the servers of that address only (`localServers` of the whole
+configuration), `certServer`'s, else the first there that has one. -/
+def pickIdentity (env : Env) (la : ClientAddr) (port : Nat) (sni : Option String) :
+    Option LeanTLS.Server.Identity :=
+  pickIdentityAt (fun i => (env.idents[i]?).join) env.http.servers la port (sni.map ofStr)
 
 /-- One accepted connection: register it with the watchdog, restrict the configuration to its
 local address (`Config.atLocal`, R24), and run `Shell.serveConn` over it. -/
@@ -412,6 +414,8 @@ def serveConn (env : Env) (port : Nat) (ssl : Bool) (c : TCP.Socket.Client) : As
   withWatch env c fun w => do
   -- only the servers of the local address the client connected to (`Config.atLocal`, R24)
   let la ← try (clientOf <$> c.getSockName) catch _ => pure .unknown
+  -- the certificate: chosen among the servers of `la` by `pickIdentityAt` itself (R76)
+  let pick := pickIdentity env la port
   let env := { env with cfg := env.cfg.atLocal la port }
   let sa ← try (some <$> c.getPeerName) catch _ => pure none
   -- the TCP peer: behind a load balancer this is the balancer (no `set_real_ip_from`)
@@ -422,7 +426,7 @@ def serveConn (env : Env) (port : Nat) (ssl : Bool) (c : TCP.Socket.Client) : As
   let accept : Async (Shell.Accepted Async) := do
     -- the whole handshake within 60 s, however slowly its records arrive
     w.limit.set ((← IO.monoMsNow) + clientHeaderTimeoutMs)
-    match ← LeanTLS.Server.accept tr (pickIdentity env port) clientHeaderTimeoutMs with
+    match ← LeanTLS.Server.accept tr pick clientHeaderTimeoutMs with
     | .tls t => w.limit.set 0; return .tls (tlsLink t w)
     | .plain _ => return .plain
     | .failed _ => return .failed

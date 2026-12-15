@@ -8,7 +8,7 @@ contains a dot is used as written; a short name is looked up as <ProofNamespace>
 Allowed: propext, Classical.choice, Quot.sound. Anything else fails: a `sorry` (sorryAx), a
 `native_decide` (…._native…), or the `bv_decide` axioms of lean-zip, which R22's gzip round trip
 uses. That round trip is therefore a SECONDARY spec only (`R22_gzip`); the primary spec about gzip
-uses `R22_gzip_choice`, which does not need it. `audit.sh` (LeanNginx/Audit.lean) audits all R1–R75
+uses `R22_gzip_choice`, which does not need it. `audit.sh` (LeanNginx/Audit.lean) audits all R1–R76
 and lists that exception explicitly."""
 import csv, re, subprocess, sys, tempfile
 

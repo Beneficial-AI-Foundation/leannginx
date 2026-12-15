@@ -469,6 +469,16 @@ i=0; until curl -s -o /dev/null "$B/"; do i=$((i+1)); [ $i -gt 100 ] && break; s
 check "listen address: other vhost unreachable" "pub" "$(curl -s -H 'Host: admin.internal' $B/)"
 check "//evil.com redirect stays here" "/evil.com/" "$(curl -s --path-as-is -D - -o /dev/null "$B//evil.com/" | tr -d '\r' | awk -F': ' 'tolower($1)=="location"{print $2}')"
 check "listen address: own vhost" "admin" "$(curl -s -H 'Host: pub' http://127.0.0.2:$PORT/)"
+# R76: the certificate comes from the servers of the connection's local address, whatever the SNI
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
+printf 'http { access_log off; server { listen 127.0.0.1:%s ssl; server_name localhost; ssl_certificate %s; ssl_certificate_key %s; return 200 "lo\n"; } server { listen 127.0.0.2:%s ssl; server_name rsa.test; ssl_certificate %s; ssl_certificate_key %s; return 200 "two\n"; } }\n' $TLSPORT "$TMP/ec.crt" "$TMP/ec.key" $TLSPORT "$TMP/rsa.crt" "$TMP/rsa.key" > "$TMP/lacert.conf"
+"$BIN" -c "$TMP/lacert.conf" 2>/dev/null & SRV=$!
+i=0; until echo | openssl s_client -connect 127.0.0.2:$TLSPORT -noservername >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 100 ] && break; sleep 0.05; done
+certcn() { echo | openssl s_client -connect "$1:$TLSPORT" $2 2>/dev/null | openssl x509 -noout -subject 2>/dev/null | sed 's/.*CN *= *//'; }
+check "cert by address: other address, loopback SNI" "rsa.test" "$(certcn 127.0.0.2 '-servername localhost')"
+check "cert by address: other address, no SNI" "rsa.test" "$(certcn 127.0.0.2 -noservername)"
+check "cert by address: loopback, other SNI" "localhost" "$(certcn 127.0.0.1 '-servername rsa.test')"
+check "cert by address: loopback name on other address" "two" "$(curl -sk --resolve localhost:$TLSPORT:127.0.0.2 https://localhost:$TLSPORT/)"
 else
   echo "skip listen-address checks (127.0.0.2 is not a local address here)"
 fi
