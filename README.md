@@ -16,7 +16,7 @@ or HTTPS. The decisions about a request (is it well formed, where does it end, w
 ```sh
 # needs elan (https://github.com/leanprover/elan); Lean 4.36.0 is pinned and installed on first build
 git clone https://github.com/Beneficial-AI-Foundation/leannginx && cd leannginx
-lake update --keep-toolchain && scripts/patch-deps.sh   # fetch dependencies; patch lean-zip for 4.36
+lake update --keep-toolchain && bash scripts/patch-deps.sh   # fetch dependencies; patch lean-zip for 4.36
 lake build                 # checks every proof and spec, no binary (first time ≈5 min: lean-zip's proofs)
 lake build lnginx          # builds the server: .lake/build/bin/lnginx
 .lake/build/bin/lnginx     # serves ./html on http://127.0.0.1:8080/ using ./conf/nginx.conf

@@ -28,6 +28,7 @@ if grep -q "declaration uses 'sorry'" "$work/build.log"; then echo "sorry in the
 #    configuration test on the default site (scripts/smoke.sh needs curl and openssl and is run
 #    by developers, not here).
 python3 SRC/TOOLS/specs_csv.py --check
+python3 SRC/TOOLS/make_challenge.py --check
 python3 SRC/TOOLS/check_layers.py
 python3 SRC/packaging/check_axioms.py specs.csv LeanNginxProofs LeanNginxProofs
 .lake/build/bin/lnginx -t -p "$root"
