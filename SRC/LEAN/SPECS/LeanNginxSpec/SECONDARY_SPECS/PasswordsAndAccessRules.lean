@@ -302,8 +302,8 @@ reads from that file's bytes, in file order (a line break splits a file into the
 and after it), so R16's "first entry wins" is the file's first line for the user; a file that
 could not be read has no entries, and no credentials pass. The TLS identity a handshake uses is
 `pickIdentityBy`'s: `certServer`'s own when it has one, otherwise the first server on the port
-that has one; either way a server listening on that port. The shell picks it among the servers of
-the connection's local address (`Config.atLocal`, R24), so the identity is that of a server in
+that has one; either way a server listening on that port. The shell runs it among the servers of
+the connection's local address only (`pickIdentityAt`, R76), so the identity is that of a server in
 `localServers` with a `listen` on the port that names the connection's address or every address.
 Trusted (not proved): that the shell reads each file whole as bytes (`readBinFile`), passes the
 configured path unchanged, and takes the peer address from the accepted socket.

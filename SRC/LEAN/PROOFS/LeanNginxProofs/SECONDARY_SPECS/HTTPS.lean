@@ -15,4 +15,7 @@ theorem R64_tls_records : LeanNginxSpec.R64_tls_records :=
 theorem R73_tls_wire : LeanNginxSpec.R73_tls_wire :=
   LeanNginx.Requirements.R73_tls_wire
 
+theorem R76_cert_local_address : LeanNginxSpec.R76_cert_local_address :=
+  LeanNginx.Requirements.R76_cert_local_address
+
 end LeanNginxProofs

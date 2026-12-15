@@ -622,6 +622,16 @@ def pickIdentityBy {α : Type} (ident : Server → Option α) (servers : List Se
   | some i => some i
   | none => (serversOn servers port).findSome? ident
 
+/-- The TLS identity a handshake uses on a connection accepted on local address `la` and `port`
+(`Main.pickIdentity`), given each server's own by its index (`ident sv.idx`, `none` for a server
+without `ssl_certificate`): `pickIdentityBy` among the servers of that address only
+(`localServers`), as nginx takes the servers of the connection's `addr:port` before it looks at
+the SNI name or the default server. A server whose `listen`s on `port` all name other addresses is
+never a candidate, so its certificate is never sent on this connection. -/
+def pickIdentityAt {α : Type} (ident : Nat → Option α) (servers : List Server) (la : ClientAddr)
+    (port : Nat) (sni : Option Bytes) : Option α :=
+  pickIdentityBy (fun sv => ident sv.idx) (localServers servers la port) port sni
+
 /-- The interim response sent before reading a body the client is waiting to send
 (`Expect: 100-continue`, RFC 9110 §10.1.1): a status line and an empty line. -/
 def continueWire : Bytes := renderHead 100 []

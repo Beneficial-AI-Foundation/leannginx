@@ -25,6 +25,7 @@ import LeanNginx.SpecCapture
 import LeanNginx.SpecTls
 import LeanNginx.SpecChallenge
 import LeanNginx.SpecRfc5
+import LeanNginx.SpecCertAddr
 /-!
 # leannginx: the requirements
 
@@ -226,7 +227,10 @@ framed by `fr`; `RelaySt.run st ps` – the state after relaying the pieces `ps`
 to the client. `headTimeoutMs`, `clientBodyTimeoutMs`, `sendTimeoutMs`, `upstreamTimeoutMs` – the
 deadlines. `clientOf a` – the client address of socket address `a`; `requestVars` – the
 request's variables; `userTable files`/`usersFor` – the user files read, by path;
-`pickIdentityBy ident servers port sni` – the TLS identity a handshake uses.
+`pickIdentityBy ident servers port sni` – the TLS identity `certServer` chooses on `port`.
+`pickIdentityAt ident servers la port sni` – the TLS identity a handshake on a connection to local
+address `la` and `port` uses: `pickIdentityBy` among `localServers servers la port`, each server's
+identity by its index (`ident sv.idx`).
 `dropFragment t` – `t` up to its first `#`. `rangeOfParts size ps` – the answer to the
 satisfiable ranges `ps` (none: `unsat`, one: `part`, more: `multi ps` unless longer than the file
 or 1 MiB together, then `full`); `ByteSpec.sel size` – the bytes one range element selects.
@@ -409,7 +413,8 @@ What these requirements do **not** cover, so that nobody reads more into them th
    `chunkNext`; R42a), the loop's bounds and deadlines (R42b), the proxy's heads (R31) and the
    relay of its body (`upHeadStep`, `RelaySt.feed`; R42c), error answers and log lines (R32),
    redirects (R33), the client address, the request's variables, the user files and the TLS
-   identity (`clientOf`, `requestVars`, `usersFor`, `pickIdentityBy`; R42d) are decided there.
+   identity (`clientOf`, `requestVars`, `usersFor`, `pickIdentityBy`, `pickIdentityAt`; R42d, R76)
+   are decided there.
    Left to `Main` and trusted: socket I/O itself (the loops `connLoop`, `readStep`, `readBody`,
    `readChunked`, `relayLoop`, the re-chunking relay, `sendFileRange`, `readFileRange` and the
    multipart answer `sendMultipart` are `Shell.lean` and proved over the model, R43–R45); enforcing
@@ -2476,8 +2481,8 @@ reads from that file's bytes, in file order (a line break splits a file into the
 and after it), so R16's "first entry wins" is the file's first line for the user; a file that
 could not be read has no entries, and no credentials pass. The TLS identity a handshake uses is
 `pickIdentityBy`'s: `certServer`'s own when it has one, otherwise the first server on the port
-that has one; either way a server listening on that port. The shell picks it among the servers of
-the connection's local address (`Config.atLocal`, R24), so the identity is that of a server in
+that has one; either way a server listening on that port. The shell runs it among the servers of
+the connection's local address only (`pickIdentityAt`, R76), so the identity is that of a server in
 `localServers` with a `listen` on the port that names the connection's address or every address.
 Trusted (not proved): that the shell reads each file whole as bytes (`readBinFile`), passes the
 configured path unchanged, and takes the peer address from the accepted socket.
@@ -3489,5 +3494,44 @@ theorem R75_upstream_host :
       ∃ v, fs.filter (fun f => wireName f.1 == b!"host") = [(b!"Host", v)] ∧
         (v = host ∨ hostOk v = true) :=
   Spec.proxyPlan_host_valid
+
+/-! ## The certificate of a connection -/
+
+/-- **R76. A certificate is only chosen from a server listening on the connection's address and
+port.** nginx takes the servers whose `listen` matches the local address and port a connection was
+accepted on, and only among them looks at the SNI name or the default server. For every
+configuration, local address `la` (what `getsockname` reports for the connection; `unknown` if it
+could not be read), port and SNI name, the TLS identity of a handshake (`pickIdentityAt`, which the
+shell runs over the whole configuration with each server's certificate by its index) is the
+identity of a configured server with a `listen` on that port that names `la` (IPv4-mapped IPv6 read
+as IPv4), or names every address while no server names `la` on that port. So the certificate of a
+`listen 127.0.0.1:443 ssl` server is never sent on a connection to another address, whatever SNI
+name the client sends. Among those servers, the server `certServer` picks (the SNI name's, or the
+default without SNI) gives its own certificate when it has one. When every `listen` on the port is
+for every address, the choice is `pickIdentityBy`'s over the whole configuration. Trusted (not
+proved): that the shell passes the accepted socket's local address and port.
+Source: nginx "How nginx processes a request", `listen`, `ssl_certificate`, `server_name`;
+CWE-668. primary-spec -/
+theorem R76_cert_local_address :
+    (∀ {α : Type} (ident : Nat → Option α) (servers : List Server) (la : ClientAddr)
+      (port : Nat) (sni : Option Bytes) (i : α),
+      pickIdentityAt ident servers la port sni = some i →
+      ∃ s0 ∈ servers, ident s0.idx = some i ∧ ∃ l ∈ s0.listens, l.port = port ∧
+        ((la.unmapped ≠ .unknown ∧ listenAddr l = some la.unmapped) ∨
+         (listenAddr l = none ∧ ∀ s' ∈ servers, ∀ l' ∈ s'.listens, l'.port = port →
+            la.unmapped = .unknown ∨ listenAddr l' ≠ some la.unmapped))) ∧
+    (∀ {α : Type} (ident : Nat → Option α) (servers : List Server) (la : ClientAddr)
+      (port : Nat) (sni : Option Bytes) (sv : Server) (i : α),
+      certServer (localServers servers la port) port sni = some sv → ident sv.idx = some i →
+      pickIdentityAt ident servers la port sni = some i) ∧
+    (∀ {α : Type} (ident : Nat → Option α) (servers : List Server) (la : ClientAddr)
+      (port : Nat) (sni : Option Bytes),
+      (∀ s ∈ servers, ∀ l ∈ s.listens, l.port = port → listenAddr l = none) →
+      pickIdentityAt ident servers la port sni =
+        pickIdentityBy (fun sv => ident sv.idx) servers port sni) :=
+  ⟨fun ident servers la port sni i hp => Spec.pickIdentityAt_local ident servers la port sni i hp,
+    fun ident servers la port sni sv i hc hi =>
+      Spec.pickIdentityAt_cert ident servers la port sni sv i hc hi,
+    fun ident servers la port sni hw => Spec.pickIdentityAt_wildcard ident servers la port sni hw⟩
 
 end LeanNginx.Requirements

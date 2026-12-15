@@ -4,7 +4,7 @@ Generated from the elaborated proofs by `SRC/TOOLS/SpecGraph.lean` (see `depende
 A spec is PRIMARY when `specs.csv` lists it, SECONDARY otherwise. "Uses" lists the specs whose
 proofs its proof uses.
 
-114 specs: 34 PRIMARY, 80 SECONDARY.
+116 specs: 35 PRIMARY, 81 SECONDARY.
 
 SECONDARY specs no PRIMARY spec uses: `R22_gzip`.
 
@@ -12,6 +12,7 @@ SECONDARY specs no PRIMARY spec uses: `R22_gzip`.
 |---|---|---|---|
 | `a_relayed_answer_cannot_confuse_the_client_connection` | PRIMARY | `R42c_proxy_relay`, `R45_proxy_exchange`, `R48_proxy_http11` | – |
 | `allow_and_deny_check_the_connection_address` | PRIMARY | `R39_access`, `R42d_shell_inputs` | – |
+| `certificates_come_only_from_the_connections_address` | PRIMARY | `R76_cert_local_address` | – |
 | `conditional_requests_follow_rfc_9110` | PRIMARY | `R21_not_modified`, `R37_preconditions`, `R47_rfc_musts`, `R49_dates_and_tags`, `R71_rfc_round3` | – |
 | `connections_follow_the_proved_decisions` | PRIMARY | `R43_whole_connection`, `R63_continue_first` | – |
 | `each_connection_uses_bounded_memory_and_time` | PRIMARY | `R42b_resource_bounds` | – |
@@ -124,3 +125,4 @@ SECONDARY specs no PRIMARY spec uses: `R22_gzip`.
 | `R73_tls_wire` | SECONDARY | – | `https_carries_only_encrypted_http_and_ends_cleanly` |
 | `R74_proxy_target_len` | SECONDARY | – | `forwarded_paths_cannot_be_bent` |
 | `R75_upstream_host` | SECONDARY | – | `forwarded_headers_are_unambiguous` |
+| `R76_cert_local_address` | SECONDARY | – | `certificates_come_only_from_the_connections_address` |

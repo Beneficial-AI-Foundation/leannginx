@@ -29,4 +29,15 @@ def https_carries_only_encrypted_http_and_ends_cleanly : Prop :=
   R64_tls_records ∧
   R73_tls_wire
 
+/--PRIMARY SPEC
+A certificate is only ever chosen from a server whose listen matches the address and port the
+connection was accepted on: the certificate of a server with 'listen 127.0.0.1:443 ssl' is never
+sent on a connection to another address, whatever name the client asks for (SNI). Among those
+servers the one the SNI name selects (or the default server) gives its own certificate, and where
+every listen on the port is for every address the choice is the same as without this rule. This
+assumes the operating system reports the connection's local address correctly.
+-/
+def certificates_come_only_from_the_connections_address : Prop :=
+  R76_cert_local_address
+
 end LeanNginxSpec

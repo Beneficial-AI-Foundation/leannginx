@@ -108,10 +108,10 @@ been reviewed line by line by a person.
 
 These hold for **every** configuration, **every** request and **every** state of the file system.
 The details, with the requirement and theorem for each, are in [SRC/DOC/proofs.md](SRC/DOC/proofs.md).
-The 34 primary specs, each a plain-English sentence with the Lean statement it summarises, are
+The 35 primary specs, each a plain-English sentence with the Lean statement it summarises, are
 listed in [`specs.csv`](specs.csv) and written in
 [`SRC/LEAN/SPECS/LeanNginxSpec/SPECS_FOR_HUMANS`](SRC/LEAN/SPECS/LeanNginxSpec/SPECS_FOR_HUMANS)
-(Privacy & Security, Stability, Correctness); the 80 secondary specs state every requirement R1–R75
+(Privacy & Security, Stability, Correctness); the 81 secondary specs state every requirement R1–R76
 in full; [`DEPENDENCIES.md`](SRC/LEAN/SPECS/DEPENDENCIES.md) shows which primary uses which.
 
 - **Memory safety.** The server is Lean code. It cannot overflow a buffer or use freed memory.
@@ -254,11 +254,11 @@ The repository follows the VeriApps layout. One Lake project at the root, three 
 - `SRC/LEAN/CODE` (library `LeanNginx`, and the `lnginx` executable from `Main.lean`): the
   server. It imports no spec and no proof.
 - `SRC/LEAN/SPECS` (library `LeanNginxSpec`): what is promised. `LeanNginxSpec/SPECS_FOR_HUMANS`
-  holds the primary specs, `LeanNginxSpec/SECONDARY_SPECS` the requirements R1–R75 stated in full,
+  holds the primary specs, `LeanNginxSpec/SECONDARY_SPECS` the requirements R1–R76 stated in full,
   and `LeanNginx/Vocab/*` and `LeanNginx/ShellModel.lean` the definitions they are stated in
   (written for the specs, e.g. nginx's location search as documented). SPECS imports only CODE.
 - `SRC/LEAN/PROOFS` (library `LeanNginxProofs`): the proofs. `LeanNginxProofs/` proves each spec
-  under the same name; `LeanNginx/Requirements.lean` (R1–R75), the suites `LeanNginx/Spec*.lean`,
+  under the same name; `LeanNginx/Requirements.lean` (R1–R76), the suites `LeanNginx/Spec*.lean`,
   the lemmas `LeanNginx/Proofs/*` and the axiom audit `LeanNginx/Audit.lean` are what they cite.
 - `SRC/NATIVE/reuseport.c` (the hand-written C), `SRC/DOC` (documentation), `SRC/TOOLS`
   (`specs_csv.py`, `SpecGraph.lean`), `SRC/packaging` (release builds for VeriLib).

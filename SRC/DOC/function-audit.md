@@ -222,6 +222,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `chunkNext`, `ChunkNext` | HAS | `chunkNext_spec`, `chunkLoop_feed`, `connStep_chunked_wire` (R42a, R34) |
 | `headTimeoutMs`, `clientHeaderTimeoutMs`, `clientBodyTimeoutMs`, `sendTimeoutMs` | HAS | R42b (the values; their enforcement by the sweeper is trusted) |
 | `clientOf`, `requestVars`, `userTable`, `usersFor`, `pickIdentityBy` | HAS | `clientOf_spec`, `requestVars_spec`, `serveRequest_vars`, `usersFor_userTable`, `pickIdentityBy_spec` (R42d, R39, R25, R16) |
+| `pickIdentityAt` | HAS | `pickIdentityAt_local`, `pickIdentityAt_cert`, `pickIdentityAt_wildcard`, `vector_cert_local_address`, `vector_cert_local_default` (R76) |
 | `answerRequest`, `misdirected`, `certServer`, `SStep.mapFinal` | HAS | `answerRequest_locations` (R33), `answerRequest_misdirected`, `misdirected_tls`, `certServer_sni`, `certServer_none`, `certServer_port`, `misdirected_https_plain`, `answerRequest_plain`, `answerRequest_tls_same`, `sstep_mapFinal_run` (R38), `answerRequest_dropField`, `answerRequest_headers`, `serveLoop_congr` (R61) |
 | `condFinal` | HAS | `condFinal_spec`, `preconditions_none` (R37), `condFinal_proxy` (R47) |
 | `tooLargeCode`, `lineEnd` | HAS | `tooLargeCode_spec`, `lineEnd_spec` (R38), `frame_head_bounded` (R40b), `frame_reject_sent` (R30) |
@@ -304,7 +305,7 @@ decision lives.
 | `sendFile`, `sendFileRange` | EXTRACT | `filePlan`, `fileResponse` (R20); the range is reached by reading (Lean's file handles have no seek) |
 | `sendSimple`, `sendFinalSimple`, `sendErrorPage` | EXTRACT | `simpleWire` (R19), `errorFinal` |
 | `accessLog`, `logTime` | EXTRACT | `accessLine`, `logEscape` (R32); `logTime` only formats the clock |
-| `pickIdentity` | EXTRACT | `pickIdentityBy` over the servers of `Config.atLocal` (the connection's address), certificate choice through `certServer` (R42d, R24, R38) |
+| `pickIdentity` | EXTRACT | `pickIdentityAt` over the whole configuration and the connection's local address (`localServers`), certificate choice through `certServer` (R76, R42d, R38) |
 | `expandIncludes`, `globFiles`, `globMatch`, `loadConfig` | OK-IO | file reading before `elabConfig` (R27/R28 are about the expanded tree); the prefix resolution moved to `Prefix.lean` (R46) |
 | `statPath`, `exactNames`, `caselessDir`, `runStep`, `runServe`, `listDir` | OK-IO | answer `stat` questions; exact names on case-insensitive file systems (Requirements, outside item 2) |
 | `serveConn` | EXTRACT | `Config.atLocal` of the local address (`getSockName`, R24) and `clientOf` of the peer (`getPeerName`, R42d); reading the socket addresses is trusted |

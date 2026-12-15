@@ -84,4 +84,39 @@ def R73_tls_wire : Prop :=
       (tlsLinkOf t sd lim).close = (do LeanTLS.closeOp.interp t.effects; sd) ∧
       (∀ ms, (tlsLinkOf t sd lim).recv ms = t.read ms))
 
+/--SECONDARY SPEC
+**R76. A certificate is only chosen from a server listening on the connection's address and
+port.** nginx takes the servers whose `listen` matches the local address and port a connection was
+accepted on, and only among them looks at the SNI name or the default server. For every
+configuration, local address `la` (what `getsockname` reports for the connection; `unknown` if it
+could not be read), port and SNI name, the TLS identity of a handshake (`pickIdentityAt`, which the
+shell runs over the whole configuration with each server's certificate by its index) is the
+identity of a configured server with a `listen` on that port that names `la` (IPv4-mapped IPv6 read
+as IPv4), or names every address while no server names `la` on that port. So the certificate of a
+`listen 127.0.0.1:443 ssl` server is never sent on a connection to another address, whatever SNI
+name the client sends. Among those servers, the server `certServer` picks (the SNI name's, or the
+default without SNI) gives its own certificate when it has one. When every `listen` on the port is
+for every address, the choice is `pickIdentityBy`'s over the whole configuration. Trusted (not
+proved): that the shell passes the accepted socket's local address and port.
+Source: nginx "How nginx processes a request", `listen`, `ssl_certificate`, `server_name`;
+CWE-668.
+-/
+def R76_cert_local_address : Prop :=
+    (∀ {α : Type} (ident : Nat → Option α) (servers : List Server) (la : ClientAddr)
+      (port : Nat) (sni : Option Bytes) (i : α),
+      pickIdentityAt ident servers la port sni = some i →
+      ∃ s0 ∈ servers, ident s0.idx = some i ∧ ∃ l ∈ s0.listens, l.port = port ∧
+        ((la.unmapped ≠ .unknown ∧ listenAddr l = some la.unmapped) ∨
+         (listenAddr l = none ∧ ∀ s' ∈ servers, ∀ l' ∈ s'.listens, l'.port = port →
+            la.unmapped = .unknown ∨ listenAddr l' ≠ some la.unmapped))) ∧
+    (∀ {α : Type} (ident : Nat → Option α) (servers : List Server) (la : ClientAddr)
+      (port : Nat) (sni : Option Bytes) (sv : Server) (i : α),
+      certServer (localServers servers la port) port sni = some sv → ident sv.idx = some i →
+      pickIdentityAt ident servers la port sni = some i) ∧
+    (∀ {α : Type} (ident : Nat → Option α) (servers : List Server) (la : ClientAddr)
+      (port : Nat) (sni : Option Bytes),
+      (∀ s ∈ servers, ∀ l ∈ s.listens, l.port = port → listenAddr l = none) →
+      pickIdentityAt ident servers la port sni =
+        pickIdentityBy (fun sv => ident sv.idx) servers port sni)
+
 end LeanNginxSpec
