@@ -20,14 +20,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # elan + the toolchain pinned in lean-toolchain, with the .lake cache.
-      - name: Build the library and the lnginx binary
+      # elan + the toolchain pinned in lean-toolchain, with the .lake cache (no build yet).
+      - name: Install Lean
         uses: leanprover/lean-action@v1
         with:
           auto-config: false
-          build: true
-          build-args: "lnginx"
+          build: false
           use-github-cache: true
+
+      # Fetch the dependencies, apply the local Lean 4.36 port of lean-zip
+      # (scripts/patch-deps.sh, idempotent). Mathlib is fetched but never built (see lakefile.lean).
+      - name: Fetch and patch dependencies
+        run: |
+          lake env true
+          bash scripts/patch-deps.sh
+
+      - name: Build the library and the lnginx binary
+        run: lake build lnginx
 
       # Axiom audit: ./audit.sh regenerates LeanNginx/Audit.lean and the build fails
       # if any spec depends on an axiom outside propext/Classical.choice/Quot.sound.
