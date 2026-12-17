@@ -29,13 +29,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build the lnginx binary
+      # elan + the toolchain pinned in lean-toolchain, with the .lake cache (no build yet).
+      - name: Install Lean
         uses: leanprover/lean-action@v1
         with:
           auto-config: false
-          build: true
-          build-args: "lnginx"
+          build: false
           use-github-cache: true
+
+      # Fetch the dependencies and apply the local Lean 4.36 port of lean-zip, as ci.yml does
+      # (scripts/patch-deps.sh, idempotent): the server imports lean-zip's Zip/Native/Deflate.lean,
+      # which does not build on Lean 4.36 without the patch.
+      - name: Fetch and patch dependencies
+        shell: bash
+        run: |
+          lake env true
+          bash scripts/patch-deps.sh
+
+      - name: Build the lnginx binary
+        shell: bash
+        run: lake build lnginx
 
       - name: Package
         shell: bash
