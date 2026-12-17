@@ -23,7 +23,8 @@ uses `curl`, `openssl` and `nc`, which are present on most systems.
 ## Building
 
 ```sh
-lake build          # the LeanNginx library and its proofs (a few seconds)
+lake env true && bash scripts/patch-deps.sh   # after cloning and after every `lake update`: fetch the dependencies, patch lean-zip
+lake build          # every library, spec and proof (the first time takes a while: see the README)
 lake build lnginx   # the server binary at .lake/build/bin/lnginx
 ```
 

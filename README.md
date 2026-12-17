@@ -17,13 +17,24 @@ or HTTPS. The decisions about a request (is it well formed, where does it end, w
 # needs elan (https://github.com/leanprover/elan); Lean 4.36.0 is pinned and installed on first build
 git clone https://github.com/Beneficial-AI-Foundation/leannginx && cd leannginx
 lake update --keep-toolchain && scripts/patch-deps.sh   # fetch dependencies; patch lean-zip for 4.36
-lake build                 # checks every proof and spec, no binary (first time ≈5 min: lean-zip's proofs)
+lake build                 # checks every proof and spec, no binary (first time: 11-22 min, see below)
 lake build lnginx          # builds the server: .lake/build/bin/lnginx
 .lake/build/bin/lnginx     # serves ./html on http://127.0.0.1:8080/ using ./conf/nginx.conf
 ```
 
 Then open <http://127.0.0.1:8080/>. Stop it with Ctrl-C. Requests are logged to
 `logs/access.log` in nginx's `combined` format.
+
+The first `lake build` took 11 minutes on an Intel i9-12900KF (24 threads, Linux x86_64) and 22
+minutes when limited to 4 of its threads (2 cores) while other work ran on the rest. At 4 threads
+the Lean processes together held at most about 9 GB of memory, the largest one 5 GB (memory was
+measured only at 4 threads). Most of the time goes to the SHA-256-crypt test vector (`Rounds0.lean`
+to `Rounds3.lean` in `SRC/LEAN/PROOFS/LeanNginx/Proofs/CryptVector/`, about 11 minutes each, and
+`Hash.lean`) and lean-zip's proofs, so more cores do not bring it much below 11 minutes; later
+builds redo only what changed. To get the server without checking leannginx's own proofs, skip
+`lake build`: `lake build lnginx` took 6 minutes with 4 threads (mostly lean-zip's compressor).
+`lake update` also fetches Mathlib's prebuilt files (about 7 GB on disk) through Mathlib's own
+update hook; leannginx does not use them (LeanTLS needs Mathlib only for its own proofs).
 
 ### HTTPS
 
@@ -45,6 +56,11 @@ lnginx -p /path/to/prefix          # prefix: relative root/alias/access_log path
 lnginx -c /path/to/site.conf       # use another configuration file
 lnginx -V                          # version and what is verified
 ```
+
+lnginx reads its configuration (with its `include` files, certificates and any
+`auth_basic_user_file`) when it starts; there is no `lnginx -s reload`. To apply a change, check it
+with `lnginx -t`, then stop every lnginx process (for example `pkill -x lnginx`), check with
+`pgrep -x lnginx` that none is left, and start lnginx again.
 
 A configuration:
 
