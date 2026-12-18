@@ -14,11 +14,18 @@
 # none of their modules is imported, so none is built.
 #
 # lean-zip patch: lean-zip's pinned commit declares Lean 4.35 and three of its proofs fail on 4.36.
-# patches/lean-zip-2f7a63f-lean-v4.36.patch (in this repository; proof scripts only, no definition
+# SRC/LEAN/patches/lean-zip-2f7a63f-lean-v4.36.patch (in this repository, where VeriLib's checker
+# also finds it; proof scripts only, no definition
 # or statement changes) is applied by SRC/packaging/stage-deps.sh to the freshly unpacked lean-zip
 # archive: the patch's own sha256 is checked first (below and in the script), then
 # `patch -p1 -N -F0` applies it with no fuzz, and the build stops if it does not apply exactly. The
 # input (archive + patch) is fixed by the two hashes, so the patched tree is the same on every run.
+#
+# SRC/LEAN/patches/leantls-a103db5-ct-digit-base.patch is for VeriLib's checker only (it applies
+# SRC/LEAN/patches/<package>-<commit>*.patch to the fetched package): the checker refuses LeanTLS's
+# `scoped notation "B" => (4294967296 : Nat)` in LeanTLS/CT/Machine.lean, so the patch writes the
+# numeral out where `B` was used. A notation is only syntax, so every term, definition and theorem is
+# the same; the release build compiles LeanTLS unpatched.
 
 [app]
 slug = "leannginx"
@@ -33,8 +40,10 @@ steps = [
   "sh SRC/packaging/linux/build-release.sh /opt/lean /deps /out/LeanNginx-linux-x86_64.tar.gz",
 ]
 
-# The Lean code the certificate is about (the Lake project is the repository root).
+# The Lean code the certificate is about. VeriLib certifies the Lake project in SRC/LEAN (next to
+# SPEC/Challenge.lean); releases and CI build the root project, which has the same libraries.
 [lean]
+src_dir = "SRC/LEAN"
 src_dirs = ["SRC/LEAN/CODE", "SRC/LEAN/SPECS", "SRC/LEAN/PROOFS"]
 modules = ["LeanNginx", "LeanNginxSpec", "LeanNginxProofs"]
 exe = "lnginx"
@@ -42,7 +51,7 @@ exe_root = "Main"
 
 [patch.lean-zip]
 source = "lean-zip"
-file = "patches/lean-zip-2f7a63f-lean-v4.36.patch"
+file = "SRC/LEAN/patches/lean-zip-2f7a63f-lean-v4.36.patch"
 sha256 = "364e68c18916c77e19c43a38d8eb53217d84a3b1f3368bfd4ae8cf7f38ad4b3c"
 apply = "patch -p1 -N -F0 (SRC/packaging/stage-deps.sh)"
 

@@ -3,7 +3,7 @@
 ## Workflow
 - Lean 4.36.0 (LeanTLS's), no Mathlib in leannginx (LeanTLS's proof-only lib LeanTLSMath needs it:
   fetched, never built). lean-zip's pinned commit declares 4.35; `scripts/patch-deps.sh` applies
-  `patches/lean-zip-2f7a63f-lean-v4.36.patch` (three proofs) to `.lake/packages/lean-zip`.
+  `SRC/LEAN/patches/lean-zip-2f7a63f-lean-v4.36.patch` (three proofs) to `.lake/packages/lean-zip`.
   `lake build` builds the three default targets, `LeanNginx` (CODE), `LeanNginxSpec` (SPECS) and
   `LeanNginxProofs` (PROOFS), so it checks every proof and spec; `lake build LeanNginx` builds the
   server code only; `lake build lnginx` builds the server binary.
@@ -30,7 +30,7 @@
   (CODE and the top PROOFS modules one by one, so no module belongs to two libraries): a new CODE
   module or a new top-level `LeanNginx/Spec*.lean` must be added there. CODE imports nothing from
   SPECS or PROOFS; SPECS imports only CODE (and LeanTLS, lean-zip).
-- `conf/`, `html/`, `scripts/`, `patches/` and `audit.sh` stay at the root: the server serves
+- `conf/`, `html/`, `scripts/` and `audit.sh` stay at the root: the server serves
   `conf/` and `html/` from its `-p` prefix, and the smoke test, the diff harness and hackme's
   configuration use those paths. `SRC/NATIVE/reuseport.c` is the C shim, `SRC/DOC` the docs.
 - Pure, specified: `Bytes`, `Uri`, `Http`, `Regex`, `Config`, `Route`, `Response`, `Auth`,

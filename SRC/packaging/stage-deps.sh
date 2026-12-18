@@ -4,7 +4,7 @@
 # .lake/package-overrides.json, so `lake build` needs no network.
 #   sh SRC/packaging/stage-deps.sh DEPS_DIR WORK_DIR
 # DEPS_DIR holds the archives as <source>/<file> (VeriLib's /deps layout) or <file>; the list is
-# SRC/packaging/sources.txt. The lean-zip patch (patches/lean-zip-2f7a63f-lean-v4.36.patch, the
+# SRC/packaging/sources.txt. The lean-zip patch (SRC/LEAN/patches/lean-zip-2f7a63f-lean-v4.36.patch, the
 # same one scripts/patch-deps.sh applies in a developer checkout) is checked against its sha256
 # here and applied with `patch -p1 -N -F0` (no fuzz) to the freshly unpacked lean-zip tree, which is the
 # pinned commit's archive, so the result is the same on every run; the build stops if the patch
@@ -13,7 +13,7 @@ set -eu
 [ $# -eq 2 ] || { echo "usage: $0 DEPS_DIR WORK_DIR" >&2; exit 2; }
 deps=$1 work=$2
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
-PATCH="$root/patches/lean-zip-2f7a63f-lean-v4.36.patch"
+PATCH="$root/SRC/LEAN/patches/lean-zip-2f7a63f-lean-v4.36.patch"
 PATCH_SHA256=364e68c18916c77e19c43a38d8eb53217d84a3b1f3368bfd4ae8cf7f38ad4b3c
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 fail() { echo "stage-deps: $*" >&2; exit 1; }

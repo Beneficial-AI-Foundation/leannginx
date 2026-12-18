@@ -1,0 +1,464 @@
+diff --git a/LeanTLS/CT/Digits.lean b/LeanTLS/CT/Digits.lean
+index b160e7d..9a81782 100644
+--- a/LeanTLS/CT/Digits.lean
++++ b/LeanTLS/CT/Digits.lean
+@@ -134,44 +134,44 @@ end Code
+ /-- The value of a little-endian digit list. -/
+ def val : List UInt32 → Nat
+   | [] => 0
+-  | x :: xs => x.toNat + B * val xs
++  | x :: xs => x.toNat + (4294967296 : Nat) * val xs
+ 
+ @[simp] theorem val_nil : val [] = 0 := rfl
+-@[simp] theorem val_cons (x : UInt32) (xs : List UInt32) : val (x :: xs) = x.toNat + B * val xs := rfl
++@[simp] theorem val_cons (x : UInt32) (xs : List UInt32) : val (x :: xs) = x.toNat + (4294967296 : Nat) * val xs := rfl
+ 
+-theorem val_lt : ∀ l : List UInt32, val l < B ^ l.length
++theorem val_lt : ∀ l : List UInt32, val l < (4294967296 : Nat) ^ l.length
+   | [] => by simp
+   | x :: xs => by
+     have hx := u32_lt x
+     have ih := val_lt xs
+-    have h2 : B * val xs + B ≤ B * B ^ xs.length := by
++    have h2 : (4294967296 : Nat) * val xs + (4294967296 : Nat) ≤ (4294967296 : Nat) * (4294967296 : Nat) ^ xs.length := by
+       rw [← Nat.mul_succ]; exact Nat.mul_le_mul_left _ ih
+     simp only [val_cons, List.length_cons, Nat.pow_succ]
+-    rw [Nat.mul_comm (B ^ xs.length)]
++    rw [Nat.mul_comm ((4294967296 : Nat) ^ xs.length)]
+     omega
+ 
+-theorem val_headD_tail (l : List UInt32) : val l = (l.headD 0).toNat + B * val l.tail := by
++theorem val_headD_tail (l : List UInt32) : val l = (l.headD 0).toNat + (4294967296 : Nat) * val l.tail := by
+   cases l <;> simp
+ 
+-theorem val_append : ∀ l₁ l₂ : List UInt32, val (l₁ ++ l₂) = val l₁ + B ^ l₁.length * val l₂
++theorem val_append : ∀ l₁ l₂ : List UInt32, val (l₁ ++ l₂) = val l₁ + (4294967296 : Nat) ^ l₁.length * val l₂
+   | [], l₂ => by simp
+   | x :: xs, l₂ => by
+     simp only [List.cons_append, val_cons, val_append xs l₂, List.length_cons, Nat.pow_succ]
+-    rw [Nat.mul_add, ← Nat.mul_assoc, Nat.mul_comm B (B ^ xs.length)]
++    rw [Nat.mul_add, ← Nat.mul_assoc, Nat.mul_comm (4294967296 : Nat) ((4294967296 : Nat) ^ xs.length)]
+     omega
+ 
+-theorem mod_digit (x y M : Nat) (hx : x < B) : (x + B * y) % (B * M) = x + B * (y % M) := by
++theorem mod_digit (x y M : Nat) (hx : x < (4294967296 : Nat)) : (x + (4294967296 : Nat) * y) % ((4294967296 : Nat) * M) = x + (4294967296 : Nat) * (y % M) := by
+   rw [Nat.mod_mul, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hx,
+     Nat.add_mul_div_left _ _ (by decide), Nat.div_eq_of_lt hx, Nat.zero_add]
+ 
+-theorem val_take : ∀ (l : List UInt32) (k : Nat), val (l.take k) = val l % B ^ k
++theorem val_take : ∀ (l : List UInt32) (k : Nat), val (l.take k) = val l % (4294967296 : Nat) ^ k
+   | [], k => by simp
+   | x :: xs, 0 => by simp [Nat.mod_one]
+   | x :: xs, k + 1 => by
+     simp only [List.take_succ_cons, val_cons, val_take xs k, Nat.pow_succ]
+-    rw [Nat.mul_comm (B ^ k), mod_digit _ _ _ (u32_lt x)]
++    rw [Nat.mul_comm ((4294967296 : Nat) ^ k), mod_digit _ _ _ (u32_lt x)]
+ 
+-theorem val_take_of_lt (l : List UInt32) (k : Nat) (h : val l < B ^ k) : val (l.take k) = val l := by
++theorem val_take_of_lt (l : List UInt32) (k : Nat) (h : val l < (4294967296 : Nat) ^ k) : val (l.take k) = val l := by
+   rw [val_take, Nat.mod_eq_of_lt h]
+ 
+ @[simp] theorem val_replicate_zero : ∀ k, val (List.replicate k 0) = 0
+@@ -199,7 +199,7 @@ theorem val_inj : ∀ (a b : List UInt32), a.length = b.length → val a = val b
+     simp only [val_cons] at hv
+     have hx := u32_lt x; have hy := u32_lt y
+     have h1 : x.toNat = y.toNat := by
+-      have := congrArg (· % B) hv
++      have := congrArg (· % (4294967296 : Nat)) hv
+       simp only [Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hx, Nat.mod_eq_of_lt hy] at this
+       exact this
+     have h2 : val xs = val ys := by omega
+@@ -216,7 +216,7 @@ theorem macRow_len (d : UInt32) : ∀ (t b : List UInt32) (c : UInt32),
+   | x :: ts, b, c => by simp [macRow, macRow_len d ts]
+ 
+ theorem macRow_spec (d : UInt32) : ∀ (t b : List UInt32) (c : UInt32), b.length ≤ t.length →
+-    val (Run.run (macRow d t b c : m _)).1 + B ^ t.length * (Run.run (macRow d t b c : m _)).2.toNat =
++    val (Run.run (macRow d t b c : m _)).1 + (4294967296 : Nat) ^ t.length * (Run.run (macRow d t b c : m _)).2.toNat =
+       val t + d.toNat * val b + c.toNat
+   | [], b, c, hb => by
+     cases b with
+@@ -239,7 +239,7 @@ theorem addRow_len : ∀ (a b : List UInt32) (c : UInt32),
+   | x :: ts, b, c => by simp [addRow, addRow_len ts]
+ 
+ theorem addRow_spec : ∀ (a b : List UInt32) (c : UInt32), b.length ≤ a.length → c.toNat ≤ 1 →
+-    val (Run.run (addRow a b c : m _)).1 + B ^ a.length * (Run.run (addRow a b c : m _)).2.toNat =
++    val (Run.run (addRow a b c : m _)).1 + (4294967296 : Nat) ^ a.length * (Run.run (addRow a b c : m _)).2.toNat =
+       val a + val b + c.toNat ∧ (Run.run (addRow a b c : m _)).2.toNat ≤ 1
+   | [], b, c, hb, hc => by
+     cases b with
+@@ -266,7 +266,7 @@ theorem subRow_len : ∀ (a b : List UInt32) (c : UInt32),
+ 
+ theorem subRow_spec : ∀ (a b : List UInt32) (c : UInt32), b.length ≤ a.length → c.toNat ≤ 1 →
+     val (Run.run (subRow a b c : m _)).1 + val b + c.toNat =
+-      val a + B ^ a.length * (Run.run (subRow a b c : m _)).2.toNat ∧
++      val a + (4294967296 : Nat) ^ a.length * (Run.run (subRow a b c : m _)).2.toNat ∧
+       (Run.run (subRow a b c : m _)).2.toNat ≤ 1
+   | [], b, c, hb, hc => by
+     cases b with
+@@ -455,7 +455,7 @@ theorem modSub_spec (p a b : List UInt32) (ha : a.length = p.length) (hb : b.len
+ structure MontOk (pd : List UInt32) (m' : UInt32) : Prop where
+   odd : val pd % 2 = 1
+   pos : 1 < val pd
+-  inv : (val pd * m'.toNat + 1) % B = 0
++  inv : (val pd * m'.toNat + 1) % (4294967296 : Nat) = 0
+ 
+ theorem montRound_len (p b : List UInt32) (m' : UInt32) (t : List UInt32) (ai : UInt32)
+     (ht : t ≠ []) : (Run.run (montRound p b m' t ai : m _)).length = t.length := by
+@@ -468,28 +468,28 @@ theorem montRound_len (p b : List UInt32) (m' : UInt32) (t : List UInt32) (ai :
+ theorem montRound_spec (p b : List UInt32) (m' : UInt32) (hM : MontOk p m') (t : List UInt32)
+     (ai : UInt32) (ht : t.length = p.length + 2) (hb : b.length ≤ p.length) (hvb : val b < val p)
+     (hvt : val t < 2 * val p) :
+-    ∃ u, val (Run.run (montRound p b m' t ai : m _)) * B = val t + ai.toNat * val b + u * val p ∧
++    ∃ u, val (Run.run (montRound p b m' t ai : m _)) * (4294967296 : Nat) = val t + ai.toNat * val b + u * val p ∧
+       val (Run.run (montRound p b m' t ai : m _)) < 2 * val p := by
+   simp only [montRound, Run.run_bind, Run.run_pure, lit_u32, run_mac]
+   have hp := val_lt p
+   have hai := u32_lt ai
+-  have hBp : B ^ (p.length + 2) = B * B * B ^ p.length := by
++  have hBp : (4294967296 : Nat) ^ (p.length + 2) = (4294967296 : Nat) * (4294967296 : Nat) * (4294967296 : Nat) ^ p.length := by
+     rw [Nat.pow_add]; simp [Nat.mul_comm]
+   -- first row: no carry
+   have h1 := macRow_spec (m := m) ai t b 0 (by omega)
+   have l1 := macRow_len (m := m) ai t b 0
+-  have hab : ai.toNat * val b ≤ (B - 1) * val p :=
++  have hab : ai.toNat * val b ≤ ((4294967296 : Nat) - 1) * val p :=
+     Nat.mul_le_mul (by omega) (Nat.le_of_lt hvb)
+   generalize Run.run (macRow ai t b 0 : m _) = r1 at h1 l1
+   simp only [UInt32.toNat_zero, Nat.add_zero] at h1
+   rw [ht] at h1
+-  have h4 : 4294967297 * val p ≤ B * B * B ^ p.length :=
++  have h4 : 4294967297 * val p ≤ (4294967296 : Nat) * (4294967296 : Nat) * (4294967296 : Nat) ^ p.length :=
+     Nat.mul_le_mul (by decide) (Nat.le_of_lt hp)
+   have c1 : r1.2.toNat = 0 := by
+     rcases Nat.lt_or_ge r1.2.toNat 1 with h | h
+     · omega
+     · exfalso
+-      have := Nat.mul_le_mul_left (B ^ (p.length + 2)) h
++      have := Nat.mul_le_mul_left ((4294967296 : Nat) ^ (p.length + 2)) h
+       rw [hBp] at *
+       omega
+   rw [c1, Nat.mul_zero, Nat.add_zero] at h1
+@@ -505,45 +505,45 @@ theorem montRound_spec (p b : List UInt32) (m' : UInt32) (hM : MontOk p m') (t :
+   generalize Run.run (macRow u r1.1 p 0 : m _) = r2 at h2 l2
+   simp only [UInt32.toNat_zero, Nat.add_zero] at h2
+   rw [l1, ht] at h2
+-  have hup : u.toNat * val p ≤ (B - 1) * val p := Nat.mul_le_mul_right _ (by omega)
+-  have hsum : val r1.1 + u.toNat * val p < 2 * B * val p := by
+-    have : val r1.1 < 2 * val p + B * val p - val p := by
+-      have : (B - 1) * val p = B * val p - val p := Nat.sub_one_mul _ _
++  have hup : u.toNat * val p ≤ ((4294967296 : Nat) - 1) * val p := Nat.mul_le_mul_right _ (by omega)
++  have hsum : val r1.1 + u.toNat * val p < 2 * (4294967296 : Nat) * val p := by
++    have : val r1.1 < 2 * val p + (4294967296 : Nat) * val p - val p := by
++      have : ((4294967296 : Nat) - 1) * val p = (4294967296 : Nat) * val p - val p := Nat.sub_one_mul _ _
+       omega
+-    have : (B - 1) * val p = B * val p - val p := Nat.sub_one_mul _ _
+-    have : 2 * B * val p = 2 * (B * val p) := by rw [Nat.mul_assoc]
++    have : ((4294967296 : Nat) - 1) * val p = (4294967296 : Nat) * val p - val p := Nat.sub_one_mul _ _
++    have : 2 * (4294967296 : Nat) * val p = 2 * ((4294967296 : Nat) * val p) := by rw [Nat.mul_assoc]
+     omega
+-  have h5 : 2 * B * val p ≤ B * B * B ^ p.length := by
++  have h5 : 2 * (4294967296 : Nat) * val p ≤ (4294967296 : Nat) * (4294967296 : Nat) * (4294967296 : Nat) ^ p.length := by
+     exact Nat.mul_le_mul (by decide) (Nat.le_of_lt hp)
+   have c2 : r2.2.toNat = 0 := by
+     rcases Nat.lt_or_ge r2.2.toNat 1 with h | h
+     · omega
+     · exfalso
+-      have := Nat.mul_le_mul_left (B ^ (p.length + 2)) h
++      have := Nat.mul_le_mul_left ((4294967296 : Nat) ^ (p.length + 2)) h
+       rw [hBp] at *
+       omega
+   rw [c2, Nat.mul_zero, Nat.add_zero] at h2
+   -- the low digit of t1 + u·p is zero
+-  have hdiv : (val r1.1 + u.toNat * val p) % B = 0 := by
+-    have hj : val p * m'.toNat + 1 = B * ((val p * m'.toNat + 1) / B) :=
++  have hdiv : (val r1.1 + u.toNat * val p) % (4294967296 : Nat) = 0 := by
++    have hj : val p * m'.toNat + 1 = (4294967296 : Nat) * ((val p * m'.toNat + 1) / (4294967296 : Nat)) :=
+       (Nat.mul_div_cancel' (Nat.dvd_of_mod_eq_zero hM.inv)).symm
+     have hR := val_headD_tail r1.1
+     generalize (macW (r1.1.headD 0) m' 0 0).2.toNat = k at hum
+-    generalize (val p * m'.toNat + 1) / B = J at hj
+-    have key : val r1.1 + u.toNat * val p + B * (k * val p) =
+-        B * ((r1.1.headD 0).toNat * J + val r1.1.tail) := by grind
+-    rw [← Nat.add_mul_mod_self_left (val r1.1 + u.toNat * val p) B (k * val p), key,
++    generalize (val p * m'.toNat + 1) / (4294967296 : Nat) = J at hj
++    have key : val r1.1 + u.toNat * val p + (4294967296 : Nat) * (k * val p) =
++        (4294967296 : Nat) * ((r1.1.headD 0).toNat * J + val r1.1.tail) := by grind
++    rw [← Nat.add_mul_mod_self_left (val r1.1 + u.toNat * val p) (4294967296 : Nat) (k * val p), key,
+       Nat.mul_mod_right]
+   have hhead : r2.1.headD 0 = 0 := by
+-    have : val r2.1 % B = 0 := by rw [h2]; exact hdiv
++    have : val r2.1 % (4294967296 : Nat) = 0 := by rw [h2]; exact hdiv
+     rw [val_headD_tail, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt (u32_lt _)] at this
+     exact UInt32.toNat_inj.mp (by simpa using this)
+-  have hval : val (r2.1.tail ++ [0]) * B = val r2.1 := by
++  have hval : val (r2.1.tail ++ [0]) * (4294967296 : Nat) = val r2.1 := by
+     rw [val_append]; simp only [val_cons, val_nil, UInt32.toNat_zero, Nat.mul_zero, Nat.add_zero]
+     rw [val_headD_tail r2.1, hhead]; simp [Nat.mul_comm]
+   refine ⟨u.toNat, by rw [hval, h2, h1], ?_⟩
+   -- bound: (t + aᵢ b + u p) / B < 2p
+-  have : val (r2.1.tail ++ [0]) * B < 2 * val p * B := by
++  have : val (r2.1.tail ++ [0]) * (4294967296 : Nat) < 2 * val p * (4294967296 : Nat) := by
+     rw [hval, h2, Nat.mul_comm (2 * val p), ← Nat.mul_assoc]; omega
+   exact Nat.lt_of_mul_lt_mul_right this
+ 
+@@ -552,7 +552,7 @@ theorem montLoop_spec (p b : List UInt32) (m' : UInt32) (hM : MontOk p m')
+     t.length = p.length + 2 → val t < 2 * val p →
+     (Run.run (montLoop p b m' t a : m _)).length = p.length + 2 ∧
+     val (Run.run (montLoop p b m' t a : m _)) < 2 * val p ∧
+-    ∃ U, val (Run.run (montLoop p b m' t a : m _)) * B ^ a.length = val t + val a * val b + U * val p
++    ∃ U, val (Run.run (montLoop p b m' t a : m _)) * (4294967296 : Nat) ^ a.length = val t + val a * val b + U * val p
+   | [], t, ht, hvt => ⟨by simp [montLoop, ht], by simp [montLoop, hvt], 0, by simp [montLoop]⟩
+   | x :: xs, t, ht, hvt => by
+     simp only [montLoop, Run.run_bind]
+@@ -560,7 +560,7 @@ theorem montLoop_spec (p b : List UInt32) (m' : UInt32) (hM : MontOk p m')
+     have hl := montRound_len (m := m) p b m' t x (by intro h; simp [h] at ht)
+     rw [ht] at hl
+     obtain ⟨l2, v2, U, hU⟩ := montLoop_spec p b m' hM hb hvb xs _ hl hlt
+-    refine ⟨l2, v2, u + B * U, ?_⟩
++    refine ⟨l2, v2, u + (4294967296 : Nat) * U, ?_⟩
+     simp only [List.length_cons, Nat.pow_succ, val_cons]
+     generalize Run.run (montLoop p b m' (Run.run (montRound p b m' t x : m _)) xs : m _) = r at hU ⊢
+     generalize Run.run (montRound p b m' t x : m _) = t' at hU hu
+@@ -572,17 +572,17 @@ theorem montMul_spec (p : List UInt32) (m' : UInt32) (hM : MontOk p m') (a b : L
+     (ha : a.length = p.length) (hb : b.length = p.length) (hva : val a < val p) (hvb : val b < val p) :
+     (Run.run (montMul p m' a b : m _)).length = p.length ∧
+     val (Run.run (montMul p m' a b : m _)) < val p ∧
+-    val (Run.run (montMul p m' a b : m _)) * B ^ p.length % val p = val a * val b % val p := by
++    val (Run.run (montMul p m' a b : m _)) * (4294967296 : Nat) ^ p.length % val p = val a * val b % val p := by
+   simp only [montMul, Run.run_bind, Run.run_pure, lit_u32]
+   obtain ⟨hl, hv, U, hU⟩ := montLoop_spec (m := m) p b m' hM (by omega) hvb a
+     (List.replicate (p.length + 2) 0) (by simp) (by simp; have := hM.pos; omega)
+   generalize Run.run (montLoop p b m' (List.replicate (p.length + 2) 0) a : m _) = t at hl hv hU
+   simp only [val_replicate_zero, Nat.zero_add, ha] at hU
+   have hp := val_lt p
+-  have hpp : 2 * val p ≤ B ^ (p.length + 1) := by
++  have hpp : 2 * val p ≤ (4294967296 : Nat) ^ (p.length + 1) := by
+     rw [Nat.pow_succ]
+     have := Nat.mul_le_mul_left 2 (Nat.le_of_lt hp)
+-    have : 2 * B ^ p.length ≤ B ^ p.length * B := by
++    have : 2 * (4294967296 : Nat) ^ p.length ≤ (4294967296 : Nat) ^ p.length * (4294967296 : Nat) := by
+       rw [Nat.mul_comm]; exact Nat.mul_le_mul_left _ (by omega)
+     omega
+   have htk : val (t.take (p.length + 1)) = val t := val_take_of_lt _ _ (by omega)
+diff --git a/LeanTLS/CT/Field.lean b/LeanTLS/CT/Field.lean
+index 391568c..f62f00d 100644
+--- a/LeanTLS/CT/Field.lean
++++ b/LeanTLS/CT/Field.lean
+@@ -26,24 +26,24 @@ open Leak
+ /-- The `n` low digits of `x` (public values only: `Nat` arithmetic). -/
+ def digitsOf : Nat → Nat → List UInt32
+   | 0, _ => []
+-  | n + 1, x => (x % B).toUInt32 :: digitsOf n (x / B)
++  | n + 1, x => (x % (4294967296 : Nat)).toUInt32 :: digitsOf n (x / (4294967296 : Nat))
+ 
+ theorem digitsOf_len : ∀ n x, (digitsOf n x).length = n
+   | 0, _ => rfl
+   | n + 1, x => by simp [digitsOf, digitsOf_len n]
+ 
+-theorem val_digitsOf : ∀ n x, val (digitsOf n x) = x % B ^ n
++theorem val_digitsOf : ∀ n x, val (digitsOf n x) = x % (4294967296 : Nat) ^ n
+   | 0, x => by simp [digitsOf, Nat.mod_one]
+   | n + 1, x => by
+     simp only [digitsOf, val_cons, val_digitsOf n]
+-    have : ((x % B).toUInt32).toNat = x % B := by
++    have : ((x % (4294967296 : Nat)).toUInt32).toNat = x % (4294967296 : Nat) := by
+       rw [Nat.toUInt32_eq, UInt32.toNat_ofNat_of_lt' (Nat.mod_lt _ (by decide))]
+-    rw [this, Nat.pow_succ, Nat.mul_comm (B ^ n), Nat.mod_mul]
++    rw [this, Nat.pow_succ, Nat.mul_comm ((4294967296 : Nat) ^ n), Nat.mod_mul]
+ 
+ /-- `−p⁻¹ mod 2³²` by Newton's iteration (public `p`; checked by `Field.Ok`). -/
+ def negInv32 (p : Nat) : Nat :=
+-  let step := fun (x : Nat) => x * (2 + B - p * x % B) % B
+-  (B - step (step (step (step (step 1))))) % B
++  let step := fun (x : Nat) => x * (2 + (4294967296 : Nat) - p * x % (4294967296 : Nat)) % (4294967296 : Nat)
++  ((4294967296 : Nat) - step (step (step (step (step 1))))) % (4294967296 : Nat)
+ 
+ /-- An odd modulus with its digit count and Montgomery constant. -/
+ structure Field where
+@@ -57,18 +57,18 @@ namespace Field
+ /-- The field of an odd modulus: as many digits as `p` needs. -/
+ def ofModulus (p : Nat) : Field := ⟨p, Nat.log2 p / 32 + 1, (negInv32 p).toUInt32⟩
+ 
+-def R (F : Field) : Nat := B ^ F.n
++def R (F : Field) : Nat := (4294967296 : Nat) ^ F.n
+ def rinv (F : Field) : Nat := ((F.p + 1) / 2) ^ (32 * F.n) % F.p
+ 
+ structure Ok (F : Field) : Prop where
+   odd : F.p % 2 = 1
+   big : 2 < F.p
+-  fits : F.p < B ^ F.n
+-  inv : (F.p * F.m'.toNat + 1) % B = 0
++  fits : F.p < (4294967296 : Nat) ^ F.n
++  inv : (F.p * F.m'.toNat + 1) % (4294967296 : Nat) = 0
+ 
+ /-- The checks of `Ok`, as a `Bool` (run on public moduli). -/
+ def okB (F : Field) : Bool :=
+-  F.p % 2 == 1 && 2 < F.p && F.p < B ^ F.n && (F.p * F.m'.toNat + 1) % B == 0
++  F.p % 2 == 1 && 2 < F.p && F.p < (4294967296 : Nat) ^ F.n && (F.p * F.m'.toNat + 1) % (4294967296 : Nat) == 0
+ 
+ theorem okB_ok (F : Field) (h : F.okB = true) : F.Ok := by
+   simp only [okB, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+@@ -200,7 +200,7 @@ theorem R_rinv : F.R * F.rinv % F.p = 1 := by
+     rw [show 2 * ((F.p + 1) / 2) = 1 + F.p by omega, Nat.add_mod_right,
+       Nat.mod_eq_of_lt (by omega)]
+   unfold R rinv
+-  rw [Nat.mul_mod_mod, show B = 2 ^ 32 from rfl, ← Nat.pow_mul, ← Nat.mul_pow, Nat.pow_mod, h2,
++  rw [Nat.mul_mod_mod, show (4294967296 : Nat) = 2 ^ 32 from rfl, ← Nat.pow_mul, ← Nat.mul_pow, Nat.pow_mod, h2,
+     Nat.one_pow, Nat.mod_eq_of_lt (by omega)]
+ 
+ theorem val_pd : val F.pd = F.p := by
+@@ -302,7 +302,7 @@ theorem fsub_spec (A C : List UInt32) (hA : F.WF A) (hC : F.WF C) :
+ 
+ theorem fconst_spec (x : Nat) : F.WF (fconst F x : List UInt32) ∧ F.φ (fconst F x : List UInt32) = x % F.p := by
+   haveI := Field.neZero F hF
+-  have hlt : x * F.R % F.p < B ^ F.n := Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_neZero _)) hF.fits
++  have hlt : x * F.R % F.p < (4294967296 : Nat) ^ F.n := Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_neZero _)) hF.fits
+   have hv : val (fconst F x : List UInt32) = x * F.R % F.p := by
+     simp only [fconst, litRow_u32, Field.mont, val_digitsOf, Nat.mod_eq_of_lt hlt]
+   refine ⟨⟨by simp [fconst, Field.mont, digitsOf_len], by rw [hv]; exact Nat.mod_lt _ (Nat.pos_of_neZero _)⟩, ?_⟩
+@@ -315,7 +315,7 @@ theorem ofPlain_spec (A : List UInt32) (hA : F.WF A) :
+     F.WF (Run.run (ofPlain F A : m _)) ∧ F.φ (Run.run (ofPlain F A : m _)) = val A := by
+   haveI := Field.neZero F hF
+   have hr2 : F.WF F.r2 := by
+-    have hlt : F.R * F.R % F.p < B ^ F.n := Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_neZero _)) hF.fits
++    have hlt : F.R * F.R % F.p < (4294967296 : Nat) ^ F.n := Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_neZero _)) hF.fits
+     refine ⟨digitsOf_len _ _, ?_⟩
+     rw [Field.r2, val_digitsOf, Nat.mod_eq_of_lt hlt]; exact Nat.mod_lt _ (Nat.pos_of_neZero _)
+   have h := fmul_spec (m := m) F hF A F.r2 hA hr2
+@@ -324,7 +324,7 @@ theorem ofPlain_spec (A : List UInt32) (hA : F.WF A) :
+   rw [h.2]
+   apply (fofNat_inj (Nat.mod_lt _ (Nat.pos_of_neZero _)) hA.2).mp
+   have hv : val F.r2 = F.R * F.R % F.p := by
+-    have hlt : F.R * F.R % F.p < B ^ F.n := Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_neZero _)) hF.fits
++    have hlt : F.R * F.R % F.p < (4294967296 : Nat) ^ F.n := Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_neZero _)) hF.fits
+     rw [Field.r2, val_digitsOf, Nat.mod_eq_of_lt hlt]
+   rw [fofNat_mul, Field.φ_fin F hF, Field.φ_fin F hF, hv, fofNat_mod, fofNat_mul']
+   have := Field.Rr_fin F hF
+diff --git a/LeanTLS/CT/Machine.lean b/LeanTLS/CT/Machine.lean
+index 0e75bd8..c88ad8b 100644
+--- a/LeanTLS/CT/Machine.lean
++++ b/LeanTLS/CT/Machine.lean
+@@ -31,8 +31,8 @@ what the Lean and C compilers do.
+ namespace LeanTLS.CT
+ open Leak
+ 
+-/-- The digit base `2³²` (a numeral, so that `omega` reads it). -/
+-scoped notation "B" => (4294967296 : Nat)
++/- The digit base `2³²` (a numeral, so that `omega` reads it) was the scoped notation `B`; it is
++   written out as `(4294967296 : Nat)` below, which is what the notation expanded to. -/
+ 
+ /-- Public constants of the word type. -/
+ class Word (W : Type) where
+@@ -194,10 +194,10 @@ end RunOps
+ 
+ /-! ## What the instructions compute (as natural numbers) -/
+ 
+-theorem u32_lt (x : UInt32) : x.toNat < B := x.toNat_lt
++theorem u32_lt (x : UInt32) : x.toNat < (4294967296 : Nat) := x.toNat_lt
+ 
+-private theorem split64 (s : UInt64) (h : s.toNat < B * B) :
+-    s.toUInt32.toNat = s.toNat % B ∧ (s >>> 32).toUInt32.toNat = s.toNat / B := by
++private theorem split64 (s : UInt64) (h : s.toNat < (4294967296 : Nat) * (4294967296 : Nat)) :
++    s.toUInt32.toNat = s.toNat % (4294967296 : Nat) ∧ (s >>> 32).toUInt32.toNat = s.toNat / (4294967296 : Nat) := by
+   refine ⟨UInt64.toNat_toUInt32 s, ?_⟩
+   rw [UInt64.toNat_toUInt32, UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
+   have : s.toNat / 2 ^ (32 % 64) < 2 ^ 32 := by
+@@ -205,7 +205,7 @@ private theorem split64 (s : UInt64) (h : s.toNat < B * B) :
+   exact Nat.mod_eq_of_lt this
+ 
+ theorem macW_spec (a b c d : UInt32) :
+-    (macW a b c d).1.toNat + B * (macW a b c d).2.toNat = a.toNat * b.toNat + c.toNat + d.toNat := by
++    (macW a b c d).1.toNat + (4294967296 : Nat) * (macW a b c d).2.toNat = a.toNat * b.toNat + c.toNat + d.toNat := by
+   have ha := u32_lt a; have hb := u32_lt b; have hc := u32_lt c; have hd := u32_lt d
+   have hab : a.toNat * b.toNat ≤ 4294967295 * 4294967295 := Nat.mul_le_mul (by omega) (by omega)
+   have hs : (a.toUInt64 * b.toUInt64 + c.toUInt64 + d.toUInt64).toNat =
+@@ -218,7 +218,7 @@ theorem macW_spec (a b c d : UInt32) :
+   exact Nat.mod_add_div _ _
+ 
+ theorem adcW_spec (a b c : UInt32) :
+-    (adcW a b c).1.toNat + B * (adcW a b c).2.toNat = a.toNat + b.toNat + c.toNat := by
++    (adcW a b c).1.toNat + (4294967296 : Nat) * (adcW a b c).2.toNat = a.toNat + b.toNat + c.toNat := by
+   have ha := u32_lt a; have hb := u32_lt b; have hc := u32_lt c
+   have hs : (a.toUInt64 + b.toUInt64 + c.toUInt64).toNat = a.toNat + b.toNat + c.toNat := by
+     simp only [UInt64.toNat_add, UInt32.toNat_toUInt64]
+@@ -230,38 +230,38 @@ theorem adcW_spec (a b c : UInt32) :
+ theorem adcW_carry (a b c : UInt32) (hc : c.toNat ≤ 1) : (adcW a b c).2.toNat ≤ 1 := by
+   have := adcW_spec a b c
+   have ha := u32_lt a; have hb := u32_lt b
+-  have : B * (adcW a b c).2.toNat < B * 2 := by omega
++  have : (4294967296 : Nat) * (adcW a b c).2.toNat < (4294967296 : Nat) * 2 := by omega
+   exact Nat.le_of_lt_succ (Nat.lt_of_mul_lt_mul_left this)
+ 
+ theorem sbbW_spec (a b c : UInt32) (hc : c.toNat ≤ 1) :
+-    (sbbW a b c).1.toNat + b.toNat + c.toNat = a.toNat + B * (sbbW a b c).2.toNat ∧
++    (sbbW a b c).1.toNat + b.toNat + c.toNat = a.toNat + (4294967296 : Nat) * (sbbW a b c).2.toNat ∧
+       (sbbW a b c).2.toNat ≤ 1 := by
+   have ha := u32_lt a; have hb := u32_lt b
+-  have hx : (a.toUInt64 + 0x100000000).toNat = a.toNat + B := by
++  have hx : (a.toUInt64 + 0x100000000).toNat = a.toNat + (4294967296 : Nat) := by
+     simp only [UInt64.toNat_add, UInt32.toNat_toUInt64]
+     exact Nat.mod_eq_of_lt (by have : (0x100000000 : UInt64).toNat = 4294967296 := rfl; omega)
+   have hy : (b.toUInt64 + c.toUInt64).toNat = b.toNat + c.toNat := by
+     simp only [UInt64.toNat_add, UInt32.toNat_toUInt64]
+     exact Nat.mod_eq_of_lt (by omega)
+   have hs : ((a.toUInt64 + 0x100000000) - (b.toUInt64 + c.toUInt64)).toNat =
+-      a.toNat + B - (b.toNat + c.toNat) := by
++      a.toNat + (4294967296 : Nat) - (b.toNat + c.toNat) := by
+     rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [hx, hy]; omega)), hx, hy]
+   obtain ⟨h1, h2⟩ := split64 ((a.toUInt64 + 0x100000000) - (b.toUInt64 + c.toUInt64))
+     (by rw [hs]; omega)
+-  generalize hS : a.toNat + B - (b.toNat + c.toNat) = S at hs
+-  have hq : S / B ≤ 1 := by rw [Nat.div_le_iff_le_mul_add_pred (by decide)]; omega
++  generalize hS : a.toNat + (4294967296 : Nat) - (b.toNat + c.toNat) = S at hs
++  have hq : S / (4294967296 : Nat) ≤ 1 := by rw [Nat.div_le_iff_le_mul_add_pred (by decide)]; omega
+   have hsub : ((1 : UInt32) - ((((a.toUInt64 + (0x100000000 : UInt64)) -
+-      (b.toUInt64 + c.toUInt64)) >>> 32).toUInt32)).toNat = 1 - S / B := by
++      (b.toUInt64 + c.toUInt64)) >>> 32).toUInt32)).toNat = 1 - S / (4294967296 : Nat) := by
+     rw [UInt32.toNat_sub, h2, hs]
+     have : (1 : UInt32).toNat = 1 := rfl
+     rw [this]; omega
+-  have hm := Nat.mod_add_div S B
++  have hm := Nat.mod_add_div S (4294967296 : Nat)
+   simp only [sbbW]
+   rw [h1, hs, hsub]
+-  rcases Nat.lt_or_ge S B with hl | hl
++  rcases Nat.lt_or_ge S (4294967296 : Nat) with hl | hl
+   · rw [Nat.div_eq_of_lt hl, Nat.mod_eq_of_lt hl]; omega
+-  · have e1 : S / B = 1 := by
+-      have := Nat.div_le_div_right (c := B) hl
++  · have e1 : S / (4294967296 : Nat) = 1 := by
++      have := Nat.div_le_div_right (c := (4294967296 : Nat)) hl
+       rw [Nat.div_self (by decide)] at this; omega
+     rw [e1] at hm ⊢; omega
+ 
+@@ -288,7 +288,7 @@ def maskOf (b : Bool) : UInt32 := if b then 0xFFFFFFFF else 0
+ 
+ theorem nzW_eq (x : UInt32) : nzW x = maskOf (x ≠ 0) := by
+   have hx := u32_lt x
+-  have hs : (x.toUInt64 + 0xFFFFFFFF).toNat = x.toNat + (B - 1) := by
++  have hs : (x.toUInt64 + 0xFFFFFFFF).toNat = x.toNat + ((4294967296 : Nat) - 1) := by
+     simp only [UInt64.toNat_add, UInt32.toNat_toUInt64]
+     exact Nat.mod_eq_of_lt (by have : (0xFFFFFFFF : UInt64).toNat = 2 ^ 32 - 1 := rfl; omega)
+   obtain ⟨-, h2⟩ := split64 (x.toUInt64 + 0xFFFFFFFF) (by rw [hs]; omega)
+@@ -298,7 +298,7 @@ theorem nzW_eq (x : UInt32) : nzW x = maskOf (x ≠ 0) := by
+   by_cases h0 : x = 0
+   · subst h0; simp
+   · have : x.toNat ≠ 0 := fun h => h0 (UInt32.toNat_inj.mp (by rw [h]; rfl))
+-    have hq : (x.toNat + (B - 1)) / B = 1 := by
++    have hq : (x.toNat + ((4294967296 : Nat) - 1)) / (4294967296 : Nat) = 1 := by
+       rw [Nat.div_eq_iff (by decide)]; omega
+     simp [h0, hq]
+ 
+diff --git a/LeanTLS/CT/P256.lean b/LeanTLS/CT/P256.lean
+index dd39efe..5393018 100644
+--- a/LeanTLS/CT/P256.lean
++++ b/LeanTLS/CT/P256.lean
+@@ -215,7 +215,7 @@ theorem keyScalar_spec (bs : List UInt32) (hl : bs.length = 32) (hb : Bytes bs)
+ 
+ theorem ofAffD_rel (x y : Nat) (hx : x < EC.P256.p) (hy : y < EC.P256.p) :
+     PRel FP256 (Run.run (ofAffD x y : m _)) (x, y, 1) := by
+-  have hb : EC.P256.p < B ^ 8 := by decide +kernel
++  have hb : EC.P256.p < (4294967296 : Nat) ^ 8 := by decide +kernel
+   have vx : val (digitsOf 8 x) = x := by rw [val_digitsOf]; exact Nat.mod_eq_of_lt (Nat.lt_trans hx hb)
+   have vy : val (digitsOf 8 y) = y := by rw [val_digitsOf]; exact Nat.mod_eq_of_lt (Nat.lt_trans hy hb)
+   have wx : FP256.WF (digitsOf 8 x) := ⟨by rw [digitsOf_len, FP256_n], by rw [vx]; exact hx⟩

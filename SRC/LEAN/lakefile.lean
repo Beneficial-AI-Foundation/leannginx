@@ -16,7 +16,7 @@ require leantls from git "https://github.com/Beneficial-AI-Foundation/leantls" @
 
 -- Verified DEFLATE/gzip (gzip_decompressSingle_compress: decompress ∘ compress = id).
 -- Pinned commit declares Lean 4.35-rc2 (no lean-zip commit declares 4.36). Three of its proofs need
--- small changes on 4.36: patches/lean-zip-2f7a63f-lean-v4.36.patch, applied to .lake/packages/lean-zip
+-- small changes on 4.36: SRC/LEAN/patches/lean-zip-2f7a63f-lean-v4.36.patch, applied to .lake/packages/lean-zip
 -- by scripts/patch-deps.sh after `lake update --keep-toolchain` or a fresh clone (and by the release
 -- recipe, SRC/packaging/linux/build-release.sh, to the pinned source archive).
 require «lean-zip» from git "https://github.com/kim-em/lean-zip" @
