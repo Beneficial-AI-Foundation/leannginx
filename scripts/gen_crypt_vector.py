@@ -96,7 +96,9 @@ assert enc(C[-1]).decode() == EXPECTED, enc(C[-1])
 def ba(b): return "⟨#[" + ", ".join(str(x) for x in b) + "]⟩"
 def words(h): return "⟨" + ", ".join(str(x) for x in h) + "⟩"
 
-CHUNKS = 4
+# 20 files of 50 rounds. The files are independent, so a machine with many cores builds them in
+# parallel (4 files of 250 rounds took about 1000 s each on a GitHub Linux runner).
+CHUNKS = 20
 CH = ROUNDS // CHUNKS
 NAMES = {0: "Av"} | {i * CH: f"R{i * CH}" for i in range(1, CHUNKS + 1)}
 DIR = "SRC/LEAN/PROOFS/LeanNginx/Proofs/CryptVector"
@@ -126,7 +128,8 @@ computation is cut into steps of one SHA-256 block or one crypt round, each a le
 * `compress_eq`: LeanTLS's SHA-256 block function equals `compressK`, the same code with its
   loops over `List.range` instead of `Array.ofFn` and `Nat.fold` (slow to unfold in the kernel),
   for every input.
-* `Hash.lean`: the digests B, A, P, S of SHA-256-crypt, one block per lemma.
+* `Hash.lean` (B and A), `HashP.lean`, `HashS.lean`: the digests of SHA-256-crypt, one block per
+  lemma, in three independent files that build in parallel.
 * `Rounds0..{CHUNKS - 1}.lean`: the main loop, {CH} rounds per file (independent, so they build in
   parallel), one round per lemma.
 * `Drepper.lean`: `drepper_rounds1000_raw`, the raw output for password
@@ -163,17 +166,26 @@ for k, nm in NAMES.items():
 w("\nend LeanNginx.Proofs.CryptVector\n")
 emit("Base", "".join(out))
 
-# ---- Hash: B, A, P, S ----
-out = []
-w = out.append
-w(f"""import LeanNginx.Proofs.CryptVector.Base
-/-! The digests B, A, P, S of SHA-256-crypt for Drepper's vector, one SHA-256 block per lemma.
+# ---- Hash: B and A (Hash.lean), P (HashP.lean), S (HashS.lean): independent files ----
+def hash_file(fname, what, chains, tail=()):
+    global w
+    out = []
+    w = out.append
+    w(f"""import LeanNginx.Proofs.CryptVector.Base
+/-! The {what} of SHA-256-crypt for Drepper's vector, one SHA-256 block per lemma.
 {GEN} -/
 
 {PROLOGUE}
 namespace LeanNginx.Proofs.CryptVector
 open LeanNginx LeanTLS LeanTLS.SHA256
 """)
+    for c in chains:
+        chain(*c)
+    for line in tail:
+        w(line)
+    w("\nend LeanNginx.Proofs.CryptVector\n")
+    emit(fname, "".join(out))
+
 def chain(name, msgexpr, msg, padproof="decide +kernel"):
     p, hs = states(msg)
     n = len(hs) - 1
@@ -190,14 +202,13 @@ def chain(name, msgexpr, msg, padproof="decide +kernel"):
 
 
 LONG = "apply ba_ext_toList; rw [pad_toList, repeatB_size, repeatB_toList]; decide +kernel"
-chain("B", "PW ++ SALT ++ PW", PW + SALT + PW)
-chain("A", "PW ++ SALT ++ cycleTo Bv PW.size ++ bitParts Bv PW 64 PW.size", Amsg)
-chain("P", "repeatB PW PW.size", Pmsg, LONG)
-chain("S", "repeatB SALT (16 + (Av.get! 0).toNat)", Smsg, LONG)
-w(f"theorem Pv_eq : cycleTo {ba(Pd)} PW.size = Pv := by decide +kernel\n")
-w(f"theorem Sv_eq : cycleTo {ba(Sd)} SALT.size = Sv := by decide +kernel\n")
-w("\nend LeanNginx.Proofs.CryptVector\n")
-emit("Hash", "".join(out))
+hash_file("Hash", "digests B and A",
+          [("B", "PW ++ SALT ++ PW", PW + SALT + PW),
+           ("A", "PW ++ SALT ++ cycleTo Bv PW.size ++ bitParts Bv PW 64 PW.size", Amsg)],
+          [f"theorem Pv_eq : cycleTo {ba(Pd)} PW.size = Pv := by decide +kernel\n",
+           f"theorem Sv_eq : cycleTo {ba(Sd)} SALT.size = Sv := by decide +kernel\n"])
+hash_file("HashP", "digest P (the password repeated)", [("P", "repeatB PW PW.size", Pmsg, LONG)])
+hash_file("HashS", "digest S (the salt repeated)", [("S", "repeatB SALT (16 + (Av.get! 0).toNat)", Smsg, LONG)])
 
 # ---- Rounds: one file per chunk ----
 limit = int(os.environ.get("ONLY_ROUNDS", CH))
@@ -232,6 +243,8 @@ steps = "\n".join(
     for i in range(CHUNKS - 1))
 w = None
 emit("Drepper", f"""import LeanNginx.Proofs.CryptVector.Hash
+import LeanNginx.Proofs.CryptVector.HashP
+import LeanNginx.Proofs.CryptVector.HashS
 {imports}/-! Drepper's `rounds=1000` SHA-256-crypt vector, assembled from the kernel-checked steps.
 {GEN} -/
 
