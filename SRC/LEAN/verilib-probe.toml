@@ -1,0 +1,6 @@
+# VeriLib certificate probe (local_validate PR #58): at most 2 Lean processes at once.
+# With 8 parallel Lean processes the full build is killed for memory in the 15.5 GB container
+# (cert repo 5576: exit 137 on Zip.Native.Deflate, LeanTLS.CT.LadderProps,
+# LeanNginx.Proofs.RegexLiteral). Changes no claim, only how many files build at once.
+[lean]
+jobs = 2
