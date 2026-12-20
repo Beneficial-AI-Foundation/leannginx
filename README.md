@@ -281,10 +281,10 @@ The repository follows the VeriApps layout. One Lake project at the root, three 
   under the same name; `LeanNginx/Requirements.lean` (R1–R77), the suites `LeanNginx/Spec*.lean`,
   the lemmas `LeanNginx/Proofs/*` and the axiom audit `LeanNginx/Audit.lean` are what they cite.
 - `SRC/NATIVE/reuseport.c` (the hand-written C), `SRC/DOC` (documentation), `SRC/TOOLS`
-  (`specs_csv.py`, `SpecGraph.lean`), `SRC/packaging` (release builds for VeriLib).
+  (`specs_csv.py`, `SpecGraph.lean`), `SRC/packaging` (release builds for VeriLib),
+  `SRC/LEAN/patches` (lean-zip's Lean 4.36 patch; a LeanTLS patch for VeriLib's checker only).
 - At the root, because the server and its checks find them there: `conf/` and `html/` (the
-  default site, served from the `-p` prefix), `scripts/` (smoke test, generators), `patches/`
-  (lean-zip's Lean 4.36 patch), `audit.sh`, `specs.csv` and `veriapps-build.toml`.
+  default site, served from the `-p` prefix), `scripts/` (smoke test, generators), `audit.sh`, `specs.csv` and `veriapps-build.toml`.
 
 Module names did not change in the move (`LeanNginx.Route`, `LeanNginx.SpecCore`, …).
 

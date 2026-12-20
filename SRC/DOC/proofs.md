@@ -394,7 +394,7 @@ trusted (and conformance-tested) to refine them, so it is part of what you trust
 
 The Lean version is 4.36.0, LeanTLS's. lean-zip's pinned commit (2f7a63f) declares 4.35 and three
 of its proofs need small changes on 4.36 (Lean 4.36's `simp` folds `1 <<< k` literals);
-`patches/lean-zip-2f7a63f-lean-v4.36.patch` holds them and `scripts/patch-deps.sh` applies it to
+`SRC/LEAN/patches/lean-zip-2f7a63f-lean-v4.36.patch` holds them and `scripts/patch-deps.sh` applies it to
 `.lake/packages/lean-zip` (run it after `lake update` or a fresh clone; it does nothing when the
 patch is already applied). When lean-zip has a 4.36 commit, pin it and drop both. LeanTLS brings
 Mathlib as a dependency of its proof-only library; leannginx never imports it, so it is fetched
