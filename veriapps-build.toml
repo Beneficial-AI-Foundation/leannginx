@@ -17,7 +17,8 @@
 # SRC/LEAN/patches/lean-zip-2f7a63f-lean-v4.36.patch (in this repository, where VeriLib's checker
 # also finds it; proof scripts only, no definition
 # or statement changes) is applied by SRC/packaging/stage-deps.sh to the freshly unpacked lean-zip
-# archive: the patch's own sha256 is checked first (below and in the script), then
+# archive: the patch's own sha256
+# (364e68c18916c77e19c43a38d8eb53217d84a3b1f3368bfd4ae8cf7f38ad4b3c) is checked first, then
 # `patch -p1 -N -F0` applies it with no fuzz, and the build stops if it does not apply exactly. The
 # input (archive + patch) is fixed by the two hashes, so the patched tree is the same on every run.
 #
@@ -44,100 +45,80 @@ steps = [
 # SPEC/Challenge.lean); releases and CI build the root project, which has the same libraries.
 [lean]
 src_dir = "SRC/LEAN"
-src_dirs = ["SRC/LEAN/CODE", "SRC/LEAN/SPECS", "SRC/LEAN/PROOFS"]
 modules = ["LeanNginx", "LeanNginxSpec", "LeanNginxProofs"]
-exe = "lnginx"
 exe_root = "Main"
-
-[patch.lean-zip]
-source = "lean-zip"
-file = "SRC/LEAN/patches/lean-zip-2f7a63f-lean-v4.36.patch"
-sha256 = "364e68c18916c77e19c43a38d8eb53217d84a3b1f3368bfd4ae8cf7f38ad4b3c"
-apply = "patch -p1 -N -F0 (SRC/packaging/stage-deps.sh)"
 
 [[source]]
 name = "leantls"
 version = "a103db5c5f8d81384c8cc1b0b5de23cc3a455be5"
 file = "leantls-a103db5c5f8d81384c8cc1b0b5de23cc3a455be5.tar.gz"
 sha256 = "cd4d4b7ed4bebb935be2222c4f00ef92ac4595433dc79cc465a9fee6ec40be00"
-built = true
 
 [[source]]
 name = "lean-zip"
 version = "2f7a63f38195bc667a926881b55d10c9f8a88eeb"
 file = "lean-zip-2f7a63f38195bc667a926881b55d10c9f8a88eeb.tar.gz"
 sha256 = "8f21efcf0bb7cc5ebbefccd8947b59b324a236ff331fc2d2a56715a86d162e64"
-built = true
 
 [[source]]
 name = "zipCommon"
 version = "a9ffa91f53ff542c3ce96619d7b455d676e8ebc9"
 file = "lean-zip-common-a9ffa91f53ff542c3ce96619d7b455d676e8ebc9.tar.gz"
 sha256 = "656b54bb0ff186e98ec1e33c550744ed56508b7c5213b5177bc1fcbc42ae90c6"
-built = true
 
 [[source]]
 name = "mathlib"
 version = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
 file = "mathlib4-fc4f59e577feb1a4956671bc04ac18aaaf8cd842.tar.gz"
 sha256 = "0fe05bcc667f0b0dbcd7e7e10f4614a474eb6715bac250182d0281bb7c9c876f"
-built = false
 
 [[source]]
 name = "plausible"
 version = "054b228ce0ac61d767c6e71ba73a24728f191b72"
 file = "plausible-054b228ce0ac61d767c6e71ba73a24728f191b72.tar.gz"
 sha256 = "b4603df64709d628172b32bfa3fe96524eeb3a62ab4042d58ffb258693c4d816"
-built = false
 
 [[source]]
 name = "LeanSearchClient"
 version = "4fb58e749ef3fc0395fe274f6cab70c2ea85f1c9"
 file = "LeanSearchClient-4fb58e749ef3fc0395fe274f6cab70c2ea85f1c9.tar.gz"
 sha256 = "a0ab7e0b3ec259e0f218a7433097fb0a1c64729792155645eb4f7ee659d005ac"
-built = false
 
 [[source]]
 name = "importGraph"
 version = "8370c640afcd1cc3fb1cb9bf1560cc66eafee5e0"
 file = "import-graph-8370c640afcd1cc3fb1cb9bf1560cc66eafee5e0.tar.gz"
 sha256 = "87d8eeb924c53b2bc4d35e9e706fd15608fad4da880efda9bf2267f08e8ce88b"
-built = false
 
 [[source]]
 name = "proofwidgets"
 version = "2f0f3520daeac2d9310ff25b7a877a0e5cdaa203"
 file = "ProofWidgets4-2f0f3520daeac2d9310ff25b7a877a0e5cdaa203.tar.gz"
 sha256 = "eb4dd3d135c6f87d4525e730ec4a3c52683cbc06dbceb3166ae6be9cd963fdec"
-built = false
 
 [[source]]
 name = "aesop"
 version = "66ff77cf0c4c898799e4b94d14db55f7a02d0c5a"
 file = "aesop-66ff77cf0c4c898799e4b94d14db55f7a02d0c5a.tar.gz"
 sha256 = "124d88dd049f354e09ccee1e99cf7488f42e986f1c00a40ca39e46647d26c3dd"
-built = false
 
 [[source]]
 name = "Qq"
 version = "ff055a2fcc835935e0ae607339b455a5f5896b4b"
 file = "quote4-ff055a2fcc835935e0ae607339b455a5f5896b4b.tar.gz"
 sha256 = "2ff3d91e60a43bdd111f0274a1446c6e501d0a4c04d1b4636be91d1ed2cfa35f"
-built = false
 
 [[source]]
 name = "batteries"
 version = "b4b25a3886a16daacaf6615c2eea7170a6e8f458"
 file = "batteries-b4b25a3886a16daacaf6615c2eea7170a6e8f458.tar.gz"
 sha256 = "dfb91e30d8a0f7665d3b7c1ca7ffcae70e973d35a6a6cea09a913589a64fd016"
-built = false
 
 [[source]]
 name = "Cli"
 version = "50810f72af7618bee62fe9800dc26e806c188703"
 file = "lean4-cli-50810f72af7618bee62fe9800dc26e806c188703.tar.gz"
 sha256 = "b6f215885669e6dc829decb0282d9a67163a9da6c14503136fc6ec4493d412b2"
-built = false
 
 [platform.macos-arm64]
 platform = "darwin/arm64"
