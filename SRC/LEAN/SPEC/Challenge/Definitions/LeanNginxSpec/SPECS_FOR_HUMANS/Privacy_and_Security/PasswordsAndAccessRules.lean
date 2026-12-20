@@ -44,7 +44,9 @@ def regex_locations_cannot_quietly_skip_a_protected_prefix : Prop :=
 
 /--PRIMARY SPEC
 A login is accepted exactly when the password file's first line for that user name holds a
-SHA-256-crypt ('$5$') hash that the password matches; any other kind of hash, or one outside the
+SHA-256-crypt ('$5$') hash that the password matches, computed as Drepper's SHA-256-crypt
+specification describes it for every password, salt and number of rounds (written out step by
+step in Lean); any other kind of hash, or one outside the
 standard limits, lets nobody in, and passwords longer than 511 bytes are refused. Every check
 does the same counted work (hash rounds, lines visited, bytes compared) whatever the user name,
 and whatever the password up to 64 bytes, so the work does not depend on whether the user

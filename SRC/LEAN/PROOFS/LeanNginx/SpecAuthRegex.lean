@@ -4,7 +4,7 @@ import LeanNginx.Proofs.RegexLiteral
 import LeanNginx.Proofs.RegexRepeat
 import LeanNginx.Proofs.RegexSize
 import LeanNginx.Proofs.RegexCase
-import LeanNginx.Proofs.CryptVector.Drepper
+import LeanNginx.Proofs.CryptSpec
 import LeanTLS.Spec.Kernel
 /-!
 # leannginx specification: Basic authentication and location regexes, in depth
@@ -50,35 +50,40 @@ theorem drepper_parse :
     parseCrypt5 drepperHash = some (1000, b!"roundstoolow", b!"yfvwcWrQ8l/K0DAWyuPMDNHpIVlTQebY9l/gL972bIC") := by
   decide +kernel
 
-theorem drepper_encode :
-    cryptEncode256 (sha256CryptRaw (toBA drepperPassword) (toBA b!"roundstoolow") 1000) =
-      b!"yfvwcWrQ8l/K0DAWyuPMDNHpIVlTQebY9l/gL972bIC" := by
-  have hpw : toBA drepperPassword = CryptVector.PW := rfl
-  have hs : toBA b!"roundstoolow" = CryptVector.SALT := rfl
-  rw [hpw, hs, CryptVector.drepper_rounds1000_raw]
-  decide +kernel
+/-- **The server's SHA-256-crypt is Drepper's**: for every password of at most 511 bytes (and
+every longer one below 2^64), every salt and every number of rounds, `sha256CryptRaw` followed by
+`cryptEncode256` gives the 43 characters of `Drepper.sha256Crypt`, the algorithm written step by
+step from Drepper's document. Proved by unfolding both, for all inputs; nothing is evaluated. -/
+theorem crypt_eq_drepper (pw salt : Bytes) (rounds : Nat) (hl : pw.length < 2 ^ 64) :
+    cryptEncode256 (sha256CryptRaw (toBA pw) (toBA salt) rounds) =
+      Drepper.sha256Crypt pw salt rounds :=
+  sha256Crypt_eq_drepper pw salt rounds hl
 
-/-- **SHA-256-crypt is checked by the kernel**, not only by `#guard`: Drepper's reference vector
-(`rounds=1000`, password `the minimum number is still observed`, salt `roundstoolow`) verifies.
-Every SHA-256 block and every one of the 1000 rounds is evaluated by `decide +kernel`
-(`Proofs/CryptVector/`). Together with `verifyCrypt_drepper_other` this pins `verifyCrypt` to
-the real algorithm on this input: a wrong implementation of SHA-256 or of any step of
-SHA-256-crypt would fail the build. -/
-theorem verifyCrypt_drepper_rounds1000 : verifyCrypt drepperHash drepperPassword = true := by
+/-- **`verifyCrypt` is SHA-256-crypt as Drepper describes it**: a password verifies against a
+stored hash exactly when it has at most 511 bytes, the stored hash parses as `$5$` with glibc's
+bounds, and Drepper's algorithm on the password, the salt and the rounds gives the stored 43
+characters. For every stored hash and every password. -/
+theorem verifyCrypt_iff_drepper (h pw : Bytes) :
+    verifyCrypt h pw = true ↔
+      pw.length ≤ maxPasswordLen ∧
+        ∃ r s e, parseCrypt5 h = some (r, s, e) ∧ Drepper.sha256Crypt pw s r = e := by
   unfold verifyCrypt
-  simp only [show ¬ (maxPasswordLen < drepperPassword.length) by decide, ↓reduceIte, drepper_parse]
-  rw [drepper_encode]
-  decide
-
-/-- The same password against the same salt and rounds with any other 43-character hash is
-refused: the check compares the computed hash, it does not accept everything. -/
-theorem verifyCrypt_drepper_other (enc : Bytes) (he : enc ≠ b!"yfvwcWrQ8l/K0DAWyuPMDNHpIVlTQebY9l/gL972bIC")
-    (hp : parseCrypt5 (b!"$5$rounds=1000$roundstoolow$" ++ enc) = some (1000, b!"roundstoolow", enc)) :
-    verifyCrypt (b!"$5$rounds=1000$roundstoolow$" ++ enc) drepperPassword = false := by
-  unfold verifyCrypt
-  simp only [show ¬ (maxPasswordLen < drepperPassword.length) by decide, ↓reduceIte, hp]
-  rw [drepper_encode]
-  simpa using fun h => he h.symm
+  by_cases hl : maxPasswordLen < pw.length
+  · simp only [hl, ↓reduceIte]
+    constructor
+    · intro h; cases h
+    · intro ⟨h, _⟩; omega
+  · simp only [hl, ↓reduceIte]
+    have hl' : pw.length < 2 ^ 64 :=
+      Nat.lt_of_le_of_lt (Nat.le_of_not_lt hl) (by decide)
+    cases hp : parseCrypt5 h with
+    | none => simp
+    | some t =>
+      obtain ⟨r, s, e⟩ := t
+      simp only [crypt_eq_drepper pw s r hl', beq_iff_eq, Option.some.injEq, Prod.mk.injEq]
+      constructor
+      · intro he; exact ⟨Nat.le_of_not_lt hl, r, s, e, ⟨rfl, rfl, rfl⟩, he⟩
+      · intro ⟨_, r', s', e', ⟨h1, h2, h3⟩, he⟩; subst h1 h2 h3; exact he
 
 /-! ## Base64 (RFC 4648) and the `Authorization` header (RFC 7617) -/
 
@@ -202,13 +207,6 @@ theorem basicOk_client (users : List (Bytes × Bytes)) (u p h : Bytes) (hu : 58 
     (hf : users.find? (·.1 == u) = some (u, h)) (hv : verifyCrypt h p = true) :
     basicOk users (some (b!"Basic " ++ b64Encode (u ++ 58 :: p))) = true :=
   basicOk_complete users _ u p h (basicCreds_encode u p hu) hf hv
-
-/-- End to end on Drepper's vector: a client sending the right password for a user whose stored
-hash is Drepper's is accepted (every SHA-256 step kernel-checked). -/
-theorem basicOk_drepper (post : List (Bytes × Bytes)) :
-    basicOk ((b!"alice", drepperHash) :: post)
-      (some (b!"Basic " ++ b64Encode (b!"alice" ++ 58 :: drepperPassword))) = true :=
-  basicOk_client _ _ _ _ (by decide) (by simp) verifyCrypt_drepper_rounds1000
 
 /-- Only the first line of a user name counts (as in nginx): a later line with the same name is
 never consulted, so a stale duplicate cannot be used to log in. -/

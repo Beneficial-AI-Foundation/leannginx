@@ -17,12 +17,12 @@ computation is cut into steps of one SHA-256 block or one crypt round, each a le
   parallel), one round per lemma.
 * `Drepper.lean`: `drepper_rounds1000_raw`, the raw output for password
   `the minimum number is still observed`, salt `roundstoolow` and 1000 rounds, whose crypt encoding
-  (`Spec.verifyCrypt_drepper_rounds1000`) is `yfvwcWrQ8l/K0DAWyuPMDNHpIVlTQebY9l/gL972bIC`.
+  (`LeanNginxVectors.verifyCrypt_drepper_rounds1000`) is `yfvwcWrQ8l/K0DAWyuPMDNHpIVlTQebY9l/gL972bIC`.
 -/
 
 set_option maxRecDepth 100000
 
-namespace LeanNginx.Proofs.CryptVector
+namespace LeanNginxVectors.CryptVector
 open LeanNginx LeanTLS LeanTLS.SHA256
 
 -- `decide` compares SHA-256 states
@@ -127,4 +127,4 @@ def R500 : ByteArray := ⟨#[27, 174, 189, 229, 11, 204, 153, 233, 110, 248, 110
 def R750 : ByteArray := ⟨#[161, 169, 231, 133, 41, 78, 175, 66, 139, 101, 149, 117, 165, 209, 160, 61, 209, 195, 71, 243, 222, 4, 209, 9, 221, 21, 22, 142, 241, 75, 114, 239]⟩
 def R1000 : ByteArray := ⟨#[243, 120, 74, 136, 190, 79, 127, 122, 75, 16, 186, 168, 88, 195, 190, 213, 24, 156, 176, 146, 254, 115, 28, 194, 97, 54, 84, 146, 28, 215, 39, 229]⟩
 
-end LeanNginx.Proofs.CryptVector
+end LeanNginxVectors.CryptVector

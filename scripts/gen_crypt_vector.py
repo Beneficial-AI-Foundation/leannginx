@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate SRC/LEAN/PROOFS/LeanNginx/Proofs/CryptVector/*.lean: Drepper's SHA-256-crypt `rounds=1000` vector,
+"""Generate SRC/LEAN/PROOFS/LeanNginxVectors/CryptVector/*.lean: Drepper's SHA-256-crypt `rounds=1000` vector,
 checked by the Lean kernel.
 
 The kernel cannot evaluate a thousand chained SHA-256 runs in one `decide` (it does not share
@@ -99,7 +99,7 @@ def words(h): return "⟨" + ", ".join(str(x) for x in h) + "⟩"
 CHUNKS = 4
 CH = ROUNDS // CHUNKS
 NAMES = {0: "Av"} | {i * CH: f"R{i * CH}" for i in range(1, CHUNKS + 1)}
-DIR = "SRC/LEAN/PROOFS/LeanNginx/Proofs/CryptVector"
+DIR = "SRC/LEAN/PROOFS/LeanNginxVectors/CryptVector"
 os.makedirs(DIR, exist_ok=True)
 PROLOGUE = "set_option maxRecDepth 100000\n" + (
     "set_option trace.profiler true\nset_option trace.profiler.threshold 300\n"
@@ -131,11 +131,11 @@ computation is cut into steps of one SHA-256 block or one crypt round, each a le
   parallel), one round per lemma.
 * `Drepper.lean`: `drepper_rounds1000_raw`, the raw output for password
   `{PW.decode()}`, salt `{SALT.decode()}` and 1000 rounds, whose crypt encoding
-  (`Spec.verifyCrypt_drepper_rounds1000`) is `{EXPECTED}`.
+  (`LeanNginxVectors.verifyCrypt_drepper_rounds1000`) is `{EXPECTED}`.
 -/
 
 {PROLOGUE}
-namespace LeanNginx.Proofs.CryptVector
+namespace LeanNginxVectors.CryptVector
 open LeanNginx LeanTLS LeanTLS.SHA256
 
 """)
@@ -160,18 +160,18 @@ w(f"def Pv : ByteArray := {ba(P)}\ndef Sv : ByteArray := {ba(S)}\n")
 for k, nm in NAMES.items():
     if k:
         w(f"def {nm} : ByteArray := {ba(C[k])}\n")
-w("\nend LeanNginx.Proofs.CryptVector\n")
+w("\nend LeanNginxVectors.CryptVector\n")
 emit("Base", "".join(out))
 
 # ---- Hash: B, A, P, S ----
 out = []
 w = out.append
-w(f"""import LeanNginx.Proofs.CryptVector.Base
+w(f"""import LeanNginxVectors.CryptVector.Base
 /-! The digests B, A, P, S of SHA-256-crypt for Drepper's vector, one SHA-256 block per lemma.
 {GEN} -/
 
 {PROLOGUE}
-namespace LeanNginx.Proofs.CryptVector
+namespace LeanNginxVectors.CryptVector
 open LeanNginx LeanTLS LeanTLS.SHA256
 """)
 def chain(name, msgexpr, msg, padproof="decide +kernel"):
@@ -196,7 +196,7 @@ chain("P", "repeatB PW PW.size", Pmsg, LONG)
 chain("S", "repeatB SALT (16 + (Av.get! 0).toNat)", Smsg, LONG)
 w(f"theorem Pv_eq : cycleTo {ba(Pd)} PW.size = Pv := by decide +kernel\n")
 w(f"theorem Sv_eq : cycleTo {ba(Sd)} SALT.size = Sv := by decide +kernel\n")
-w("\nend LeanNginx.Proofs.CryptVector\n")
+w("\nend LeanNginxVectors.CryptVector\n")
 emit("Hash", "".join(out))
 
 # ---- Rounds: one file per chunk ----
@@ -206,12 +206,12 @@ for i in range(CHUNKS):
     st = NAMES[a]
     out = []
     w = out.append
-    w(f"""import LeanNginx.Proofs.CryptVector.Base
+    w(f"""import LeanNginxVectors.CryptVector.Base
 /-! Rounds {a}‥{a + CH - 1} of SHA-256-crypt's main loop for Drepper's vector, one per lemma.
 {GEN} -/
 
 {PROLOGUE}
-namespace LeanNginx.Proofs.CryptVector
+namespace LeanNginxVectors.CryptVector
 open LeanNginx
 
 theorem r{a}_0 : rounds Pv Sv {st} {a} 0 = {st} := rfl
@@ -221,21 +221,21 @@ theorem r{a}_0 : rounds Pv Sv {st} {a} 0 = {st} := rfl
           f"  rw [rounds_succ, r{a}_{k-1}]; decide +kernel\n")
     if limit >= CH:
         w(f"\ntheorem chunk{a} : rounds Pv Sv {st} {a} {CH} = {NAMES[a + CH]} := r{a}_{CH}\n")
-    w("\nend LeanNginx.Proofs.CryptVector\n")
+    w("\nend LeanNginxVectors.CryptVector\n")
     emit(f"Rounds{i}", "".join(out))
 
 # ---- Drepper: put it together ----
-imports = "".join(f"import LeanNginx.Proofs.CryptVector.Rounds{i}\n" for i in range(CHUNKS))
+imports = "".join(f"import LeanNginxVectors.CryptVector.Rounds{i}\n" for i in range(CHUNKS))
 steps = "\n".join(
     f"  rw [rounds_add Pv Sv {NAMES[CH * i]} {CH * i} {CH} {CH * (CHUNKS - i - 1)} {CH * (CHUNKS - i)} "
     f"{CH * (i + 1)} rfl rfl, chunk{CH * i}]"
     for i in range(CHUNKS - 1))
 w = None
-emit("Drepper", f"""import LeanNginx.Proofs.CryptVector.Hash
+emit("Drepper", f"""import LeanNginxVectors.CryptVector.Hash
 {imports}/-! Drepper's `rounds=1000` SHA-256-crypt vector, assembled from the kernel-checked steps.
 {GEN} -/
 
-namespace LeanNginx.Proofs.CryptVector
+namespace LeanNginxVectors.CryptVector
 open LeanNginx
 
 /-- SHA-256-crypt's raw output for Drepper's `rounds=1000` vector (password
@@ -253,6 +253,6 @@ theorem drepper_rounds1000_raw : sha256CryptRaw PW SALT {ROUNDS} = {NAMES[ROUNDS
 {steps}
   exact chunk{CH * (CHUNKS - 1)}
 
-end LeanNginx.Proofs.CryptVector
+end LeanNginxVectors.CryptVector
 """)
 print(f"A[0] = {A[0]}, S message {len(Smsg)} bytes; wrote {DIR}/*.lean")

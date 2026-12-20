@@ -6,9 +6,11 @@ import LeanTLS.SHA256
 The hashing core of `auth_basic_user_file` (`$5$…` hashes, as made by `openssl passwd -5` and
 accepted by glibc's `crypt`). Parsing the stored hash and the access check are in `Auth.lean`.
 
-This module imports nothing from leannginx, on purpose: `Proofs/CryptVector.lean` evaluates
-SHA-256-crypt in the kernel (Drepper's `rounds=1000` vector, about a thousand SHA-256 runs, which
-takes the kernel tens of CPU-minutes), and it is rebuilt only when this file or LeanTLS changes.
+R16 proves it equal, for every input, to `Drepper.sha256Crypt`, the algorithm written step by
+step from Drepper's document (`SRC/LEAN/SPECS/LeanNginx/Vocab/Drepper.lean`). This module imports
+nothing from leannginx, on purpose: the separate library `LeanNginxVectors` evaluates SHA-256-crypt
+in the kernel (Drepper's `rounds=1000` vector, about a thousand SHA-256 runs, which takes the
+kernel tens of CPU-minutes), and it is rebuilt only when this file or LeanTLS changes.
 -/
 
 namespace LeanNginx

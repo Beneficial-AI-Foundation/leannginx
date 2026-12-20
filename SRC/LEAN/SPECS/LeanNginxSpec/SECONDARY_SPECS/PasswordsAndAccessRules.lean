@@ -104,8 +104,12 @@ followed by those of the rest, and a line gives at most one entry, so "earlier e
 "earlier line of the file". Any other hash format lets nobody in. A stored
 SHA-256-crypt hash is used only within glibc's bounds (1000 ≤ rounds ≤ 999,999,999, a salt of at
 most 16 bytes); a hash outside them, or one that does not parse, verifies no password (a line
-with `rounds=10` lets nobody in). `verifyCrypt` is the real SHA-256-crypt: Drepper's reference
-vector (`rounds=1000`) verifies, every block and round evaluated by the kernel. Passwords longer
+with `rounds=10` lets nobody in). `verifyCrypt` is SHA-256-crypt exactly as Drepper's document
+describes it, for every stored hash and password: a password verifies exactly when it has at most
+511 bytes, the stored hash parses, and `Drepper.sha256Crypt` (the algorithm written step by step
+from the document, steps 1–22) of the password, salt and rounds is the stored 43-character text.
+The SHA-256 it is built on (`Drepper.H`) gives the FIPS 180-4 example digests (empty message,
+`abc`, and a two-block message), evaluated by the kernel. Passwords longer
 than `maxPasswordLen` (511) are refused before any hashing; for an accepted password the
 setup's two repeated buffers (the password repeated its own length times, the salt repeated at
 most 16 + 255 times) are under 256 KiB and 5 KiB (no allocation-based denial of service). The
@@ -126,8 +130,15 @@ def R16_basic_auth : Prop :=
     (∀ (hash : Bytes) (r : Nat) (s e : Bytes), parseCrypt5 hash = some (r, s, e) →
       1000 ≤ r ∧ r ≤ 999999999 ∧ s.length ≤ 16) ∧
     (∀ hash pw : Bytes, parseCrypt5 hash = none → verifyCrypt hash pw = false) ∧
-    verifyCrypt b!"$5$rounds=1000$roundstoolow$yfvwcWrQ8l/K0DAWyuPMDNHpIVlTQebY9l/gL972bIC"
-      b!"the minimum number is still observed" = true ∧
+    (∀ h pw : Bytes, verifyCrypt h pw = true ↔
+      pw.length ≤ maxPasswordLen ∧
+        ∃ r s e, parseCrypt5 h = some (r, s, e) ∧ Drepper.sha256Crypt pw s r = e) ∧
+    Drepper.H ByteArray.empty =
+      LeanTLS.ofHex "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ∧
+    Drepper.H (LeanTLS.ofString "abc") =
+      LeanTLS.ofHex "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" ∧
+    Drepper.H (LeanTLS.ofString "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") =
+      LeanTLS.ofHex "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1" ∧
     (∀ h pw : Bytes, maxPasswordLen < pw.length → verifyCrypt h pw = false) ∧
     (∀ pw : Bytes, pw.length ≤ maxPasswordLen → (repeatB (toBA pw) (toBA pw).size).size ≤ 511 * 511) ∧
     (∀ (salt : Bytes) (k : Nat), salt.length ≤ 16 → k < 256 →

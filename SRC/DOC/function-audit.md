@@ -189,7 +189,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `basicCreds`, `b64Decode`, `b64Encode`, `b64Val`, `b64Groups`, `b64Char` | HAS | `basicCreds_encode`, `basicCreds_user_no_colon`, `b64_roundtrip`, `b64_len_mod4_refused` |
 | `parseUsers` | HAS | `parseUsers_fields`, `parseUsers_append` (file order), `parseUsers_line` (one entry per line) (R16, R42d), `vector_parseUsers` |
 | `parseCrypt5` | HAS | `parseCrypt5_glibc_bounds`, `verifyCrypt_refuses_unparsed` (R16) |
-| `verifyCrypt`, `maxPasswordLen` | HAS | `verifyCrypt_long_password`, `verifyCrypt_drepper_rounds1000`, `verifyCrypt_drepper_other` (R16) |
+| `verifyCrypt`, `maxPasswordLen` | HAS | `verifyCrypt_long_password`, `verifyCrypt_iff_drepper` (R16); vector: `LeanNginxVectors.verifyCrypt_drepper_rounds1000`, `_other` |
 | `unusableUsers` | HAS | `unusableUsers_iff` |
 | `authDenied`, `routeAuth` | HAS | `authDenied_iff`, `routeAuth_denied`, `_access_denied`, `_allowed`, `_cases`, `_content_checks`, `_content_authorized`, `_file_authorized` (R14, R15, R39) |
 | `authChallenge`, `errorExtraHeaders` | HAS | `authChallenge_valid`, `errorExtraHeaders_405`, `errorExtraHeaders_401` (R26, R32), `authChallenge_quoted` (R40c), `challenge_of`, `serveRequest_challenged` (R72) |
@@ -197,7 +197,7 @@ name in passing (for example a type in a binder) does not count as HAS.
 | `qdtextB`, `quotedPairB`, `qsBody`, `qsUnescape` | SKIP | the RFC 9110 quoted-string grammar the specs are stated with |
 | `sha` | HAS | `sha_fips_empty`, `_abc`, `_two_block` (LeanTLS's kernel-checked vectors) |
 | `repeatB`, `repeatBFast` | HAS | `cryptWork_bounded` (R16), `repeatB_fast` |
-| `sha256CryptRaw`, `cryptRound`, `bitParts`, `cryptEncode256`, `b64From24`, `cycleTo` | TRANSITIVE | `drepper_encode`, `verifyCrypt_drepper_rounds1000`: one kernel-checked vector, not a theorem for all inputs; SHA-256-crypt is an algorithm, not a property, so the vector is the spec |
+| `sha256CryptRaw`, `cryptRound`, `bitParts`, `cryptEncode256`, `b64From24`, `cycleTo` | HAS | `crypt_eq_drepper` (R16): equal to `Drepper.sha256Crypt`, Drepper's document step by step, for every input; `LeanNginxVectors.drepper_reference_vector` checks that description on Drepper's `rounds=1000` vector (kernel, not certified) |
 
 ## Access (`allow`/`deny`, `Access.lean`; specs in `SpecAccess.lean`)
 
