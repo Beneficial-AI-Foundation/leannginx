@@ -86,7 +86,7 @@ def htmlEscape : Bytes → Bytes
     (if c == 38 then b!"&amp;" else if c == 60 then b!"&lt;" else if c == 62 then b!"&gt;"
      else if c == 34 then b!"&quot;" else [c]) ++ htmlEscape rest
 
-def serverName (tokens : Bool) : Bytes := if tokens then b!"leannginx/0.1.0" else b!"leannginx"
+def serverName (tokens : Bool) : Bytes := if tokens then b!"leannginx/1.0.0" else b!"leannginx"
 
 /-- The words in the title of nginx's built-in page for `code`: the reason phrase, except for 302
 (nginx's status line says `Moved Temporarily`, its page `Found`) and 401 (`Authorization

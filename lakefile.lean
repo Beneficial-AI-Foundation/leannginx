@@ -2,7 +2,7 @@ import Lake
 open Lake DSL System
 
 package leannginx where
-  version := v!"0.1.0"
+  version := v!"1.0.0"
 
 -- TLS 1.3 (client and server, RFC 9846). Pinned commit; the server side was added for leannginx.
 -- LeanTLS requires Mathlib for its proof-only library LeanTLSMath; leannginx imports only LeanTLS

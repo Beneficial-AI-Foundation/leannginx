@@ -29,7 +29,7 @@ Networking uses Lean's built-in `Std.Async` (libuv); TLS 1.3 comes from LeanTLS
 path links; everything else is Lean or compiler-generated.
 -/open Std.Async Std.Net LeanNginx
 
-def version : String := "0.1.0"
+def version : String := "1.0.0"
 
 /-! ## Small helpers -/
 
