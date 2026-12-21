@@ -1,0 +1,27 @@
+leannginx for Debian and Ubuntu
+===============================
+
+The package installs:
+  /opt/LeanNginx/              the release built by VeriLib, unchanged (bin/lnginx, conf/, html/)
+  /usr/bin/leannginx           the server (also as /usr/bin/lnginx)
+  /etc/leannginx/nginx.conf    its configuration (nginx syntax); mime.types next to it
+  /usr/lib/systemd/system/leannginx.service
+
+Nothing is started. Test the configuration, then start the server now and at every boot:
+
+  leannginx -t -c /etc/leannginx/nginx.conf
+  sudo systemctl enable --now leannginx
+
+It serves /opt/LeanNginx/html on http://127.0.0.1:8080/ (try /health). Messages go to the journal
+(journalctl -u leannginx), requests to /var/log/leannginx/access.log. After editing the
+configuration: sudo systemctl restart leannginx.
+
+The distribution's nginx package is not touched and can be installed next to it: different
+package, command, configuration directory, log directory, service and port. Only if you move
+leannginx to port 80 or 443 must nginx not listen there.
+
+Stop and switch off: sudo systemctl disable --now leannginx. Removing the package stops it;
+purging it also deletes /etc/leannginx and the logs.
+
+LeanNginx is research code, meant for local development and demos, not as a replacement for
+nginx on the open internet. https://github.com/Beneficial-AI-Foundation/leannginx

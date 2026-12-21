@@ -1,0 +1,29 @@
+# systemd unit of the leannginx .deb (installed as /usr/lib/systemd/system/leannginx.service).
+# Not enabled or started by the package. Start it now and at every boot:
+#   sudo systemctl enable --now leannginx
+[Unit]
+Description=LeanNginx web server (nginx configuration syntax, written in Lean)
+Documentation=https://github.com/Beneficial-AI-Foundation/leannginx
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/leannginx -t -p /var/lib/leannginx -c /etc/leannginx/nginx.conf
+ExecStart=/usr/bin/leannginx -p /var/lib/leannginx -c /etc/leannginx/nginx.conf
+Restart=on-failure
+# A user of its own, made by systemd for the service; it may write only to /var/lib/leannginx
+# and /var/log/leannginx (access log). It may listen on ports below 1024 (e.g. 80) if the
+# configuration asks for them; nothing else needs root.
+DynamicUser=yes
+StateDirectory=leannginx
+LogsDirectory=leannginx
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

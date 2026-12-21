@@ -33,12 +33,14 @@ python3 SRC/TOOLS/check_layers.py
 python3 SRC/packaging/check_axioms.py specs.csv LeanNginxProofs LeanNginxProofs
 .lake/build/bin/lnginx -t -p "$root"
 
-# 3. Stage: the binary, the default site (conf/, html/) it serves from its prefix, the licence.
+# 3. Stage: the binary, the default site (conf/, html/) it serves from its prefix, the licence, and
+#    deb/ (make-deb.sh packs this archive as a .deb without rebuilding).
 dist="$work/dist/LeanNginx"
 mkdir -p "$dist/bin"
 cp .lake/build/bin/lnginx "$dist/bin/"
 strip "$dist/bin/lnginx"
 cp -R conf html "$dist/"
+cp -R SRC/packaging/linux/deb "$dist/deb"   # what make-deb.sh adds for the .deb (config, systemd unit)
 rm -f "$dist/html/files/random.bin" "$dist/conf/localhost.crt" "$dist/conf/localhost.key"
 cp LICENSE "$dist/"
 
