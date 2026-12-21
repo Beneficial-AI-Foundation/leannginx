@@ -87,6 +87,21 @@ http {
 To install it, copy the binary somewhere on your `PATH`, for example
 `cp .lake/build/bin/lnginx ~/.local/bin/`. It has no runtime dependencies.
 
+### Debian and Ubuntu package
+
+`SRC/packaging/linux/make-deb.sh` packs the Linux release archive (`build-release.sh`) as
+`LeanNginx-linux-x86_64.deb`, without rebuilding: the command `leannginx` (also `lnginx`), the
+configuration in `/etc/leannginx/`, and a systemd unit that is not enabled or started:
+
+```sh
+sudo apt install ./LeanNginx-linux-x86_64.deb
+leannginx -t -c /etc/leannginx/nginx.conf
+sudo systemctl enable --now leannginx      # http://127.0.0.1:8080/
+```
+
+It does not touch the distribution's `nginx` package (other command, `/etc` folder, service
+and port). Details: `SRC/packaging/linux/deb/README.Debian`.
+
 ## What works
 
 | Area | Supported |

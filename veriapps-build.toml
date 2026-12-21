@@ -5,7 +5,8 @@
 # Every build checks every proof (lake build of CODE, SPECS and PROOFS, including Drepper's
 # SHA-256-crypt vector: about 3 GB of memory), checks that specs.csv is current, runs the axiom
 # audit of every spec in specs.csv, builds the lnginx binary from CODE only, runs `lnginx -t` on the
-# default site, and packs the binary with that site (conf/, html/).
+# default site, and packs the binary with that site (conf/, html/) and deb/ (configuration and
+# systemd unit that SRC/packaging/linux/make-deb.sh adds when it packs this archive as a .deb).
 #
 # Third-party sources: every Lake package of lake-manifest.json, as the archive of its pinned
 # commit, with its sha256 (the same list as SRC/packaging/sources.txt, which the scripts read).

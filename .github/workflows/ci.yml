@@ -38,6 +38,12 @@ jobs:
       - name: Build the library and the lnginx binary
         run: lake build lnginx
 
+      # The .deb (SRC/packaging/linux/make-deb.sh) from this lnginx: packed twice (same bytes),
+      # installed, run as the systemd service, removed and purged.
+      - name: Debian package
+        if: runner.os == 'Linux'
+        run: sh SRC/packaging/linux/test-deb.sh
+
       # Axiom audit: ./audit.sh regenerates LeanNginx/Audit.lean and the build fails
       # if any spec depends on an axiom outside propext/Classical.choice/Quot.sound.
       # This is what enforces the no-sorry / no-native_decide discipline: `sorry`
