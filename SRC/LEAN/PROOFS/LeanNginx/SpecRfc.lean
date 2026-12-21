@@ -1035,10 +1035,10 @@ theorem filePlan_304_no_length (types : List (Bytes × Bytes)) (req : Request) (
 /-! ## RFC 9110 §10.1.5: `Server` -/
 
 /-- **`Server` is the product name, nothing else** (RFC 9110 §10.1.5: no advertising or other
-nonessential information). Its value is `leannginx`, or `leannginx/0.1.0` with
+nonessential information). Its value is `leannginx`, or `leannginx/1.0.0` with
 `server_tokens on`; every response's base fields are `Server` and `Date`. -/
 theorem serverName_product (tokens : Bool) (date : Bytes) :
-    (serverName tokens = b!"leannginx" ∨ serverName tokens = b!"leannginx/0.1.0") ∧
+    (serverName tokens = b!"leannginx" ∨ serverName tokens = b!"leannginx/1.0.0") ∧
     baseHeaders tokens date = [(b!"Server", serverName tokens), (b!"Date", date)] := by
   cases tokens <;> simp [serverName, baseHeaders]
 

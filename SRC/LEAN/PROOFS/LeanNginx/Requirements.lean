@@ -1951,7 +1951,7 @@ theorem R40c_generated_heads :
       (∀ keep, (connHeader keep).2 = b!"keep-alive" ∨ (connHeader keep).2 = b!"close") ∧
       (∀ v ∈ [b!"GET, HEAD", b!"Accept-Encoding", b!"keep-alive", b!"close"],
         ∀ e ∈ splitOnByte 44 v, trimWS e ≠ [])) ∧
-    (∀ tokens date, (serverName tokens = b!"leannginx" ∨ serverName tokens = b!"leannginx/0.1.0") ∧
+    (∀ tokens date, (serverName tokens = b!"leannginx" ∨ serverName tokens = b!"leannginx/1.0.0") ∧
       baseHeaders tokens date = [(b!"Server", serverName tokens), (b!"Date", date)]) ∧
     (∀ (eff : Settings) realm, eff.authBasic = some (some realm) →
       authChallenge eff =
