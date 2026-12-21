@@ -37,7 +37,8 @@ works). Each library lists its modules by name, so no module belongs to two libr
   lemmas `LeanNginx/Proofs/*` are what those proofs cite; `LeanNginx/Audit.lean` is the axiom audit.
 
 The three libraries are the default targets: VeriLib's probe-lean loads them into one
-environment. Build the server binary with `lake build lnginx`; it is built from CODE only. -/
+environment. A fourth, `LeanNginxVectors` (also in `SRC/LEAN/PROOFS`), is no default target: the
+kernel check of Drepper's SHA-256-crypt vector, built on demand. Build the server binary with `lake build lnginx`; it is built from CODE only. -/
 
 @[default_target]
 lean_lib LeanNginx where
@@ -112,6 +113,15 @@ lean_lib LeanNginxProofs where
     .one `LeanNginx.SpecVhost,
     .submodules `LeanNginx.Proofs,
     .andSubmodules `LeanNginxProofs]
+
+-- Drepper's `rounds=1000` SHA-256-crypt vector evaluated by the kernel (about 70 CPU-minutes):
+-- not a default target, so neither `lake build` nor VeriLib's certificate builds it. R16 proves
+-- `verifyCrypt` equal to Drepper's algorithm for every input; this library checks that algorithm
+-- against Drepper's published output. Build: `lake build LeanNginxVectors`.
+lean_lib LeanNginxVectors where
+  srcDir := "PROOFS"
+  roots := #[`LeanNginxVectors]
+  globs := #[.andSubmodules `LeanNginxVectors]
 
 -- SO_REUSEPORT bind for the worker processes: project-local stopgap until Std.Async has it
 -- (leanprover/lean4#16687). Tied to the Lean v4.36 runtime internals; see SRC/NATIVE/reuseport.c.

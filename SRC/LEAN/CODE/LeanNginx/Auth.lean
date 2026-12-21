@@ -138,10 +138,10 @@ def verifyCrypt (h pw : Bytes) : Bool :=
     | some (rounds, salt, enc) => cryptEncode256 (sha256CryptRaw (toBA pw) (toBA salt) rounds) == enc
     | none => false
 
--- Vectors from `openssl passwd -5`, evaluated at build time by the compiled code (the kernel
--- checks Drepper's `rounds=1000` vector, `Spec.verifyCrypt_drepper_rounds1000`; 5,000 rounds are
--- more than it is worth): short password, 16-byte salt, password longer than one digest, wrong
--- password.
+-- Vectors from `openssl passwd -5`, evaluated at build time by the compiled code (R16 proves
+-- `verifyCrypt` equal to Drepper's algorithm for every input; the kernel checks Drepper's
+-- `rounds=1000` vector in the separate library `LeanNginxVectors`, `lake build LeanNginxVectors`):
+-- short password, 16-byte salt, password longer than one digest, wrong password.
 #guard verifyCrypt b!"$5$saltstring$5B8vYYiY.CVt1RlTTf8KbXBH3hsxY/GNooZaBBGWEc5" b!"Hello world!"
 #guard verifyCrypt b!"$5$saltstringsaltst$a5C8Ofk71MUIoKve2QuP9FMl.dwNgseF5tR1LGAL7iB" b!"Hello world!"
 #guard verifyCrypt b!"$5$abc$qW8rTLSXKNArKNacA48LAFAdZNWfi84zou2Lg9tY4j3"
