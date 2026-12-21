@@ -1152,14 +1152,11 @@ compiled LRAT checker.
 /-- info: 'LeanNginx.Spec.drepper_parse' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.drepper_parse
 
-/-- info: 'LeanNginx.Spec.drepper_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.drepper_encode
+/-- info: 'LeanNginx.Spec.crypt_eq_drepper' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.crypt_eq_drepper
 
-/-- info: 'LeanNginx.Spec.verifyCrypt_drepper_rounds1000' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.verifyCrypt_drepper_rounds1000
-
-/-- info: 'LeanNginx.Spec.verifyCrypt_drepper_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.verifyCrypt_drepper_other
+/-- info: 'LeanNginx.Spec.verifyCrypt_iff_drepper' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.verifyCrypt_iff_drepper
 
 /-- info: 'LeanNginx.Spec.b64_roundtrip' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.b64_roundtrip
@@ -1196,9 +1193,6 @@ compiled LRAT checker.
 
 /-- info: 'LeanNginx.Spec.basicOk_client' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.basicOk_client
-
-/-- info: 'LeanNginx.Spec.basicOk_drepper' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.basicOk_drepper
 
 /-- info: 'LeanNginx.Spec.vector_basicOk_first_entry' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in #print axioms LeanNginx.Spec.vector_basicOk_first_entry

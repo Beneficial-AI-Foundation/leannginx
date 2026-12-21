@@ -6,13 +6,7 @@ import LeanNginx.Proofs.Chunked
 import LeanNginx.Proofs.Cond
 import LeanNginx.Proofs.Config
 import LeanNginx.Proofs.Core
-import LeanNginx.Proofs.CryptVector.Base
-import LeanNginx.Proofs.CryptVector.Drepper
-import LeanNginx.Proofs.CryptVector.Hash
-import LeanNginx.Proofs.CryptVector.Rounds0
-import LeanNginx.Proofs.CryptVector.Rounds1
-import LeanNginx.Proofs.CryptVector.Rounds2
-import LeanNginx.Proofs.CryptVector.Rounds3
+import LeanNginx.Proofs.CryptSpec
 import LeanNginx.Proofs.Feat
 import LeanNginx.Proofs.Frame
 import LeanNginx.Proofs.FrameAgree

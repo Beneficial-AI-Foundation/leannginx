@@ -25,13 +25,11 @@ lake build lnginx          # builds the server: .lake/build/bin/lnginx
 Then open <http://127.0.0.1:8080/>. Stop it with Ctrl-C. Requests are logged to
 `logs/access.log` in nginx's `combined` format.
 
-The first `lake build` took 11 minutes on an Intel i9-12900KF (24 threads, Linux x86_64) and 22
-minutes when limited to 4 of its threads (2 cores) while other work ran on the rest. At 4 threads
-the Lean processes together held at most about 9 GB of memory, the largest one 5 GB (memory was
-measured only at 4 threads). Most of the time goes to the SHA-256-crypt test vector (`Rounds0.lean`
-to `Rounds3.lean` in `SRC/LEAN/PROOFS/LeanNginx/Proofs/CryptVector/`, about 11 minutes each, and
-`Hash.lean`) and lean-zip's proofs, so more cores do not bring it much below 11 minutes; later
-builds redo only what changed. To get the server without checking leannginx's own proofs, skip
+`lake build` checks every proof and spec; most of its time goes to lean-zip's proofs, and later
+builds redo only what changed. The kernel check of Drepper's SHA-256-crypt test vector is a
+separate library, not part of `lake build` (R16 proves the password hash equal to Drepper's
+algorithm for every input instead): `lake build LeanNginxVectors` runs it, about 70 CPU-minutes
+in four files of 250 rounds that build in parallel, and up to 5 GB of memory per file. To get the server without checking leannginx's own proofs, skip
 `lake build`: `lake build lnginx` took 6 minutes with 4 threads (mostly lean-zip's compressor).
 `lake update` also fetches Mathlib's prebuilt files (about 7 GB on disk) through Mathlib's own
 update hook; leannginx does not use them (LeanTLS needs Mathlib only for its own proofs).
