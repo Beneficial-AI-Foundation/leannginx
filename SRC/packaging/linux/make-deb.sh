@@ -1,7 +1,7 @@
 #!/bin/sh
 # Packs the Linux release of leannginx (LeanNginx-linux-x86_64.tar.gz, made by build-release.sh)
 # as a .deb, without rebuilding anything:
-#   SRC/packaging/linux/make-deb.sh RELEASE_TAR_GZ DEB_VERSION OUT_DIR     (e.g. 0.1.0~poc.3)
+#   SRC/packaging/linux/make-deb.sh RELEASE_TAR_GZ DEB_VERSION OUT_DIR     (e.g. 1.0.0)
 # Needs dpkg-dev (dpkg-deb, dpkg-shlibdeps). Writes OUT_DIR/LeanNginx-linux-x86_64.deb.
 #   /opt/LeanNginx                          the archive, unchanged
 #   /usr/bin/leannginx, /usr/bin/lnginx     links to /opt/LeanNginx/bin/lnginx
@@ -19,7 +19,7 @@ tar -xzf "$in" -C "$P/opt" --no-same-owner
 [ "$(ls "$P/opt")" = LeanNginx ] || { echo "$in: expected one folder LeanNginx" >&2; exit 1; }
 R=$P/opt/LeanNginx
 [ -d "$R/deb" ] || { echo "$in has no deb/ folder (made before the .deb existed)" >&2; exit 1; }
-SOURCE_DATE_EPOCH=$(find "$R" -printf '%T@\n' | sort -n | tail -1 | cut -d. -f1)
+export SOURCE_DATE_EPOCH; SOURCE_DATE_EPOCH=$(find "$R" -printf '%T@\n' | sort -n | tail -1 | cut -d. -f1)
 
 ln -s /opt/LeanNginx/bin/lnginx "$P/usr/bin/leannginx"
 ln -s /opt/LeanNginx/bin/lnginx "$P/usr/bin/lnginx"
