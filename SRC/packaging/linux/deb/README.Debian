@@ -16,6 +16,23 @@ It serves /opt/LeanNginx/html on http://127.0.0.1:8080/ (try /health). Messages 
 (journalctl -u leannginx), requests to /var/log/leannginx/access.log. After editing the
 configuration: sudo systemctl restart leannginx.
 
+HTTPS: put localhost.crt and localhost.key in /etc/leannginx, uncomment the HTTPS server at the
+end of nginx.conf and restart. Keep the key readable only by root:
+
+  sudo chown root: /etc/leannginx/localhost.key
+  sudo chmod 600 /etc/leannginx/localhost.key
+
+The service does not run as root. systemd reads the key and gives the service a copy, so
+ssl_certificate_key is /run/credentials/leannginx.service/localhost.key. For files in another
+place, such as those of Let's Encrypt, run "sudo systemctl edit leannginx" and add
+
+  [Service]
+  LoadCredential=example.crt:/etc/letsencrypt/live/example.org/fullchain.pem
+  LoadCredential=example.key:/etc/letsencrypt/live/example.org/privkey.pem
+
+then use /run/credentials/leannginx.service/example.crt and example.key in nginx.conf. After a
+file is renewed: sudo systemctl restart leannginx.
+
 The distribution's nginx package is not touched and can be installed next to it: different
 package, command, configuration directory, log directory, service and port. Only if you move
 leannginx to port 80 or 443 must nginx not listen there.
