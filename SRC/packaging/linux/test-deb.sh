@@ -30,6 +30,16 @@ for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS http://127.0.0.1:8080/health > "$wor
 check "service answers /health" '[ "$(cat "$work/h" 2>/dev/null)" = ok ]'
 check "service serves /opt/LeanNginx/html" 'curl -fsS http://127.0.0.1:8080/ | cmp -s - /opt/LeanNginx/html/index.html'
 check "access log written" 'sudo test -s /var/log/leannginx/access.log'
+# HTTPS as the comments in nginx.conf say, with a key that only root can read
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=localhost \
+  -addext subjectAltName=DNS:localhost -keyout "$work/k" -out "$work/c" 2>/dev/null
+sudo install -m 644 "$work/c" /etc/leannginx/localhost.crt
+sudo install -m 600 "$work/k" /etc/leannginx/localhost.key
+sudo sed -i '/^    # server {/,/^    # }/ s/^    # /    /' /etc/leannginx/nginx.conf
+sudo systemctl restart leannginx
+for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS --cacert "$work/c" https://localhost:8443/ > "$work/s" 2>/dev/null && break; sleep 1; done
+check "HTTPS with a key readable only by root" 'cmp -s "$work/s" /opt/LeanNginx/html/index.html'
+sudo rm /etc/leannginx/localhost.crt /etc/leannginx/localhost.key
 sudo apt-get remove -y -qq leannginx
 check "removed and stopped" '! systemctl is-active --quiet leannginx && ! test -e /usr/bin/leannginx'
 sudo apt-get purge -y -qq leannginx
