@@ -57,8 +57,10 @@ lnginx -V                          # version and what is verified
 
 lnginx reads its configuration (with its `include` files, certificates and any
 `auth_basic_user_file`) when it starts; there is no `lnginx -s reload`. To apply a change, check it
-with `lnginx -t`, then stop every lnginx process (for example `pkill -x lnginx`), check with
-`pgrep -x lnginx` that none is left, and start lnginx again.
+with `lnginx -t`, then stop every lnginx process (for example `pkill -x 'lnginx|leannginx'`), check with
+`pgrep -x 'lnginx|leannginx'` that none is left, and start lnginx again. (`leannginx` is the same
+server under the command name of the Debian/Ubuntu package.) If you run the package's service, use
+`sudo systemctl restart leannginx` instead.
 
 A configuration:
 
