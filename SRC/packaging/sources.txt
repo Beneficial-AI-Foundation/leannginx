@@ -5,8 +5,8 @@
 # through LeanTLS) and Lake reads their lakefiles to load the workspace, but no module of theirs is
 # imported, so none is built.
 leantls          leantls          leantls-a103db5c5f8d81384c8cc1b0b5de23cc3a455be5.tar.gz           cd4d4b7ed4bebb935be2222c4f00ef92ac4595433dc79cc465a9fee6ec40be00
-«lean-zip»       lean-zip         lean-zip-2f7a63f38195bc667a926881b55d10c9f8a88eeb.tar.gz          8f21efcf0bb7cc5ebbefccd8947b59b324a236ff331fc2d2a56715a86d162e64
-zipCommon        zipCommon        lean-zip-common-a9ffa91f53ff542c3ce96619d7b455d676e8ebc9.tar.gz   656b54bb0ff186e98ec1e33c550744ed56508b7c5213b5177bc1fcbc42ae90c6
+«lean-zip»       lean-zip         lean-zip-f5ee0f4cfc3cb0c229671ce0d9cf2a509e89ffc9.tar.gz          acc1dbaf8d979df5333aab74ce92610c39e53f3d57b3fee1ad9620ec62c4c25d
+zipCommon        zipCommon        lean-zip-common-d52d880df5933416bc495a775d38ad17d8fcea86.tar.gz   b97be8a30f767a386f3eb5b5203c26391ea920be7232d50195bfb30cc060c398
 mathlib          mathlib          mathlib4-fc4f59e577feb1a4956671bc04ac18aaaf8cd842.tar.gz          0fe05bcc667f0b0dbcd7e7e10f4614a474eb6715bac250182d0281bb7c9c876f
 plausible        plausible        plausible-054b228ce0ac61d767c6e71ba73a24728f191b72.tar.gz         b4603df64709d628172b32bfa3fe96524eeb3a62ab4042d58ffb258693c4d816
 LeanSearchClient LeanSearchClient LeanSearchClient-4fb58e749ef3fc0395fe274f6cab70c2ea85f1c9.tar.gz  a0ab7e0b3ec259e0f218a7433097fb0a1c64729792155645eb4f7ee659d005ac

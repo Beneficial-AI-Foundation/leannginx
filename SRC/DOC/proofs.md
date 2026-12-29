@@ -12,7 +12,7 @@ leannginx is built on two other verified Lean libraries:
 
 - [LeanTLS](https://github.com/Beneficial-AI-Foundation/leantls) for HTTPS (TLS 1.3 as RFC 9846
   specifies it, with automatic KeyUpdate; its server side was written for leannginx),
-- [lean-zip](https://github.com/kim-em/lean-zip) for gzip (a DEFLATE implementation whose
+- [lean-zip](https://github.com/Beneficial-AI-Foundation/lean-zip) for gzip (a DEFLATE implementation whose
   `decompress (compress x) = x` is a theorem).
 
 The headline guarantee (`route_confined` in [`LeanNginx/Spec.lean`](../LEAN/PROOFS/LeanNginx/Spec.lean)):
@@ -157,9 +157,9 @@ In `LeanNginx/Spec.lean` and the thirty other `LeanNginx/Spec*.lean` files: 1178
 as the 75 requirements (81 theorems) of [`LeanNginx/Requirements.lean`](../LEAN/PROOFS/LeanNginx/Requirements.lean);
 all 1258 are pinned by the axiom audit. Of the 183 RFC 9110/9112 MUSTs that apply to leannginx,
 177 are proved, 2 are implemented but not proved, and 4 are not implemented ([rfc-coverage.md](rfc-coverage.md)).
-They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`),
-except `gzip_roundtrip`, which is lean-zip's theorem and also trusts the compiled checker that
-`bv_decide` uses. Below is the original overview; the requirements file has the full list, and
+They use only `propext`, `Classical.choice` and `Quot.sound` (no `sorry`, no `native_decide`, no
+`bv_decide`); this includes `gzip_roundtrip`, which is lean-zip's theorem. Below is the original
+overview; the requirements file has the full list, and
 [`function-audit.md`](function-audit.md) maps every function to the theorems about it.
 [`coverage.md`](coverage.md) shows how much of nginx's directive reference and of RFC
 9110/9112 is implemented and proved, and what "proved" does and does not mean.
@@ -393,11 +393,12 @@ lean-zip, `io_ffi.c` in its `zipCommon` package) that the gzip path runs. Each p
 pure-Lean reference, and lean-zip's proofs are about those references; lean-zip itself calls the C
 trusted (and conformance-tested) to refine them, so it is part of what you trust here.
 
-The Lean version is 4.36.0, LeanTLS's. lean-zip's pinned commit (2f7a63f) declares 4.35 and three
-of its proofs need small changes on 4.36 (Lean 4.36's `simp` folds `1 <<< k` literals);
-`SRC/LEAN/patches/lean-zip-2f7a63f-lean-v4.36.patch` holds them and `scripts/patch-deps.sh` applies it to
+The Lean version is 4.36.0, LeanTLS's. lean-zip's pinned commit (f5ee0f4) declares 4.37 and three
+of the proofs used here need small changes on 4.36 (one uses a lemma that 4.36 does not have, two a `dsimp only`
+that has nothing to do there);
+`SRC/LEAN/patches/lean-zip-f5ee0f4-lean-v4.36.patch` holds them and `scripts/patch-deps.sh` applies it to
 `.lake/packages/lean-zip` (run it after `lake update` or a fresh clone; it does nothing when the
-patch is already applied). When lean-zip has a 4.36 commit, pin it and drop both. LeanTLS brings
+patch is already applied). When leannginx moves to 4.37, drop both. LeanTLS brings
 Mathlib as a dependency of its proof-only library; leannginx never imports it, so it is fetched
 but not built.
 

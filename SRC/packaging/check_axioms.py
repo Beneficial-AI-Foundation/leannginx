@@ -5,11 +5,9 @@ e.g. check_axioms.py specs.csv LeanNginxProofs LeanNginxProofs
 Run from the repository root after `lake build` (it uses `lake env lean`). A name that already
 contains a dot is used as written; a short name is looked up as <ProofNamespace>.<name>, the proof.
 
-Allowed: propext, Classical.choice, Quot.sound. Anything else fails: a `sorry` (sorryAx), a
-`native_decide` (…._native…), or the `bv_decide` axioms of lean-zip, which R22's gzip round trip
-uses. That round trip is therefore a SECONDARY spec only (`R22_gzip`); the primary spec about gzip
-uses `R22_gzip_choice`, which does not need it. `audit.sh` (LeanNginx/Audit.lean) audits all R1–R77
-and lists that exception explicitly."""
+Allowed: propext, Classical.choice, Quot.sound. Anything else fails: a `sorry` (sorryAx), or a
+`native_decide` or `bv_decide` (…._native…). `audit.sh` (LeanNginx/Audit.lean) audits all R1–R77 the
+same way, with no exceptions."""
 import csv, re, subprocess, sys, tempfile
 
 ALLOWED = {'propext', 'Classical.choice', 'Quot.sound'}

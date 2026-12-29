@@ -15,12 +15,14 @@ require leantls from git "https://github.com/Beneficial-AI-Foundation/leantls" @
   "a103db5c5f8d81384c8cc1b0b5de23cc3a455be5"
 
 -- Verified DEFLATE/gzip (gzip_decompressSingle_compress: decompress ∘ compress = id).
--- Pinned commit declares Lean 4.35-rc2 (no lean-zip commit declares 4.36). Three of its proofs need
--- small changes on 4.36: SRC/LEAN/patches/lean-zip-2f7a63f-lean-v4.36.patch, applied to .lake/packages/lean-zip
+-- Beneficial-AI-Foundation/lean-zip, not kim-em/lean-zip: only the former has no `bv_decide` proof, so
+-- that R22 rests on the three standard axioms. Its Lake project is in SRC/LEAN. The pinned commit
+-- declares Lean 4.37 (no lean-zip commit declares 4.36). Three of the proofs used here need small
+-- changes on 4.36: SRC/LEAN/patches/lean-zip-f5ee0f4-lean-v4.36.patch, applied to .lake/packages/lean-zip
 -- by scripts/patch-deps.sh after `lake update --keep-toolchain` or a fresh clone (and by the release
 -- recipe, SRC/packaging/linux/build-release.sh, to the pinned source archive).
-require «lean-zip» from git "https://github.com/kim-em/lean-zip" @
-  "2f7a63f38195bc667a926881b55d10c9f8a88eeb"
+require «lean-zip» from git "https://github.com/Beneficial-AI-Foundation/lean-zip" @
+  "f5ee0f4cfc3cb0c229671ce0d9cf2a509e89ffc9" / "SRC/LEAN"
 
 /-! The VeriApps layout (see CLAUDE.md). Every Lean file is under `SRC/LEAN`, in one of three
 libraries; module names did not change when the files moved (`import LeanNginx.Serve` still

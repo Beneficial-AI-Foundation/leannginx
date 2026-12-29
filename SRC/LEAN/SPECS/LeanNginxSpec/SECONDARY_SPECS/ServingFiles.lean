@@ -242,8 +242,7 @@ def R58_absolute_index : Prop :=
 did not ask for a range, `gzip on` is in effect and the file is at most `gzipMaxSize` (1 MiB). A
 client that lists `gzip;q=0` never gets gzip, whatever else it lists (`*` stands only for codings
 not named). These are R22's second and third parts; R22's first part, the round trip of lean-zip's
-encoder, is proved with `bv_decide` (it trusts Lean's compiled LRAT checker), so it is kept out of
-the primary specs.
+encoder, is only in the secondary spec `R22_gzip`, which no primary spec uses.
 Source: RFC 9110 §8.4, §12.5.3; nginx `gzip`.
 -/
 def R22_gzip_choice : Prop :=

@@ -1,0 +1,33 @@
+diff --git a/SRC/LEAN/Zip/Native/Wide.lean b/SRC/LEAN/Zip/Native/Wide.lean
+index 804e1ce..d802d3d 100644
+--- a/SRC/LEAN/Zip/Native/Wide.lean
++++ b/SRC/LEAN/Zip/Native/Wide.lean
+@@ -273,7 +273,7 @@ private theorem UInt64.and_mask_beq_zero {m : UInt64} {n : Nat} (hm : m.toNat =
+   · rename_i h; rw [beq_iff_eq.mp h]
+     apply UInt64.toBitVec_inj.1
+     simp only [UInt64.ctz, UInt64.toBitVec_ofNat]
+-    exact BitVec.ctz_zero
++    exact BitVec.clz_eq_iff_eq_zero.mpr (BitVec.reverse_eq_zero_iff.mpr rfl)
+   · rename_i h
+     have hne : x.toNat ≠ 0 := fun h0 => h (beq_iff_eq.mpr (UInt64.toNat_inj.mp h0))
+     have hlt := x.toNat_lt
+diff --git a/SRC/LEAN/Zip/Spec/HuffmanEncode.lean b/SRC/LEAN/Zip/Spec/HuffmanEncode.lean
+index 5a0aac7..c716df4 100644
+--- a/SRC/LEAN/Zip/Spec/HuffmanEncode.lean
++++ b/SRC/LEAN/Zip/Spec/HuffmanEncode.lean
+@@ -880,7 +880,6 @@ theorem repairBl_loop (maxBits : Nat) (hmb : 1 ≤ maxBits) :
+       omega
+     obtain ⟨hb1, hble, hposb⟩ := findBelow_pos bl (maxBits - 1) hbne
+     rw [repairBl]
+-    dsimp only
+     split
+     · rename_i hh
+       simp only [beq_iff_eq] at hh
+@@ -952,7 +951,6 @@ theorem repairBl_count_loop (maxBits : Nat) (hmb : 1 ≤ maxBits) :
+       omega
+     obtain ⟨hb1, hble, hposb⟩ := findBelow_pos bl (maxBits - 1) hbne
+     rw [repairBl]
+-    dsimp only
+     split
+     · rename_i hh
+       simp only [beq_iff_eq] at hh

@@ -38,7 +38,7 @@ jobs:
           use-github-cache: true
 
       # Fetch the dependencies and apply the local Lean 4.36 port of lean-zip, as ci.yml does
-      # (scripts/patch-deps.sh, idempotent): the server imports lean-zip's Zip/Native/Deflate.lean,
+      # (scripts/patch-deps.sh, idempotent): the server imports lean-zip's Zip/Native/Wide.lean,
       # which does not build on Lean 4.36 without the patch.
       - name: Fetch and patch dependencies
         shell: bash

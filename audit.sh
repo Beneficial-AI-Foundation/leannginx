@@ -4,7 +4,7 @@
 #    import one way (CODE <- SPECS <- PROOFS; CODE has only the listed foreign functions);
 # 2. regenerate SRC/LEAN/PROOFS/LeanNginx/Audit.lean (the axiom audit of every requirement and suite
 #    theorem) and build everything, which fails on any axiom other than propext, Classical.choice,
-#    Quot.sound (lean-zip's bv_decide axioms allowed only for gzip_roundtrip, BV_DECIDE_OK);
+#    Quot.sound;
 # 3. the axiom audit of every spec in specs.csv (only the three standard axioms).
 # Run after changing specs.
 set -e
