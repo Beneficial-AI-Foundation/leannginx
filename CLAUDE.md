@@ -2,13 +2,15 @@
 
 ## Workflow
 - Lean 4.36.0 (LeanTLS's), no Mathlib in leannginx (LeanTLS's proof-only lib LeanTLSMath needs it:
-  fetched, never built). lean-zip's pinned commit declares 4.35; `scripts/patch-deps.sh` applies
-  `SRC/LEAN/patches/lean-zip-2f7a63f-lean-v4.36.patch` (three proofs) to `.lake/packages/lean-zip`.
+  fetched, never built). lean-zip's pinned commit declares 4.37; `scripts/patch-deps.sh` applies
+  `SRC/LEAN/patches/lean-zip-f5ee0f4-lean-v4.36.patch` (three proofs) to `.lake/packages/lean-zip`.
   `lake build` builds the three default targets, `LeanNginx` (CODE), `LeanNginxSpec` (SPECS) and
   `LeanNginxProofs` (PROOFS), so it checks every proof and spec; `lake build LeanNginx` builds the
   server code only; `lake build lnginx` builds the server binary.
 - Dependencies: LeanTLS (HTTPS; its server side lives in that repo: `LeanTLS/Server.lean`,
-  `ServerMessages.lean`, `Sign.lean`, specs in `LeanTLS/Spec/Server.lean`) and lean-zip (gzip).
+  `ServerMessages.lean`, `Sign.lean`, specs in `LeanTLS/Spec/Server.lean`) and lean-zip (gzip;
+  Beneficial-AI-Foundation/lean-zip, whose Lake project is in `SRC/LEAN`; kim-em/lean-zip has
+  `bv_decide` proofs, which the audit refuses).
   Always `lake update --keep-toolchain` (with `MATHLIB_NO_CACHE_ON_UPDATE=1`), then
   `scripts/patch-deps.sh`; LeanTLS is pinned by GitHub URL (a local checkout may stand in on a build
   host, never committed).
@@ -177,8 +179,8 @@
   regex location that can take URIs from a plain prefix location without its `auth_basic` or
   `allow`/`deny` (R15). Location choice is proved equal to `nginxSelect` (R4); change both or
   neither.
-- The audit allows lean-zip's `bv_decide` axioms only for `gzip_roundtrip` (`BV_DECIDE_OK` in
-  `scripts/gen_audit.py`).
+- The audit has no exceptions: `gzip_roundtrip` and R22 (lean-zip's theorem) also use only the three
+  axioms.
 - `Except` gets `DecidableEq` via `deriving instance` at the top of `Spec.lean`.
 - `scripts/smoke.sh` has 291 checks; behaviour fixes get a live check or a `-t` refusal check.
 
@@ -198,9 +200,9 @@
   original namespaces), and the PROOFS file they came from imports them. A new one goes there too.
 - After changing a primary spec: `python3 SRC/TOOLS/specs_csv.py --output specs.csv`;
   `./audit.sh` fails while `specs.csv` is stale (`--check`) and ends with the axiom audit of every
-  name in it (`SRC/packaging/check_axioms.py`: only `propext`, `Classical.choice`, `Quot.sound`;
-  R22's gzip round trip uses lean-zip's `bv_decide`, so it stays secondary). Regenerate the graph
-  after a build: `lake env lean --run SRC/TOOLS/SpecGraph.lean > SRC/LEAN/SPECS/dependencies.json`,
+  name in it (`SRC/packaging/check_axioms.py`: only `propext`, `Classical.choice`, `Quot.sound`).
+  Regenerate the graph after a build:
+  `lake env lean --run SRC/TOOLS/SpecGraph.lean > SRC/LEAN/SPECS/dependencies.json`,
   then `python3 SRC/TOOLS/spec_graph_md.py SRC/LEAN/SPECS/dependencies.json specs.csv >
   SRC/LEAN/SPECS/DEPENDENCIES.md`.
 - The VeriApps Challenge (`SRC/LEAN/SPEC/`: every primary spec as a claim for Lean's Comparator) and

@@ -10,10 +10,9 @@ with its requirement text (sentence, details, source). The statements are those 
 on every build that the two statements are the same.
 
 R22 is stated with lean-zip's `GzipDecode.decompressSingle`, which lean-zip defines in its
-spec module `Zip.Spec.GzipCorrect` (hence the import), and its proof uses lean-zip's
-`bv_decide` proofs, which trust Lean's compiled LRAT checker. It is therefore a secondary
-spec only; the primary spec about gzip is `gzip_is_used_only_when_allowed`, made of
-`R22_gzip_choice` (R22 without the round trip).
+spec module `Zip.Spec.GzipCorrect` (hence the import). It is a secondary spec only; the primary
+spec about gzip is `gzip_is_used_only_when_allowed`, made of `R22_gzip_choice` (R22 without the
+round trip).
 -/
 
 set_option linter.unusedVariables false

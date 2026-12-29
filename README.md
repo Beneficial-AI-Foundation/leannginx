@@ -6,7 +6,7 @@ or HTTPS. The decisions about a request (is it well formed, where does it end, w
 `location` handle it, which file answers it, who may see it) are made by pure Lean functions, and
 `lake build` checks proofs about them for every possible input. HTTPS comes from
 [LeanTLS](https://github.com/Beneficial-AI-Foundation/leantls) (TLS 1.3), gzip from
-[lean-zip](https://github.com/kim-em/lean-zip).
+[lean-zip](https://github.com/Beneficial-AI-Foundation/lean-zip).
 
 > ⚠ **Research code.** It is meant for local development and demos, not as an internet-facing
 > replacement for nginx. It has not been audited. See [Known problems](#known-problems).
@@ -276,7 +276,7 @@ The full list is in [SRC/DOC/proofs.md](SRC/DOC/proofs.md#not-done-yet).
    sections to prove the requirements against.
 6. More of nginx: `rewrite`/`if`/`map`, `upstream` blocks, `expires`, custom `log_format`, named
    locations, upstream keep-alive, `https://` upstreams.
-7. Drop the lean-zip patch once lean-zip supports Lean 4.36.
+7. Drop the lean-zip patch once leannginx is on lean-zip's Lean version (4.37).
 8. Merge the current integration work into `main`, tag a release, and get an outside security
    review.
 

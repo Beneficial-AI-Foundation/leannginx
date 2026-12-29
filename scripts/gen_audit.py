@@ -5,16 +5,12 @@ theorem of the requirements (LeanNginx/Requirements.lean) and of the specificati
 
 Run from the project root after building those modules (use ./audit.sh).
 Fails if any theorem depends on an axiom other than propext, Classical.choice, Quot.sound
-(so no `sorry`, and no `native_decide`, which would add `Lean.ofReduceBool`), except that the
-theorems in BV_DECIDE_OK may also use lean-zip's `bv_decide` axioms.
+(so no `sorry`, and no `native_decide` or `bv_decide`, which trust Lean's compiled code and add axioms
+named `…._native.…`). No theorem is excepted, lean-zip's gzip round trip included.
 """
 import os, re, subprocess, sys, tempfile
 
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
-# Theorems that restate a dependency's theorem proved with `bv_decide`: those proofs trust Lean's
-# compiled LRAT checker (axioms named `…._native.bv_decide.ax_…`), like `native_decide` does.
-# Only these may use such axioms; anywhere else they fail the audit.
-BV_DECIDE_OK = {"LeanNginx.Spec.gzip_roundtrip", "LeanNginx.Requirements.R22_gzip"}
 # Spec files beside Spec.lean (namespace LeanNginx.Spec). Add new ones here and in audit.sh.
 SPEC_MODULES = ["SpecConfig", "SpecCore", "SpecServe", "SpecAuthRegex", "SpecAccess", "SpecProxy2", "SpecRfc", "SpecChunked", "SpecCond", "SpecReqLine", "SpecConn", "SpecVhost", "SpecRouting", "SpecShell", "SpecShellProxy", "SpecShellConn", "SpecConfigText", "SpecAccessExact", "SpecRfc2", "SpecFeat", "SpecRfc3", "SpecFeat2", "SpecShellLimit", "SpecGrammar", "SpecRfc4", "SpecCapture", "SpecTls", "SpecChallenge", "SpecRfc5", "SpecCertAddr"]
 FILES = ([("SRC/LEAN/PROOFS/LeanNginx/Requirements.lean", "LeanNginx.Requirements"),
@@ -44,8 +40,6 @@ for n in names:
         print(f"audit: no axiom report for {n}", file=sys.stderr); bad = True; continue
     _, text, axs = got[n]
     used = {a.strip() for a in axs.split(",") if a.strip()}
-    if n in BV_DECIDE_OK:
-        used = {a for a in used if "._native.bv_decide." not in a}
     if not used <= ALLOWED:
         print(f"audit: {n} uses forbidden axioms {sorted(used - ALLOWED)}", file=sys.stderr); bad = True
     text = re.sub(r"\s+", " ", text)
@@ -62,9 +56,7 @@ One `#print axioms` per theorem in `LeanNginx/Requirements.lean`, `LeanNginx/Spe
 the other `LeanNginx/Spec*.lean` files, pinned with `#guard_msgs`: if a requirement or a spec
 starts depending on `sorry`,
 `native_decide` (`Lean.ofReduceBool`) or any other new axiom, the output changes and `lake build`
-fails. Allowed: `propext`, `Classical.choice`, `Quot.sound`; `gzip_roundtrip` and `R22_gzip`
-(lean-zip's theorem) additionally depend on lean-zip's `bv_decide` proofs, which trust Lean's
-compiled LRAT checker.
+fails. Allowed: `propext`, `Classical.choice`, `Quot.sound`, for every theorem.
 -/
 
 ''')

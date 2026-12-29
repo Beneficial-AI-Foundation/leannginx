@@ -504,7 +504,7 @@ What these requirements do **not** cover, so that nobody reads more into them th
    not be caught by R16: Drepper's published vectors check that, by `#guard` on every build and by
    the kernel in the separate library `LeanNginxVectors`).
    The axiom audit (`LeanNginx/Audit.lean`) shows that every theorem rests only on `propext`,
-   `Classical.choice` and `Quot.sound` (plus lean-zip's `bv_decide` axioms for R22's round trip).
+   `Classical.choice` and `Quot.sound`.
 -/
 
 namespace LeanNginx.Requirements
